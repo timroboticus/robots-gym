@@ -1,23 +1,73 @@
 # robots-gym
 
-TODO: one paragraph on what this module does.
+[Gymnasium](https://gymnasium.farama.org) environments for robots built from real parts. Many
+simulations run in parallel in Rust ([engine](https://github.com/timroboticus/engine),
+[framework](https://github.com/timroboticus/framework)); Python decides what the robot should
+learn.
+
+The policy stands in for the program on the robot's onboard computer. It sees only what wired,
+powered sensors measure, and its commands reach the microcontroller after the time the computer
+needs for one inference.
 
 ## Public API
 
 Everything other modules and users may rely on. If it's not listed here, it's internal.
 
-- TODO
+### Environments
+- `RobotVectorEnv(num_envs, world=WorldConfig(), task=GoalTask(), threads=0)`: a Gymnasium
+  `VectorEnv`. `threads=0` uses every core; the result doesn't depend on it. Finished
+  environments restart within the same step (`AutoresetMode.SAME_STEP`): `info["final_obs"]` has
+  their last observation, `info["outcome"]` why they ended, `info["signals"]` all signals.
+  `reset(options={"episode_seeds": [...]})` picks exact arenas.
+- `RobotEnv(world, task)`: a single environment, registered as `robots/Goal-v0`.
+- `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
+  `policy(observations, is_first_step)` gets and returns a batch of one.
+- Actions are throttle and steer in [−1, 1] (positive steer turns right).
+
+### `WorldConfig`
+The robot (a framework design file, default `ROVER_PI`), `parts_dirs` with your own parts,
+`control_hz`, arena and goal settings, ambient temperature and battery charge ranges, and `macs`:
+the multiply-accumulates of one policy inference, which set the onboard computer's delay, power
+draw and heat.
+
+### Tasks
+Subclass `Task` (`bind`, `reset`, `observe`, `step`) for your own; no Rust needed. Everything is
+vectorised: arrays have one row per environment.
+
+`GoalTask`: drive to a point without touching anything. It ends at the goal (within 0.2 m), on
+collision, tipping over or power loss, and is truncated after 30 s. The goal's direction comes from
+odometry (`estimated_goal`), which drifts as on a real robot.
+
+### Signals
+| Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
+| --- | --- | --- |
+| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
+| `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
+| `wheel_counts` | `computer_latency_s` | `collided`, `powered` |
+| `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
+
+## Bring your own robot
+
+The design needs `drive_pins`, encoders on both wheel motors, a computer (such as `raspberry-pi-5`)
+wired to the microcontroller, and ideally an IMU for heading. Its firmware is framework's
+`PolicyDrive`.
+
+```python
+env = RobotVectorEnv(64, WorldConfig(robot="my_robot.ron", parts_dirs=("my-parts",)))
+```
 
 ## Usage
 
+Installing builds the Rust extension, which needs a Rust toolchain and
+[Bevy's Linux packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
+
 ```sh
-uv add "robots-gym @ git+<repo url>@v0.1.0"
+uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.1.0"
 ```
 
 ## Development
 
 ```sh
-task sync                       # CPU-only deps
-task sync EXTRAS="--extra cuda" # with CUDA torch
-task check                      # ruff, pyright, pytest
+task sync    # install dependencies and build the extension
+task check   # Rust and Python: format, lint, types, tests
 ```

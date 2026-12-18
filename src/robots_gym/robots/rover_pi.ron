@@ -1,0 +1,108 @@
+// The rover with a Raspberry Pi 5 that runs a trained policy. It sends throttle and steer to the
+// ESP32, which drives the motors. Two angled sonars and a front ToF look for obstacles.
+(
+    name: "rover_pi",
+    base: (
+        chassis_size_m: (0.12, 0.003, 0.20),
+        chassis_material: "abs",
+        // Pololu 60x8 mm wheels.
+        wheel_radius_m: 0.03,
+        wheel_width_m: 0.008,
+        wheel_mass_kg: 0.009,
+        wheel_material: "rubber",
+        track_width_m: 0.145,
+        axle_offset_m: 0.050,
+    ),
+    electronics: (
+        parts: [
+            (name: "battery", part: "samsung-25r-2s1p-pack"),
+            (name: "regulator", part: "pololu-d24v50f5"),
+            (name: "pi", part: "raspberry-pi-5"),
+            (name: "mcu", part: "esp32-devkitc"),
+            (name: "driver", part: "tb6612fng-carrier"),
+            (name: "left_motor", part: "pololu-mmg-100-hp-6v"),
+            (name: "right_motor", part: "pololu-mmg-100-hp-6v"),
+            (name: "left_encoder", part: "pololu-magnetic-encoder-12cpr"),
+            (name: "right_encoder", part: "pololu-magnetic-encoder-12cpr"),
+            (name: "front_tof", part: "vl53l0x-breakout"),
+            (name: "left_sonar", part: "hc-sr04"),
+            (name: "right_sonar", part: "hc-sr04"),
+            (name: "shifter", part: "bss138-level-shifter-4ch"),
+            (name: "imu", part: "gy-521-mpu6050"),
+        ],
+        wires: [
+            // Power: pack -> motors and 5 V regulator; regulator -> Pi, ESP32 and sonars;
+            // the ESP32's 3.3 V regulator -> logic and I2C sensors.
+            ("battery.+", "driver.VM"),
+            ("battery.+", "regulator.VIN"),
+            ("regulator.OUT", "mcu.5V"),
+            ("regulator.OUT", "pi.5V"),
+            ("regulator.OUT", "left_sonar.VCC"),
+            ("regulator.OUT", "right_sonar.VCC"),
+            ("regulator.OUT", "shifter.HV"),
+            ("mcu.3V3", "shifter.LV"),
+            ("mcu.3V3", "driver.VCC"),
+            ("mcu.3V3", "driver.STBY"),
+            ("mcu.3V3", "front_tof.VIN"),
+            ("mcu.3V3", "imu.VCC"),
+            ("mcu.3V3", "left_encoder.VCC"),
+            ("mcu.3V3", "right_encoder.VCC"),
+            // I2C bus: ToF (0x29) and IMU (0x68), both at 3.3 V.
+            ("mcu.I2C", "front_tof.I2C"),
+            ("mcu.I2C", "imu.I2C"),
+            // Motor driver.
+            ("mcu.GPIO25", "driver.AIN1"),
+            ("mcu.GPIO26", "driver.AIN2"),
+            ("mcu.GPIO27", "driver.PWMA"),
+            ("mcu.GPIO14", "driver.BIN1"),
+            ("mcu.GPIO13", "driver.BIN2"),
+            ("mcu.GPIO4", "driver.PWMB"),
+            ("driver.AOUT", "left_motor.M"),
+            ("driver.BOUT", "right_motor.M"),
+            // Encoders on input-only pins.
+            ("left_encoder.A", "mcu.GPIO34"),
+            ("left_encoder.B", "mcu.GPIO35"),
+            ("right_encoder.A", "mcu.GPIO36"),
+            ("right_encoder.B", "mcu.GPIO39"),
+            // UART between the Pi and the ESP32: sensor data up, commands down.
+            ("pi.TX", "mcu.GPIO23"),
+            ("mcu.GPIO5", "pi.RX"),
+            // The HC-SR04s' 5 V echoes go through the level shifter.
+            ("mcu.GPIO16", "shifter.LV1"),
+            ("shifter.HV1", "left_sonar.TRIG"),
+            ("mcu.GPIO17", "shifter.LV2"),
+            ("shifter.HV2", "left_sonar.ECHO"),
+            ("mcu.GPIO18", "shifter.LV3"),
+            ("shifter.HV3", "right_sonar.TRIG"),
+            ("mcu.GPIO19", "shifter.LV4"),
+            ("shifter.HV4", "right_sonar.ECHO"),
+        ],
+    ),
+    mounts: [
+        Chassis(part: "battery", position_m: (0.0, 0.012, -0.035)),
+        Chassis(part: "pi", position_m: (-0.015, 0.010, 0.0155)),
+        Chassis(part: "regulator", position_m: (0.044, 0.0059, -0.002)),
+        Chassis(part: "driver", position_m: (0.044, 0.003, 0.019)),
+        Chassis(part: "imu", position_m: (0.044, 0.003, 0.039)),
+        Chassis(part: "mcu", position_m: (-0.028, 0.0075, 0.062), yaw_deg: 90.0),
+        Chassis(part: "shifter", position_m: (0.012, 0.0025, 0.062)),
+        // Tilted up by half their field of view so the cones clear the floor.
+        Chassis(part: "front_tof", position_m: (0.0, 0.003, -0.088), pitch_deg: 13.0),
+        Chassis(part: "left_sonar", position_m: (-0.036, 0.0115, -0.078), yaw_deg: 40.0, pitch_deg: 8.0),
+        Chassis(part: "right_sonar", position_m: (0.036, 0.0115, -0.078), yaw_deg: -40.0, pitch_deg: 8.0),
+        LeftWheel(motor: "left_motor"),
+        RightWheel(motor: "right_motor"),
+        Shaft(encoder: "left_encoder", motor: "left_motor"),
+        Shaft(encoder: "right_encoder", motor: "right_motor"),
+        // Plate bottom on the wheels: 30 mm wheel radius + 5 mm (half the motor height) = 35 mm.
+        // The caster is 20.8 mm tall: its 1/16" + 1/8" spacers (4.8 mm) and a 9.4 mm standoff.
+        Caster(part: "pololu-ball-caster-3-4in-metal", position_m: (0.0, -0.075), spacer_m: 0.0142),
+    ],
+    // The motors are rated 6 V on an 8.4 V pack: cap PWM at 70%.
+    drive_pins: (
+        left: (in1: "GPIO25", in2: "GPIO26", pwm: "GPIO27"),
+        right: (in1: "GPIO14", in2: "GPIO13", pwm: "GPIO4", reversed: true),
+        max_duty: 0.7,
+        ramp_s: 0.5,
+    ),
+)

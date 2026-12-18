@@ -2,13 +2,15 @@ version: "3"
 
 tasks:
   sync:
-    desc: Install dependencies (add EXTRAS=--extra cuda for GPU torch)
+    desc: Install dependencies and build the extension
     cmds:
-      - uv sync {{.EXTRAS}}
+      - uv sync
 
   check:
     desc: Lint, format check, type check, test
     cmds:
+      - cd rust && cargo fmt --check
+      - cd rust && cargo clippy --locked --all-targets -- -D warnings
       - uv run ruff check .
       - uv run ruff format --check .
       - uv run pyright
@@ -17,5 +19,6 @@ tasks:
   fmt:
     desc: Format and autofix
     cmds:
+      - cd rust && cargo fmt
       - uv run ruff format .
       - uv run ruff check --fix .

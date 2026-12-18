@@ -1,0 +1,32 @@
+[package]
+name = "robots-gym"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "_sim"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bevy = "0.20.1"
+engine = { git = "https://github.com/timroboticus/engine", tag = "v0.5.1" }
+framework = { git = "https://github.com/timroboticus/framework", tag = "v0.4.1" }
+numpy = "0.30"
+parts = { git = "https://github.com/timroboticus/parts", tag = "v0.4.1" }
+pyo3 = { version = "0.30", features = ["abi3-py312"] }
+rand = "0.9"
+rand_chacha = "0.9"
+rayon = "1.12"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

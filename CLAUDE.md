@@ -1,20 +1,24 @@
-# robots-gym (Python module)
+# robots-gym (Python + Rust module)
 
-TODO: what this module is and its place in the architecture (see the root `docs/architecture.md`).
+Gymnasium environments over the simulator: between `framework` and `training` in the root
+`docs/architecture.md`.
 
 This module follows the root `CLAUDE.md` (outside-in rule, conventions). Rules here add to it.
 
 ## Commands
 
-- `task sync` — install deps (`EXTRAS="--extra cuda"` for GPU torch).
-- `task check` — must pass before every commit (ruff, pyright, pytest).
-- `task fmt` — format and autofix.
-- Run anything with `uv run ...`; never `pip install` into the environment.
+- `task sync`: install dependencies and build the extension (maturin, release build).
+- `task check`: must pass before every commit (cargo fmt, clippy, ruff, pyright, pytest).
+- `task fmt`: format and autofix.
+- Run anything with `uv run ...`; it rebuilds the extension when `rust/` changed.
 
 ## Rules
 
 - The public API is what `README.md` documents. Update it in the same change as the code.
-- Code lives in `src/robots_gym/`, tests in `tests/`. Type-annotate public functions.
-- Add dependencies with `uv add`; other modules are pinned by git tag or version, never local paths.
-- Environments follow the Gymnasium API (`reset(seed=...)`, `step(action)`), and runs are reproducible from a seed.
-- Training outputs (`runs/`, `checkpoints/`) are gitignored.
+- `rust/` steps simulations and returns signals; `src/robots_gym/` holds tasks and the Gymnasium
+  API. No per-entity simulation logic in Python, no rewards in Rust.
+- Observations may only use what the robot can measure. `true_*`, `collided` and similar signals
+  are for rewards and evaluation.
+- Same seed, same rollout, for any number of threads.
+- A new signal = a column in `rust/src/signals.rs` (`columns` and `write`) + the README table.
+- Keep the `engine`, `framework` and `parts` tags in `rust/Cargo.toml` matching each other.
