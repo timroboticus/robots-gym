@@ -71,3 +71,7 @@ uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.1.0"
 task sync    # install dependencies and build the extension
 task check   # Rust and Python: format, lint, types, tests
 ```
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

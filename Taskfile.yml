@@ -1,6 +1,11 @@
 version: "3"
 
 tasks:
+  setup:
+    desc: Install dependencies
+    cmds:
+      - task: sync
+
   sync:
     desc: Install dependencies and build the extension
     cmds:
