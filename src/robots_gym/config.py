@@ -4,7 +4,7 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-from robots_gym._sim import UPDATE_HZ, SimConfig
+from robots_gym._sim import SimConfig
 from robots_gym.objects import objects_folder
 
 ROBOTS = Path(__file__).parent / "robots"
@@ -19,7 +19,8 @@ ROVER_VISION = ROBOTS / "rover_vision.ron"
 class WorldConfig:
     """A robot, the arenas it meets and the conditions it runs in.
 
-    Ranges are drawn anew for every episode.
+    Ranges are drawn anew for every episode. The simulator reads the settings by name, as listed in
+    `Settings` in `rust/src/config.rs`.
     """
 
     robot: str | Path = ROVER_PI
@@ -63,32 +64,8 @@ class WorldConfig:
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
         and warns about what works but is risky."""
-        if UPDATE_HZ % self.control_hz:
-            raise ValueError(f"control_hz must divide {UPDATE_HZ}, got {self.control_hz}")
-        config = SimConfig(
-            Path(self.robot).read_text(),
-            list(self.parts_dirs),
-            updates_per_action=UPDATE_HZ // self.control_hz,
-            macs=self.macs,
-            max_steer=self.max_steer,
-            arena_size_m=self.arena_size_m,
-            obstacles=self.obstacles,
-            obstacle_size_m=self.obstacle_size_m,
-            spawn_clearance_m=self.spawn_clearance_m,
-            goal_distance_m=self.goal_distance_m,
-            goal_clearance_m=self.goal_clearance_m,
-            ambient_c=self.ambient_c,
-            battery_soc=self.battery_soc,
-            floor=self.floor,
-            picture_px=self.picture_px,
-            lighting=self.lighting,
-            marker=self.marker,
-            vision_s=self.vision_s,
-            objects=objects_folder() if self.furnished else None,
-            room_size_m=self.room_size_m,
-            things=self.things,
-            target=self.target,
-        )
+        objects = objects_folder() if self.furnished else None
+        config = SimConfig(Path(self.robot).read_text(), self, objects)
         if config.report:
             warnings.warn(f"{self.robot}:\n{config.report}", stacklevel=2)
         return config

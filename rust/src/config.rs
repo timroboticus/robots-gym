@@ -1,0 +1,191 @@
+//! Turns the settings of a world into everything that its episodes need.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
+use objects::{Objects, RoomConfig};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+use crate::episode::{EpisodeConfig, Furnished, RobotLayout, load_robot};
+use crate::signals;
+use crate::wheeled::Wheeled;
+
+/// Read by name from Python's `WorldConfig`, which says what they mean.
+#[derive(Clone, FromPyObject)]
+pub struct Settings {
+    pub parts_dirs: Vec<String>,
+    pub control_hz: u32,
+    pub macs: f64,
+    pub max_steer: f32,
+    pub arena_size_m: f32,
+    pub obstacles: usize,
+    pub obstacle_size_m: (f32, f32),
+    pub spawn_clearance_m: f32,
+    pub goal_distance_m: (f32, f32),
+    pub goal_clearance_m: f32,
+    pub ambient_c: (f32, f32),
+    pub battery_soc: (f32, f32),
+    pub floor: String,
+    pub marker: bool,
+    pub picture_px: (u32, u32),
+    pub lighting: Option<Vec<String>>,
+    pub room_size_m: (f32, f32),
+    pub things: (usize, usize),
+    pub target: Option<String>,
+    pub vision_s: Option<f32>,
+}
+
+/// Every world shares one copy of the objects, which take a second to load.
+fn load_objects(folder: PathBuf) -> PyResult<Arc<Objects>> {
+    static LOADED: Mutex<Option<(PathBuf, Arc<Objects>)>> = Mutex::new(None);
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((from, objects)) = &*loaded
+        && *from == folder
+    {
+        return Ok(objects.clone());
+    }
+    let objects = Arc::new(Objects::load(&folder).map_err(PyValueError::new_err)?);
+    *loaded = Some((folder, objects.clone()));
+    Ok(objects)
+}
+
+/// Everything about a simulation except its seed.
+#[pyclass(frozen, from_py_object)]
+#[derive(Clone)]
+pub struct SimConfig {
+    pub inner: EpisodeConfig,
+}
+
+#[pymethods]
+impl SimConfig {
+    /// `objects` is their folder, for a furnished room.
+    #[new]
+    fn new(robot_ron: &str, world: Settings, objects: Option<PathBuf>) -> PyResult<Self> {
+        let update_hz = TIMESTEP_HZ as u32;
+        let control_hz = world.control_hz;
+        if control_hz == 0 || !update_hz.is_multiple_of(control_hz) {
+            return Err(PyValueError::new_err(format!(
+                "control_hz must divide {update_hz}, got {control_hz}"
+            )));
+        }
+        let build = load_robot(robot_ron, &world.parts_dirs).map_err(PyValueError::new_err)?;
+        let catalog = parts::catalog();
+        let wheeled = Wheeled::new(&build, world.max_steer).map_err(PyValueError::new_err)?;
+        let layout = RobotLayout::new(&build).map_err(PyValueError::new_err)?;
+        if layout.camera.is_some() && (world.picture_px.0 < 32 || world.picture_px.1 < 18) {
+            return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
+        }
+        let kind = |name: &String| {
+            let names = || LightingKind::ALL.map(LightingKind::name).join(", ");
+            LightingKind::from_name(name).ok_or_else(|| {
+                PyValueError::new_err(format!("unknown lighting `{name}`; there is {}", names()))
+            })
+        };
+        let lighting = match &world.lighting {
+            Some(names) => Some(names.iter().map(kind).collect::<PyResult<Vec<_>>>()?),
+            None if layout.camera.is_some() => Some(LightingKind::ALL.to_vec()),
+            None => None,
+        };
+        // Outdoors has no walls, and a room's floor ends there.
+        let mut indoors = lighting.clone().unwrap_or(LightingKind::ALL.to_vec());
+        indoors.retain(|kind| *kind != LightingKind::Outdoors);
+        if objects.is_some() && indoors.is_empty() {
+            let message = "a furnished room needs a kind of light other than `outdoors`";
+            return Err(PyValueError::new_err(message));
+        }
+        let room = match objects {
+            Some(folder) => Some(Furnished {
+                objects: load_objects(folder)?,
+                config: RoomConfig {
+                    size_m: world.room_size_m,
+                    things: world.things,
+                    target: world.target.clone(),
+                    lighting: LightingConfig {
+                        kinds: indoors,
+                        margin_m: 0.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }),
+            None => None,
+        };
+        let arena = ArenaConfig {
+            size: world.arena_size_m,
+            wall_height: 0.2,
+            wall_thickness: 0.05,
+            obstacle_count: world.obstacles,
+            obstacle_min_size: world.obstacle_size_m.0,
+            obstacle_max_size: world.obstacle_size_m.1,
+            spawn_clearance: world.spawn_clearance_m,
+            lighting: lighting.map(|kinds| LightingConfig {
+                kinds,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+        .with_materials(&catalog, &world.floor, "plywood")
+        .map_err(PyValueError::new_err)?;
+        Ok(Self {
+            inner: EpisodeConfig {
+                build,
+                wheeled,
+                layout,
+                arena,
+                room,
+                updates_per_action: (update_hz / control_hz) as usize,
+                world,
+            },
+        })
+    }
+
+    /// Warnings from the wiring and mechanical checks.
+    #[getter]
+    fn report(&self) -> String {
+        self.inner.build.report.to_string()
+    }
+
+    #[getter]
+    fn range_max_m(&self) -> Vec<f32> {
+        self.inner.layout.range_max_m.clone()
+    }
+
+    /// Numbers in one action.
+    #[getter]
+    fn action_size(&self) -> usize {
+        self.inner.wheeled.actions().len()
+    }
+
+    /// Height and width of the pictures in `images`, or `None` without a camera.
+    #[getter]
+    fn picture_shape(&self) -> Option<(u32, u32)> {
+        let (width, height) = self.inner.world.picture_px;
+        self.inner.layout.camera.map(|_| (height, width))
+    }
+
+    /// Whether the goal is marked by a red post.
+    #[getter]
+    fn marker(&self) -> bool {
+        self.inner.world.marker
+    }
+
+    /// Whether the robot is in a room with real objects.
+    #[getter]
+    fn furnished(&self) -> bool {
+        self.inner.room.is_some()
+    }
+
+    /// Left and right, per radian of driving forward: negative on a mirrored side.
+    #[getter]
+    fn wheel_counts_per_rad(&self) -> [f32; 2] {
+        self.inner.wheeled.base.counts_per_rad
+    }
+
+    /// Name and width of every array that a step returns.
+    #[getter]
+    fn columns(&self) -> Vec<(&'static str, usize)> {
+        signals::columns(&self.inner)
+    }
+}

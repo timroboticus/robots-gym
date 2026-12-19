@@ -11,6 +11,7 @@ use objects::{Objects, RoomConfig, RoomLayout};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
+use crate::config::Settings;
 use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
@@ -26,17 +27,7 @@ pub struct EpisodeConfig {
     pub room: Option<Furnished>,
     /// Simulation updates (1/60 s) per action.
     pub updates_per_action: usize,
-    pub macs: f64,
-    /// Time that a vision model takes per picture on the robot's computer at full speed.
-    pub vision_s: Option<f32>,
-    pub goal_distance_m: (f32, f32),
-    pub goal_clearance_m: f32,
-    pub ambient_c: (f32, f32),
-    pub battery_soc: (f32, f32),
-    /// Width and height of the camera's pictures, in pixels.
-    pub picture_px: (u32, u32),
-    /// Puts a red post at the goal.
-    pub marker: bool,
+    pub world: Settings,
 }
 
 /// A room with real objects.
@@ -152,8 +143,8 @@ fn sample_arena(
     config: &EpisodeConfig,
     rng: &mut ChaCha8Rng,
 ) -> Result<(ArenaLayout, f32, Vec2), String> {
-    let reach = config.arena.size / 2.0 - config.goal_clearance_m;
-    let (near, far) = config.goal_distance_m;
+    let reach = config.arena.size / 2.0 - config.world.goal_clearance_m;
+    let (near, far) = config.world.goal_distance_m;
     if reach > 0.0 {
         for _ in 0..100 {
             let arena = ArenaLayout::generate(rng.random(), &config.arena);
@@ -163,7 +154,7 @@ fn sample_arena(
                     rng.random_range(-reach..reach),
                     rng.random_range(-reach..reach),
                 );
-                if arena.is_free(goal, config.goal_clearance_m)
+                if arena.is_free(goal, config.world.goal_clearance_m)
                     && (near..=far).contains(&goal.length())
                 {
                     return Ok((arena, heading, goal));
@@ -203,8 +194,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     }
     reseed(world, seed);
 
-    let ambient = AmbientTemperature(sample(&mut rng, config.ambient_c));
-    let soc = sample(&mut rng, config.battery_soc);
+    let ambient = AmbientTemperature(sample(&mut rng, config.world.ambient_c));
+    let soc = sample(&mut rng, config.world.battery_soc);
     world.insert_resource(ambient);
 
     let firmware = config.wheeled.firmware(&config.layout.computer_name);
@@ -227,7 +218,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         room.spawn(&mut commands, &furnished.objects, floor);
     }
     let robot = spawn_robot(&mut commands, &config.build, pose, firmware);
-    if config.marker {
+    if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
             length: MARKER_HEIGHT_M,
@@ -263,15 +254,15 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         .get_mut::<Circuit>(robot)
         .expect("robot has a circuit");
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
-    circuit.set_workload(Workload::macs(config.macs));
-    circuit.set_vision(config.vision_s.map(|seconds| Vision {
+    circuit.set_workload(Workload::macs(config.world.macs));
+    circuit.set_vision(config.world.vision_s.map(|seconds| Vision {
         workload: Workload::measured(seconds),
         rate_hz,
     }));
     circuit.warm_up(rate_hz, ambient);
     circuit.set_picture_format(PictureFormat {
-        width: config.picture_px.0,
-        height: config.picture_px.1,
+        width: config.world.picture_px.0,
+        height: config.world.picture_px.1,
         rate_hz,
         samples: SAMPLES,
     });

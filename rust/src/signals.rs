@@ -9,114 +9,222 @@ use pyo3::types::PyDict;
 
 use crate::episode::{Episode, EpisodeConfig, heading_of};
 
-/// Column names and widths, in the order [`write`] fills them.
-pub fn columns(config: &EpisodeConfig) -> Vec<(&'static str, usize)> {
-    vec![
-        // What the robot itself can measure.
-        ("ranges_m", config.layout.ranges.len()),
-        ("gyro_rad_s", 3),
-        ("accel_mps2", 3),
-        ("wheel_counts", 2),
-        ("odometry", 3),
-        // The onboard computer.
-        ("computer_c", 1),
-        ("computer_utilisation", 1),
-        ("computer_latency_s", 1),
-        ("computer_speed", 1),
-        // Number of the newest picture and when it was taken, of the one that the vision model is
-        // working on, and of the last one it finished. 0 for none.
-        ("picture", 1),
-        ("picture_s", 1),
-        ("looking_at", 1),
-        ("seen", 1),
-        // Truth the robot can't know: for rewards and evaluation only.
-        ("true_position", 3),
-        ("true_heading", 1),
-        ("true_up", 1),
-        ("goal", 2),
-        // To the edge of the nearest object of the wanted class in a furnished room, or else to the
-        // goal.
-        ("true_distance_m", 1),
-        ("collided", 1),
-        ("powered", 1),
-        ("battery_soc", 1),
-        ("time_s", 1),
-        // Index into `LIGHTING`, or -1.
-        ("lighting", 1),
-    ]
+/// What signals are read from.
+struct Robot<'a> {
+    world: &'a World,
+    config: &'a EpisodeConfig,
+    episode: &'a Episode,
+    circuit: &'a Circuit,
+    state: &'a CircuitState,
+    pose: &'a Transform,
 }
 
-pub fn write(world: &World, config: &EpisodeConfig, out: &mut [f32]) {
+impl Robot<'_> {
+    fn imu(&self) -> ImuReading {
+        let imu = self.config.layout.imu.filter(|&i| self.state.powered[i]);
+        imu.and_then(|i| self.state.imus.get(&i).copied())
+            .unwrap_or_default()
+    }
+
+    fn computer(&self) -> &ComputerState {
+        &self.state.computers[&self.config.layout.computer]
+    }
+
+    fn computer_on(&self) -> bool {
+        self.state.powered[self.config.layout.computer]
+    }
+}
+
+type Width = fn(&EpisodeConfig) -> usize;
+type Write = fn(&Robot, &mut [f32]);
+
+/// Every signal: its name, how many numbers it has, and how to read them.
+const SIGNALS: &[(&str, Width, Write)] = &[
+    // What the robot itself can measure.
+    (
+        "ranges_m",
+        |config| config.layout.ranges.len(),
+        |r, out| {
+            for (out, &part) in out.iter_mut().zip(&r.config.layout.ranges) {
+                let reading = r.state.ranges_m.get(&part).copied().flatten();
+                *out = reading
+                    .filter(|_| r.state.powered[part])
+                    .unwrap_or(f32::NAN);
+            }
+        },
+    ),
+    (
+        "gyro_rad_s",
+        |_| 3,
+        |r, out| r.imu().gyro_rad_s.write_to_slice(out),
+    ),
+    (
+        "accel_mps2",
+        |_| 3,
+        |r, out| r.imu().accel_mps2.write_to_slice(out),
+    ),
+    (
+        "wheel_counts",
+        |_| 2,
+        |r, out| {
+            for (out, encoder) in out.iter_mut().zip(r.config.wheeled.base.encoders) {
+                *out = r.state.encoder_counts.get(&encoder).copied().unwrap_or(0) as f32;
+            }
+        },
+    ),
+    (
+        "odometry",
+        |_| 3,
+        |r, out| {
+            let odometry = &r.episode.odometry;
+            odometry
+                .position
+                .extend(odometry.heading)
+                .write_to_slice(out);
+        },
+    ),
+    // The onboard computer.
+    (
+        "computer_c",
+        |_| 1,
+        |r, out| out[0] = r.computer().temperature_c,
+    ),
+    (
+        "computer_utilisation",
+        |_| 1,
+        |r, out| out[0] = r.computer().utilisation,
+    ),
+    (
+        "computer_latency_s",
+        |_| 1,
+        |r, out| out[0] = r.computer().latency_s,
+    ),
+    (
+        "computer_speed",
+        |_| 1,
+        |r, out| {
+            out[0] = if r.computer_on() {
+                r.computer().speed
+            } else {
+                0.0
+            }
+        },
+    ),
+    // Number of the newest picture and when it was taken, of the one that the vision model is
+    // working on, and of the last one it finished. 0 for none.
+    (
+        "picture",
+        |_| 1,
+        |r, out| out[0] = r.episode.picture.as_ref().map_or(0.0, |(n, _)| *n as f32),
+    ),
+    (
+        "picture_s",
+        |_| 1,
+        |r, out| {
+            out[0] = r
+                .episode
+                .picture
+                .as_ref()
+                .map_or(0.0, |(_, p)| p.taken_s as f32)
+        },
+    ),
+    (
+        "looking_at",
+        |_| 1,
+        |r, out| out[0] = r.computer().looking_at().unwrap_or(0) as f32,
+    ),
+    (
+        "seen",
+        |_| 1,
+        |r, out| out[0] = r.computer().seen.map_or(0.0, |(n, _)| n as f32),
+    ),
+    // Truth the robot can't know: for rewards and evaluation only.
+    (
+        "true_position",
+        |_| 3,
+        |r, out| r.pose.translation.write_to_slice(out),
+    ),
+    ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
+    ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),
+    ("goal", |_| 2, |r, out| r.episode.goal.write_to_slice(out)),
+    // To the edge of the nearest object of the wanted class in a furnished room, or else to the
+    // goal.
+    (
+        "true_distance_m",
+        |_| 1,
+        |r, out| {
+            let at = r.pose.translation.xz();
+            out[0] = match (&r.episode.room, &r.config.room) {
+                (Some(room), Some(furnished)) => room.distance_to_target(at, &furnished.objects),
+                _ => at.distance(r.episode.goal),
+            };
+        },
+    ),
+    (
+        "collided",
+        |_| 1,
+        |r, out| out[0] = f32::from(r.episode.collided),
+    ),
+    (
+        "powered",
+        |_| 1,
+        |r, out| {
+            let mcu = r.circuit.netlist.controller;
+            let mcu_on = mcu.is_some_and(|c| r.state.powered[c]);
+            out[0] = f32::from(mcu_on && r.computer_on());
+        },
+    ),
+    (
+        "battery_soc",
+        |_| 1,
+        |r, out| {
+            let battery = r.config.layout.battery;
+            let soc = battery.and_then(|b| r.state.battery_soc.get(&b).copied());
+            out[0] = soc.unwrap_or(0.0) as f32;
+        },
+    ),
+    ("time_s", |_| 1, |r, out| out[0] = r.state.time_s),
+    // Index into `LIGHTING`, or -1.
+    (
+        "lighting",
+        |_| 1,
+        |r, out| {
+            let lit = r.config.room.is_some() || r.config.arena.lighting.is_some();
+            let light = r.world.get_resource::<Lighting>().filter(|_| lit);
+            let kind = light.and_then(|l| LightingKind::ALL.iter().position(|k| *k == l.kind));
+            out[0] = kind.map_or(-1.0, |k| k as f32);
+        },
+    ),
+];
+
+/// Names and widths, in the order in which [`write`] fills them.
+pub fn columns(config: &EpisodeConfig) -> Vec<(&'static str, usize)> {
+    let columns = SIGNALS.iter();
+    columns
+        .map(|(name, width, _)| (*name, width(config)))
+        .collect()
+}
+
+pub fn write(world: &World, config: &EpisodeConfig, mut out: &mut [f32]) {
     let episode = world.resource::<Episode>();
-    let layout = &config.layout;
     let circuit = world
         .get::<Circuit>(episode.robot)
         .expect("robot has a circuit");
-    let pose = world
-        .get::<Transform>(episode.robot)
-        .expect("robot has a pose");
-    let state = &circuit.state;
-    let computer = &state.computers[&layout.computer];
-    let mut out = out.iter_mut();
-    let mut put = |v: f32| *out.next().expect("row is wide enough") = v;
-
-    for &r in &layout.ranges {
-        let reading = state.ranges_m.get(&r).copied().flatten();
-        put(reading.filter(|_| state.powered[r]).unwrap_or(f32::NAN));
+    let robot = Robot {
+        world,
+        config,
+        episode,
+        circuit,
+        state: &circuit.state,
+        pose: world
+            .get::<Transform>(episode.robot)
+            .expect("robot has a pose"),
+    };
+    for (_, width, write) in SIGNALS {
+        let (column, rest) = out.split_at_mut(width(config));
+        write(&robot, column);
+        out = rest;
     }
-    let imu = layout
-        .imu
-        .filter(|&i| state.powered[i])
-        .and_then(|i| state.imus.get(&i).copied())
-        .unwrap_or_default();
-    imu.gyro_rad_s.to_array().into_iter().for_each(&mut put);
-    imu.accel_mps2.to_array().into_iter().for_each(&mut put);
-    for e in config.wheeled.base.encoders {
-        put(state.encoder_counts.get(&e).copied().unwrap_or(0) as f32);
-    }
-    put(episode.odometry.position.x);
-    put(episode.odometry.position.y);
-    put(episode.odometry.heading);
-
-    put(computer.temperature_c);
-    put(computer.utilisation);
-    put(computer.latency_s);
-    put(if state.powered[layout.computer] {
-        computer.speed
-    } else {
-        0.0
-    });
-
-    let picture = episode.picture.as_ref();
-    put(picture.map_or(0.0, |(number, _)| *number as f32));
-    put(picture.map_or(0.0, |(_, p)| p.taken_s as f32));
-    put(computer.looking_at().unwrap_or(0) as f32);
-    put(computer.seen.map_or(0.0, |(number, _)| number as f32));
-
-    pose.translation.to_array().into_iter().for_each(&mut put);
-    put(heading_of(pose));
-    put(pose.up().y);
-    put(episode.goal.x);
-    put(episode.goal.y);
-    let at = pose.translation.xz();
-    put(match (&episode.room, &config.room) {
-        (Some(room), Some(furnished)) => room.distance_to_target(at, &furnished.objects),
-        _ => at.distance(episode.goal),
-    });
-    put(f32::from(episode.collided));
-    let mcu_on = circuit.netlist.controller.is_some_and(|c| state.powered[c]);
-    put(f32::from(mcu_on && state.powered[layout.computer]));
-    put(layout
-        .battery
-        .and_then(|b| state.battery_soc.get(&b).copied())
-        .unwrap_or(0.0) as f32);
-    put(state.time_s);
-    let lit = config.room.is_some() || config.arena.lighting.is_some();
-    let kind = lit.then_some(()).and_then(|()| {
-        let kind = world.get_resource::<Lighting>()?.kind;
-        LightingKind::ALL.iter().position(|k| *k == kind)
-    });
-    put(kind.map_or(-1.0, |k| k as f32));
 }
 
 /// The newest picture that each robot's computer has received, as `images`: one row, height, width,
@@ -129,7 +237,10 @@ pub fn add_images<'a>(
     let Some(camera) = config.layout.camera else {
         return Ok(());
     };
-    let (width, height) = (config.picture_px.0 as usize, config.picture_px.1 as usize);
+    let (width, height) = (
+        config.world.picture_px.0 as usize,
+        config.world.picture_px.1 as usize,
+    );
     let size = width * height * 3;
     let mut pixels = Vec::new();
     let mut count = 0;

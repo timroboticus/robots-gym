@@ -20,5 +20,7 @@ This module follows the root `CLAUDE.md` (outside-in rule, conventions). Rules h
 - Observations may only use what the robot can measure. `true_*`, `collided` and similar signals
   are for rewards and evaluation.
 - Same seed, same rollout, for any number of threads.
-- A new signal = a column in `rust/src/signals.rs` (`columns` and `write`) + the README table.
+- A new signal = an entry of `SIGNALS` in `rust/src/signals.rs` + the README table.
+- A new setting = a field of `WorldConfig` + one of the same name in `Settings` in
+  `rust/src/config.rs` + the README.
 - Keep the `engine`, `framework`, `objects` and `parts` tags in `rust/Cargo.toml` matching each other.
