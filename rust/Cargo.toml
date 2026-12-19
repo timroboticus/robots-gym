@@ -1,6 +1,6 @@
 [package]
 name = "robots-gym"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -10,10 +10,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false }
-engine = { git = "https://github.com/timroboticus/engine", tag = "v0.5.1" }
-framework = { git = "https://github.com/timroboticus/framework", tag = "v0.4.1" }
+engine = { git = "https://github.com/timroboticus/engine", tag = "v0.6.0" }
+framework = { git = "https://github.com/timroboticus/framework", tag = "v0.5.0" }
 numpy = "0.30"
-parts = { git = "https://github.com/timroboticus/parts", tag = "v0.4.1" }
+parts = { git = "https://github.com/timroboticus/parts", tag = "v0.5.0" }
 pyo3 = { version = "0.30", features = ["abi3-py312"] }
 rand = "0.9"
 rand_chacha = "0.9"

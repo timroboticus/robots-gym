@@ -6,7 +6,7 @@ from robots_gym.config import ROVER_PI, WorldConfig
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
 from robots_gym.task import GoalTask, Signals, StepResult, Task, estimated_goal
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "ROVER_PI",
     "GoalTask",
