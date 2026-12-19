@@ -105,7 +105,7 @@ fn begin(world: &mut World) {
 const SHOVE_MPS: f32 = 1.2;
 
 /// Arrow keys or WASD take over from the policy while they are held. H lights a headlight, and Q and
-/// E step sideways on legs.
+/// E step sideways on legs, where I, J, K and L turn the head.
 fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f32]) {
     let axis = |plus: [KeyCode; 2], minus: [KeyCode; 2]| {
         f32::from(keys.any_pressed(plus)) - f32::from(keys.any_pressed(minus))
@@ -116,7 +116,11 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
     if let Machine::Legs(..) = machine {
         let side = axis([KeyE; 2], [KeyQ; 2]);
         if [drive, turn, side] != [0.0; 3] {
-            action.copy_from_slice(&[drive, turn, side, 0.0]);
+            action[..4].copy_from_slice(&[drive, turn, side, 0.0]);
+        }
+        let head = [axis([KeyL; 2], [KeyJ; 2]), axis([KeyI; 2], [KeyK; 2])];
+        if head != [0.0; 2] {
+            action[4..].copy_from_slice(&head);
         }
         return;
     }

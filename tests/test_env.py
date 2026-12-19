@@ -228,13 +228,35 @@ def test_humanoid_walks_where_it_is_told() -> None:
     sim = VecSim(world.build(), [1, 2, 3])
     start = sim.signals()
     for _ in range(10 * world.control_hz):
-        sim.step(np.array([[0.8, 0, 0, 0], [0, 0, 0, 0], [0, 1, 0, 0]], np.float32))
+        sim.step(
+            np.array([[0.8, 0, 0], [0, 0, 0], [0, 1, 0]], np.float32)
+            @ np.eye(3, 6, dtype=np.float32)
+        )
     end = sim.signals()
     walked = np.linalg.norm(end["true_position"] - start["true_position"], axis=1)
     assert (end["true_up"] > 0.9).all()
     assert 3.0 < walked[0] < 5.0
     assert walked[1] < 0.1
     assert walked[2] < 1.0
+
+
+@pytest.mark.skipif(
+    not (bodies_folder() / "humanoid").exists(),
+    reason="needs python -m robots_gym.get humanoid",
+)
+def test_humanoid_turns_its_head() -> None:
+    world = WorldConfig(robot=HUMANOID, obstacles=0, picture_px=None)
+    sim = VecSim(world.build(), [1, 1, 1])
+    sides = np.zeros((3, 6), np.float32)
+    sides[:, 4] = [0, -1, 1]
+    for _ in range(2 * world.control_hz):
+        sim.step(sides)
+    signals = sim.signals()
+    pan = signals["joint_angles_rad"][:, -2]
+    assert np.allclose(pan, [0, 1.57, -1.57], atol=0.1)
+    ahead, left, right = signals["depth_m"]
+    assert not np.array_equal(ahead, left, equal_nan=True)
+    assert not np.array_equal(left, right, equal_nan=True)
 
 
 @pytest.mark.skipif(
@@ -248,7 +270,7 @@ def test_humanoid_gets_up() -> None:
     sim = VecSim(world.build(), list(range(8)))
     modes = []
     for _ in range(15 * world.control_hz):
-        sim.step(np.zeros((8, 4), np.float32))
+        sim.step(np.zeros((8, 6), np.float32))
         modes.append(sim.signals()["mode"][:, 0])
-    assert (np.max(modes, axis=0) == 2).all(), "all have to get up"
+    assert (np.array(modes) == 2).any(axis=0).all(), "all have to get up"
     assert (sim.signals()["true_up"] > 0.9).sum() >= 7

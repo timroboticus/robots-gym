@@ -50,7 +50,10 @@ the floor, `robot_radius_m` (space kept free for the robot), and a `target` that
 vision model takes per picture on the onboard computer.
 
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `fallen=True` drops a
-robot with legs, so that it starts lying somehow.
+robot with legs, so that it starts lying somehow. `fallen_where` says what is around it then: `open` (nothing),
+`wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
+of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
+at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.
 
 `build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
@@ -125,7 +128,8 @@ and driver, for any number of environments or threads, but may differ slightly o
 without a camera never use the graphics card.
 
 ### A humanoid that walks
-`HUMANOID` is [Berkeley Humanoid Lite](https://lite.berkeley-humanoid.org): 0.8 m, 16 kg, 22 joints. It walks
+`HUMANOID` is [Berkeley Humanoid Lite](https://lite.berkeley-humanoid.org): 0.8 m, 22 joints, with a head
+of ours on top: 17.5 kg and 24 joints in all. It walks
 with the policy that its designers trained, so nothing needs training. Get its body and policy once:
 
 ```sh
@@ -135,17 +139,24 @@ python -m robots_gym.get humanoid   # into ~/.cache/robots, or --folder FOLDER
 They are not part of this package: the body is CC-BY-SA-4.0 and the policy MIT (`CREDITS.txt`). With
 another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 
-- Actions are walking ahead (1 is 0.5 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s), and
-  above 0 to let it find its own way, which makes it ignore the other three.
+- Actions are walking ahead (1 is 0.5 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s),
+  above 0 to let it find its own way, which makes it ignore the first three, and turning its head to the right and
+  up. At 0 the head looks ahead and 30° down. In the window, I/J/K/L move it.
   The policy turns them into 22 joint angles, 25 times per second of simulated time, whatever `control_hz`.
 - It hardly turns on the spot, so it takes steps in a small circle instead.
-- It has a RealSense D435i on its trunk: colour pictures, and depth (`depth_m`) from 0.3 to 3 m.
+- Its head turns 90° to both sides, and from 60° down to 30° up. Two servos turn it, ball bearings and brackets
+  carry it, and a guard on the trunk takes the blow in a fall.
+- It has a RealSense D435i on its head: colour pictures, and depth (`depth_m`) from 0.3 to 3 m.
 - After a fall it waits until it lies still and gets up by itself: `mode` is 0 while it walks, 1 while it lies
-  and 2 while it gets up. For that its motors may use up to 12 and 8 N·m instead of 4 and 6.
-- Getting up and finding its way are two networks of ours, trained with
+  and 2 while it gets up. If it isn't up after 5 s it tries another way.
+- When it sees a step ahead, up or down, it climbs (`mode` 3) until 3.5 s after the last one. You still steer, but
+  its head looks down by itself. It is made for steps of up to 12 cm;
+  [training](https://github.com/timroboticus/training) has the results.
+- For getting up and climbing, its motors may use up to 12 and 8 N·m instead of 4 and 6.
+- Getting up, climbing and finding its way are three networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
-  (`robots/humanoid/getup.bin` and `pilot.bin`). A robot file without such a folder only walks.
-- It is for flat floors. It can't climb, use its hands, see behind itself or anything nearer than 0.3 m.
+  (`robots/humanoid/getup.bin`, `stairs.bin` and `pilot.bin`). A robot file without such a folder only walks.
+- It can't use its hands, see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
@@ -154,7 +165,7 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
-order (NaN while its drive is off). `depth_m` has 16 × 9 distances along the depth camera's axis, row by row from
+order (NaN while its drive is off). `depth_m` has 32 × 18 distances along the depth camera's axis, row by row from
 the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
@@ -163,7 +174,7 @@ the top left (NaN: nothing in range). Without joints, wheels or depth, their sig
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
-| `depth_m` | `mode` (what its program does) | `touching_s` (time touching anything but the floor), `true_explored` (share of a furnished room's reachable floor it has been to) |
+| `depth_m` | `mode` (what its program does) | `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot

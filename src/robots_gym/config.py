@@ -58,6 +58,13 @@ class WorldConfig:
     a depth camera still measures."""
     fallen: bool = False
     """Drops a robot with legs, so that it starts lying somehow."""
+    fallen_where: str = "open"
+    """What is around it then: `open` (nothing), `wall`, `corner`, `gap` (between two objects),
+    `table` (under it) or `steps`."""
+    stairs_m: tuple[float, float] | None = None
+    """Range of the height of steps, for a flight of stairs ahead of the robot, up and down again,
+    with the goal behind it. Needs an arena of at least 12 m. In a furnished room, the steps lead to
+    a platform against a wall."""
     lighting: tuple[str, ...] | None = None
     """Kinds of light to draw from, out of `LIGHTING`. By default all of them for a robot with a
     camera; without one, light makes no difference."""

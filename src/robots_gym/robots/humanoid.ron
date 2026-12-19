@@ -1,5 +1,5 @@
 // Berkeley Humanoid Lite: 0.8 m, 22 joints, printed gearboxes. Its body comes from its designers
-// (python -m robots_gym.get humanoid). Parts: the products in their parts list where it names them,
+// (python -m robots_gym.get humanoid); the head is ours. Parts: the products in their parts list where it names them,
 // otherwise similar ones.
 (
     name: "humanoid",
@@ -13,6 +13,7 @@
             (name: "hub", part: "anker-a7516-usb-hub"),
             (name: "imu", part: "hiwonder-im10a"),
             (name: "camera", part: "realsense-d435i"),
+            (name: "servo_bus", part: "robotis-u2d2"),
             (name: "can_left_arm", part: "waveshare-usb-can-a"),
             (name: "can_right_arm", part: "waveshare-usb-can-a"),
             (name: "can_left_leg", part: "waveshare-usb-can-a"),
@@ -28,6 +29,7 @@
             ("hub.USB1", "can_left_arm.USB"),
             ("hub.USB2", "can_right_arm.USB"),
             ("hub.USB3", "camera.USB"),
+            ("hub.USB4", "servo_bus.USB"),
         ],
     ),
     // Gear ratio from their configuration, efficiency from their paper.
@@ -59,6 +61,52 @@
             ],
         ),
     },
+    servos: { "neck": (part: "dynamixel-xm430-w350-t", wires: [("pc_supply.OUT", "VIN")]) },
+    // A head that turns and tilts. Bearings and brackets carry it, the servos only turn it, and a
+    // guard on the trunk takes the blow when it falls. Every shape has the mass of what it is made
+    // of, with screws, inserts and cables (estimated at 20 g) in the fill of the housing.
+    additions: [(on: "base", link: (
+        name: "neck", position_m: (0, 0, 0), rotation: (0, 0, 0, 1),
+        shapes: [
+            // Housing of the pan servo and, above it, of the outer rings of both bearings.
+            (position_m: (0, 0.293, 0.012), shape: Box((0.036, 0.036, 0.056)), made_of: "pla", fill: 0.4),
+            (position_m: (0, 0.328, 0), shape: Cylinder(radius_m: 0.027, length_m: 0.034), made_of: "pla", fill: 0.6),
+            // Guard, of 30 x 30 x 1.5 mm tube: two posts bolted to the whole back of the trunk, and a
+            // frame above the head that also reaches in front.
+            (position_m: (-0.06, 0.275, 0.092), shape: Box((0.03, 0.43, 0.03)), made_of: "aluminium-6061", fill: 0.19),
+            (position_m: (0.06, 0.275, 0.092), shape: Box((0.03, 0.43, 0.03)), made_of: "aluminium-6061", fill: 0.19),
+            (position_m: (-0.06, 0.475, -0.009), shape: Box((0.03, 0.03, 0.172)), made_of: "aluminium-6061", fill: 0.19),
+            (position_m: (0.06, 0.475, -0.009), shape: Box((0.03, 0.03, 0.172)), made_of: "aluminium-6061", fill: 0.19),
+            (position_m: (0, 0.475, -0.085), shape: Box((0.09, 0.02, 0.02)), made_of: "aluminium-6061", fill: 0.36),
+            (position_m: (0, 0.475, 0.092), shape: Box((0.09, 0.02, 0.02)), made_of: "aluminium-6061", fill: 0.36),
+        ],
+        parts: [
+            (part: "dynamixel-xm430-w350-t", position_m: (0, 0.293, 0.012), rotation: (0.7071068, 0, 0, 0.7071068)),
+            (part: "nsk-6806zz", position_m: (0, 0.3155, 0)),
+            (part: "nsk-6806zz", position_m: (0, 0.3395, 0)),
+            (part: "robotis-u2d2", position_m: (0, 0.2, 0.03)),
+        ],
+        children: [(
+            name: "head_pan", position_m: (0, 0.347, 0), rotation: (0, 0, 0, 1),
+            // Dry friction: bearings, and the cables that bend in the tube.
+            joint: (name: "head_pan_joint", axis: (0, 1, 0), limits_rad: (-1.5708, 1.5708), frictionloss_nm: 0.01),
+            shapes: [
+                // A hollow tube through both bearings, with the cables inside.
+                (position_m: (0, -0.018, 0), shape: Cylinder(radius_m: 0.015, length_m: 0.036), made_of: "aluminium-6061", fill: 0.25),
+                (position_m: (0, 0.003, 0), shape: Cylinder(radius_m: 0.027, length_m: 0.006), made_of: "aluminium-6061"),
+                // Holds the tilt servo.
+                (position_m: (0, 0.028, 0.014), shape: Box((0.034, 0.045, 0.022)), made_of: "pla", fill: 0.5),
+            ],
+            parts: [(part: "dynamixel-xm430-w350-t", position_m: (0, 0.065, 0.012), rotation: (0.5, 0.5, 0.5, 0.5))],
+            children: [(
+                name: "head_tilt", position_m: (0, 0.065, 0), rotation: (0, 0, 0, 1),
+                joint: (name: "head_tilt_joint", axis: (1, 0, 0), limits_rad: (-1.0472, 0.5236), frictionloss_nm: 0.01),
+                // Camera plate, on the frame that holds on to both sides of the servo.
+                shapes: [(position_m: (0, 0, -0.0295), shape: Box((0.06, 0.024, 0.003)), made_of: "aluminium-6061")],
+                parts: [(part: "robotis-fr12-h101", position_m: (0, 0, -0.012))],
+            )],
+        )],
+    ))],
     // Gains, limits and starting angles as in the training of its policy, whose order this is.
     // The peaks are for getting up. Its designers held a 6512 at 20 N·m (their paper, figure 9);
     // there is no test of the 5010, so its 8 N·m is an estimate.
@@ -107,10 +155,15 @@
             damping_nm_s_per_rad: 2.0, torque_limit_nm: 6.0, peak_torque_nm: 8.0, start_rad: -0.3),
         (name: "leg_right_ankle_roll_joint", actuator: "5010", bus: "can_right_leg.CAN", can_id: 14, stiffness_nm_per_rad: 20.0,
             damping_nm_s_per_rad: 2.0, torque_limit_nm: 6.0, peak_torque_nm: 8.0),
+        // The head comes last: the walking policy doesn't know it. Its servos could do 4 N·m, but
+        // give way earlier when it falls, which spares their gears.
+        (name: "head_pan_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 1, stiffness_nm_per_rad: 10.0,
+            damping_nm_s_per_rad: 0.5, torque_limit_nm: 1.0),
+        (name: "head_tilt_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 2, stiffness_nm_per_rad: 10.0,
+            damping_nm_s_per_rad: 0.5, torque_limit_nm: 1.0, start_rad: -0.5236),
     ],
     mounts: [
         (part: "imu", link: "imu_2"),
-        // On top of the trunk, where it sees the floor from 0.5 m ahead.
-        (part: "camera", link: "base", outside: (position_m: (0, 0.2925, -0.06), pitch_deg: -30)),
+        (part: "camera", link: "head_tilt", outside: (position_m: (0, 0, -0.0435))),
     ],
 )

@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 use crate::config::Settings;
 use crate::explored::Explored;
+use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
 use crate::walker::{self, DEPTH_PX, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
@@ -114,6 +115,8 @@ pub struct EpisodeConfig {
     pub arena: ArenaConfig,
     /// Used instead of the arena.
     pub room: Option<Furnished>,
+    /// Where a robot falls that starts fallen.
+    pub place: Place,
     /// Simulation updates (1/60 s) per action.
     pub updates_per_action: usize,
     pub world: Settings,
@@ -227,6 +230,7 @@ pub struct Episode {
     pub explored: Option<Explored>,
     /// The room, if it is furnished.
     pub room: Option<Arc<RoomLayout>>,
+    pub stairs: Option<Stairs>,
     /// The newest picture and its number, counted from 1.
     pub picture: Option<(u64, Arc<Picture>)>,
 }
@@ -243,17 +247,36 @@ struct Scene {
     start: Vec2,
     heading: f32,
     goal: Vec2,
+    stairs: Option<Stairs>,
 }
 
 fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
     let Some(furnished) = &config.room else {
-        let (arena, heading, goal) = sample_arena(config, rng)?;
+        let (mut arena, heading, mut goal) = sample_arena(config, rng)?;
+        let stairs = config.world.stairs_m.map(|rise| {
+            let rise_m = sample(rng, rise);
+            stairs_ahead(rise_m, heading, rng)
+        });
+        if let Some(stairs) = &stairs {
+            let ahead = stairs.at.normalize();
+            goal = stairs.at + ahead * (stairs.length_m() + 0.8);
+            if goal.abs().max_element() > arena.size / 2.0 - 0.5 {
+                return Err("stairs need an arena of at least 12 m".into());
+            }
+            let start = Vec2::ZERO;
+            arena.obstacles.retain(|block| {
+                let middle = block.center.xz();
+                let nearest = start + ahead * (middle - start).dot(ahead).clamp(0.0, goal.length());
+                middle.distance(nearest) > stairs.width_m / 2.0 + block.size.xz().length() / 2.0
+            });
+        }
         return Ok(Scene {
             arena: Some(arena),
             room: None,
             start: Vec2::ZERO,
             heading,
             goal,
+            stairs,
         });
     };
     let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
@@ -262,6 +285,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         heading: room.heading,
         goal: room.pieces[room.target].at,
         arena: None,
+        stairs: room.platform.clone(),
         room: Some(Arc::new(room)),
     })
 }
@@ -306,6 +330,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         start,
         heading,
         goal,
+        mut stairs,
     } = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
@@ -328,11 +353,12 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
 
     let pose =
         Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
-    let posture = config
-        .world
-        .fallen
-        .then(|| random_fall(&config.machine, start, &mut rng))
-        .flatten();
+    let fall = match &config.machine {
+        Machine::Legs(_, walker) if config.world.fallen => {
+            Some(Fall::random(config.place, walker, start, &mut rng))
+        }
+        _ => None,
+    };
     let mut commands = world.commands();
     if let Some(arena) = &arena {
         let lighting = config.arena.lighting.as_ref().map(|lighting| {
@@ -340,6 +366,15 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             Lighting::generate(seed, arena.size, arena.obstacles.len(), lighting)
         });
         arena.spawn_lit(&mut commands, &config.arena, lighting.as_ref());
+        let wood = config.arena.obstacle_material.as_ref();
+        let wood = wood.expect("set in SimConfig");
+        if let Some(stairs) = &stairs {
+            spawn_stairs(stairs, &mut commands, wood);
+        }
+        if let Some(fall) = &fall {
+            fall.spawn(&mut commands, wood);
+            stairs = fall.stairs.clone().or(stairs);
+        }
     }
     if let (Some(room), Some(furnished)) = (&room, &config.room) {
         let floor = config
@@ -350,9 +385,12 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         room.spawn(&mut commands, &furnished.objects, floor);
     }
     let computer = &config.layout.computer_name;
-    let robot = config
-        .machine
-        .spawn(&mut commands, pose, posture.as_ref(), computer);
+    let robot = config.machine.spawn(
+        &mut commands,
+        pose,
+        fall.as_ref().map(|f| &f.posture),
+        computer,
+    );
     if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
@@ -427,6 +465,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             .as_ref()
             .map(|r| Explored::new(r, config.world.robot_radius_m)),
         room,
+        stairs,
         picture: None,
     });
     Ok(())
@@ -435,19 +474,6 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
 /// What the robot's program is doing, as a [`Mode`](crate::walker::Mode).
 #[derive(Component)]
 pub struct Doing(pub Arc<AtomicU8>);
-
-/// In the air any way round with its joints anywhere, so that it lies somehow once it has landed.
-fn random_fall(machine: &Machine, at: Vec2, rng: &mut ChaCha8Rng) -> Option<Posture> {
-    let Machine::Legs(_, walker) = machine else {
-        return None;
-    };
-    let mut normal = || rng.sample::<f32, _>(rand_distr::StandardNormal);
-    let turn = Quat::from_xyzw(normal(), normal(), normal(), normal()).normalize();
-    Some(Posture {
-        trunk: Transform::from_xyz(at.x, 0.6, at.y).with_rotation(turn),
-        angles_rad: walker.any_angles(rng),
-    })
-}
 
 /// Marks the goal's visual.
 #[derive(Component)]

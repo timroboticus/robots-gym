@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::episode::{EpisodeConfig, Furnished, RobotLayout, export, load_robot};
+use crate::places::Place;
 use crate::signals;
 
 /// Read by name from Python's `WorldConfig`, which says what they mean.
@@ -32,6 +33,8 @@ pub struct Settings {
     pub marker: bool,
     pub picture_px: Option<(u32, u32)>,
     pub fallen: bool,
+    pub fallen_where: String,
+    pub stairs_m: Option<(f32, f32)>,
     pub lighting: Option<Vec<String>>,
     pub room_size_m: (f32, f32),
     pub robot_radius_m: f32,
@@ -93,6 +96,18 @@ impl SimConfig {
         {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
         }
+        let place = Place::ALL
+            .into_iter()
+            .find(|p| p.name() == world.fallen_where)
+            .ok_or_else(|| {
+                let names = Place::ALL.map(Place::name).join(", ");
+                let place = &world.fallen_where;
+                PyValueError::new_err(format!("unknown place `{place}` to fall; there is {names}"))
+            })?;
+        if objects.is_some() && place != Place::Open {
+            let message = "`fallen_where` is for arenas, not furnished rooms";
+            return Err(PyValueError::new_err(message));
+        }
         let kind = |name: &String| {
             let names = || LightingKind::ALL.map(LightingKind::name).join(", ");
             LightingKind::from_name(name).ok_or_else(|| {
@@ -120,6 +135,7 @@ impl SimConfig {
                     reach_m: world.robot_radius_m + 0.1,
                     things: world.things,
                     target: world.target.clone(),
+                    platform_m: world.stairs_m,
                     lighting: LightingConfig {
                         kinds: indoors,
                         margin_m: 0.0,
@@ -151,6 +167,7 @@ impl SimConfig {
                 layout,
                 arena,
                 room,
+                place,
                 updates_per_action: (update_hz / control_hz) as usize,
                 world,
             },
@@ -208,13 +225,13 @@ impl SimConfig {
         let build = &walker.plain;
         let mut joints = Vec::new();
         for joint in &build.design.joints {
-            let actuator = &build.design.actuators[&joint.actuator];
+            let (motor, gear_efficiency) = build.motor(joint);
             let row = PyDict::new(py);
             // A joint is called like the link that it turns.
             row.set_item("name", build.link(&joint.name))?;
-            row.set_item("motor", &actuator.motor)?;
+            row.set_item("motor", motor)?;
             for (key, value) in [
-                ("gear_efficiency", actuator.gear_efficiency),
+                ("gear_efficiency", gear_efficiency),
                 ("stiffness_nm_per_rad", joint.stiffness_nm_per_rad),
                 ("damping_nm_s_per_rad", joint.damping_nm_s_per_rad),
                 ("torque_limit_nm", joint.torque_limit_nm),

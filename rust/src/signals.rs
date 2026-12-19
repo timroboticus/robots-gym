@@ -118,7 +118,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
             }
         },
     ),
-    // On legs: 0 walks, 1 has fallen, 2 gets up.
+    // On legs: 0 walks, 1 has fallen, 2 gets up, 3 climbs.
     (
         "mode",
         |config| config.layout.drives.len().min(1),
@@ -189,6 +189,15 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         "true_position",
         |_| 3,
         |r, out| r.pose.translation.write_to_slice(out),
+    ),
+    // How high the floor or the step under its trunk is.
+    (
+        "true_ground_m",
+        |_| 1,
+        |r, out| {
+            let at = r.pose.translation.xz();
+            out[0] = r.episode.stairs.as_ref().map_or(0.0, |s| s.height_at(at));
+        },
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
     ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),

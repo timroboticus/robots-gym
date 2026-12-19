@@ -1,4 +1,4 @@
-//! How much of a furnished room's floor a robot has been to.
+//! How much of a furnished room's floor a robot has been to, with that of a platform.
 
 use std::collections::VecDeque;
 
@@ -31,7 +31,7 @@ impl Explored {
             }
             let at = point(x, z);
             let been = std::mem::replace(&mut seen[(z * side + x) as usize], true);
-            if been || room.pieces.iter().any(|p| p.distance(at) <= radius_m) {
+            if been || !room.is_free(at, radius_m) {
                 continue;
             }
             left.push(at);
