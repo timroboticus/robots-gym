@@ -15,7 +15,7 @@ from robots_gym.task import (
     estimated_goal,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "LIGHTING",
     "ROVER_CAM",
