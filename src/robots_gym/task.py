@@ -21,6 +21,8 @@ Signals = dict[str, Array]
 
 @dataclass
 class StepResult:
+    """What `Task.step` returns: arrays with one number per environment, of shape (N,)."""
+
     reward: Array
     terminated: Mask
     truncated: Mask
@@ -31,16 +33,21 @@ class StepResult:
 class Task(ABC):
     """Subclass this to define your own task.
 
+    Every signal is an array of shape (N, width), also those with a single number per environment:
+    `signals["time_s"][:, 0]` has shape (N,).
+
     `observe` must only use what the robot can know: the sensor signals and `odometry`. The
     `true_*` signals, `collided` and `goal` relative to the true pose are for `step`.
     """
 
     observation_size: int
-    """Set by `bind`."""
+    """How many numbers `observe` returns per environment. Set it in `bind`."""
 
     @property
     def observation_space(self) -> gym.spaces.Space:
         """Of one environment. Override it when `observe` returns more than one row of numbers."""
+        if not hasattr(self, "observation_size"):
+            raise TypeError(f"{type(self).__name__}.bind must set self.observation_size")
         return gym.spaces.Box(-np.inf, np.inf, (self.observation_size,), np.float32)
 
     @abstractmethod
@@ -160,6 +167,21 @@ class GoalTask(Task):
                 "timeout": timeout,
             },
         )
+
+
+def judge(task: Task, signals: Signals, actions: Array) -> StepResult:
+    """`task.step`, checked: an array of shape (N, 1) would silently broadcast to (N, N)."""
+    result = task.step(signals, actions)
+    arrays = {"reward": result.reward, "terminated": result.terminated}
+    arrays |= {"truncated": result.truncated}
+    arrays |= {f"outcome[{name!r}]": mask for name, mask in result.outcome.items()}
+    for name, array in arrays.items():
+        if np.shape(array) != (len(actions),):
+            raise ValueError(
+                f"{type(task).__name__}.step returned {name} with shape {np.shape(array)} instead "
+                f"of ({len(actions)},); signals have a column axis, so use signals[...][:, 0]"
+            )
+    return result
 
 
 def true_goal_distance(signals: Signals) -> Array:

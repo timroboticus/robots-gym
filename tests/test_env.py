@@ -13,11 +13,15 @@ from robots_gym import (
     ROVER_CAM,
     ROVER_VISION,
     FindTask,
+    GoalTask,
     ObjectTask,
     RobotVectorEnv,
+    Signals,
+    StepResult,
     WorldConfig,
     estimated_goal,
 )
+from robots_gym.task import Array
 
 
 def rollout(threads: int, steps: int = 60) -> list[Any]:
@@ -51,6 +55,26 @@ def test_reused_world_matches_a_fresh_one() -> None:
 def test_impossible_goal_is_an_error() -> None:
     with pytest.raises(ValueError, match="no room for a goal"):
         RobotVectorEnv(1, WorldConfig(goal_distance_m=(9.0, 10.0))).reset(seed=0)
+
+
+def test_a_broken_robot_file_is_named(tmp_path: Path) -> None:
+    robot = tmp_path / "broken.ron"
+    robot.write_text("(name: ")
+    with pytest.raises(ValueError, match="broken.ron:1:"):
+        WorldConfig(robot=robot).build()
+
+
+def test_results_of_a_task_need_one_number_per_robot() -> None:
+    class Wide(GoalTask):
+        def step(self, signals: Signals, actions: Array) -> StepResult:
+            result = super().step(signals, actions)
+            result.terminated = signals["collided"] > 0
+            return result
+
+    env = RobotVectorEnv(2, task=Wide())
+    env.reset(seed=0)
+    with pytest.raises(ValueError, match=r"terminated with shape \(2, 1\)"):
+        env.step(np.zeros((2, 2)))
 
 
 def test_drives_straight_and_knows_where_it_is() -> None:

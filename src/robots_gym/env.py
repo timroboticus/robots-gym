@@ -10,7 +10,7 @@ from gymnasium.vector.utils import batch_space
 
 from robots_gym import _sim
 from robots_gym.config import WorldConfig
-from robots_gym.task import Array, GoalTask, Observation, Signals, Task
+from robots_gym.task import Array, GoalTask, Observation, Signals, Task, judge
 
 
 def _action_space(config: _sim.SimConfig) -> gym.spaces.Box:
@@ -99,7 +99,7 @@ class RobotVectorEnv(VectorEnv):
         actions = _actions(actions)
         self._sim.step(actions)
         signals = self._sim.signals()
-        result = self.task.step(signals, actions)
+        result = judge(self.task, signals, actions)
         observation = self.task.observe(signals)
         info: dict[str, Any] = {"signals": signals, "outcome": result.outcome}
         done = result.terminated | result.truncated
@@ -152,7 +152,7 @@ class RobotEnv(gym.Env[Observation, Array]):
         actions = _actions(action)[None]
         self._sim.step(actions)
         signals = self._sim.signals()
-        result = self.task.step(signals, actions)
+        result = judge(self.task, signals, actions)
         outcome = {name: bool(mask[0]) for name, mask in result.outcome.items()}
         return (
             _first(self.task.observe(signals)),
@@ -187,7 +187,7 @@ def view(
         if first:
             task.reset(signals, np.ones(1, np.bool_))
         else:
-            result = task.step(signals, action)
+            result = judge(task, signals, action)
             done = bool((result.terminated | result.truncated)[0])
         action = _actions(policy(task.observe(signals), first))
         return action, done, panels() if panels else None

@@ -38,6 +38,10 @@ draw and heat. For robots with a camera: `picture_px` (width, height), `lighting
 draw from, out of `LIGHTING`; all of them by default), `floor` (`"vinyl-floor"` reflects lamps) and
 `marker` (a red post at the goal).
 
+`LIGHTING` is `office`, `home`, `flickering`, `dim`, `dark`, `sun_through_window` and `outdoors`. The
+default includes `dark`, where a picture is nearly black unless the robot has its headlight on: use
+`lighting=("office", "home")` for pictures you can see.
+
 `furnished=True` gives a room with real furniture and things, from the folder in `$ROBOTS_OBJECTS`
 (see the [objects](https://github.com/timroboticus/objects) module), with `room_size_m`, `things` on
 the floor, and a `target` that has to be there, such as `"chair"`. It is always indoors. `vision_s` is the time that a
@@ -47,9 +51,44 @@ vision model takes per picture on the onboard computer.
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
 ### Tasks
-Subclass `Task` (`bind`, `reset`, `observe`, `step`) for your own; no Rust needed. Everything is
-vectorised: arrays have one row per environment. `bind` gets the robot's `range_max_m`, `action_size`
-and `wheel_counts_per_rad` (signed, so that forward is positive on both sides).
+Subclass `Task` for your own; no Rust needed. Everything is vectorised: every signal has shape
+(N, width) for N environments, also those of a single number. This one rewards speed:
+
+```python
+import numpy as np
+from robots_gym import RobotVectorEnv, StepResult, Task
+
+
+class SpeedTask(Task):
+    def bind(self, config, num_envs):
+        self.observation_size = len(config.range_max_m) + 1
+        self.start_s = np.zeros(num_envs)
+
+    def reset(self, signals, mask):  # new episodes began where mask is true
+        self.start_s[mask] = signals["time_s"][mask, 0]
+
+    def observe(self, signals):  # (N, observation_size)
+        near = np.minimum(np.nan_to_num(signals["ranges_m"], nan=2.0), 2.0) / 2.0
+        return np.column_stack([near, signals["gyro_rad_s"][:, 1] / 4.0]).astype(np.float32)
+
+    def step(self, signals, actions):  # every array has shape (N,)
+        crashed = signals["collided"][:, 0] > 0
+        late = (signals["time_s"][:, 0] - self.start_s >= 20.0) & ~crashed
+        reward = actions[:, 0] - 10.0 * crashed
+        return StepResult(reward, crashed, late, {"crashed": crashed, "timeout": late})
+
+
+env = RobotVectorEnv(8, task=SpeedTask())
+observations, info = env.reset(seed=0)
+observations, rewards, terminated, truncated, info = env.step(np.ones((8, 2)))
+```
+
+- `bind(config, num_envs)` runs once and must set `observation_size`, the numbers that `observe`
+  returns per environment. `config` has the robot's `range_max_m`, `action_size` and
+  `wheel_counts_per_rad` (signed, so that forward is positive on both sides).
+- `step` returns a `StepResult(reward, terminated, truncated, outcome)`: arrays of shape (N,), and
+  `outcome` with a mask for every reason an episode can end. Other shapes raise `ValueError`.
+- `observe` may only use what the robot can measure, see Signals.
 
 `GoalTask`: drive to a point without touching anything. It ends at the goal (within 0.2 m), on
 collision, tipping over or power loss, and is truncated after 30 s. The goal's direction comes from
@@ -81,6 +120,10 @@ and driver, for any number of environments or threads, but may differ slightly o
 without a camera never use the graphics card.
 
 ### Signals
+Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
+`wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
+order of the robot file. `images` is N × height × width × 3 (uint8). The others are 1 wide.
+
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
 | `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
