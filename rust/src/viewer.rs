@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use engine::prelude::*;
-use numpy::PyReadonlyArray2;
 use numpy::ndarray::Array2;
+use numpy::{PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -75,6 +75,48 @@ fn next_episode(world: &mut World) {
     });
 }
 
+/// Arrow keys or WASD take over from the policy while they are held, and H lights the headlight.
+fn steer_by_hand(keys: &ButtonInput<KeyCode>, action: &mut [f32]) {
+    let axis = |plus: [KeyCode; 2], minus: [KeyCode; 2]| {
+        f32::from(keys.any_pressed(plus)) - f32::from(keys.any_pressed(minus))
+    };
+    use KeyCode::*;
+    let drive = axis([ArrowUp, KeyW], [ArrowDown, KeyS]);
+    let turn = axis([ArrowRight, KeyD], [ArrowLeft, KeyA]);
+    if drive != 0.0 || turn != 0.0 {
+        action[0] = 0.8 * drive;
+        action[1] = 0.6 * turn;
+    }
+    if let Some(light) = action.get_mut(2)
+        && keys.pressed(KeyH)
+    {
+        *light = 1.0;
+    }
+}
+
+/// From (title, height × width × 3 picture, marks of (left, top, right, bottom, label, wanted)).
+fn panel(from: &Bound<PyAny>) -> PyResult<Panel> {
+    type Marks = Vec<(f32, f32, f32, f32, String, bool)>;
+    let (title, picture, marks): (String, PyReadonlyArray3<u8>, Marks) = from.extract()?;
+    let picture = picture.as_array();
+    let marks = marks.into_iter().map(|(l, t, r, b, label, wanted)| Mark {
+        area: [l, t, r, b],
+        label,
+        color: if wanted {
+            Color::srgb(0.3, 1.0, 0.4)
+        } else {
+            Color::srgb(1.0, 0.8, 0.3)
+        },
+    });
+    Ok(Panel {
+        title,
+        height: picture.dim().0 as u32,
+        width: picture.dim().1 as u32,
+        rgb: picture.iter().copied().collect(),
+        marks: marks.collect(),
+    })
+}
+
 fn update(world: &mut World) {
     let finished = world.resource_scope(|world, mut session: Mut<Session>| {
         if world.get_resource::<Episode>().is_none() {
@@ -100,13 +142,23 @@ fn update(world: &mut World) {
             );
             let signals = signals::to_dict(py, rows, &columns)?;
             signals::add_images(&signals, &session.config, [&*world])?;
-            let (action, done): (PyReadonlyArray2<f32>, bool) = session
-                .policy
-                .bind(py)
-                .call1((signals, since == 0))?
-                .extract()?;
-            act(world, &session.config, action.as_slice()?);
-            Ok(done)
+            let (action, done, panels): (PyReadonlyArray2<f32>, bool, Option<Vec<Bound<PyAny>>>) =
+                session
+                    .policy
+                    .bind(py)
+                    .call1((signals, since == 0))?
+                    .extract()?;
+            let mut action = action.as_slice()?.to_vec();
+            steer_by_hand(world.resource::<ButtonInput<KeyCode>>(), &mut action);
+            act(world, &session.config, &action);
+            if let Some(panels) = panels {
+                let panels = panels.iter().map(panel).collect::<PyResult<_>>()?;
+                world.resource_mut::<Panels>().0 = panels;
+            }
+            Ok(done
+                || world
+                    .resource::<ButtonInput<KeyCode>>()
+                    .pressed(KeyCode::KeyN))
         })
     });
     match finished {

@@ -3,11 +3,12 @@
 import gymnasium
 
 from robots_gym._sim import LIGHTING
-from robots_gym.config import ROVER_CAM, ROVER_PI, WorldConfig
+from robots_gym.config import ROVER_CAM, ROVER_PI, ROVER_VISION, WorldConfig
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
 from robots_gym.task import (
     FindTask,
     GoalTask,
+    ObjectTask,
     Observation,
     Signals,
     StepResult,
@@ -20,8 +21,10 @@ __all__ = [
     "LIGHTING",
     "ROVER_CAM",
     "ROVER_PI",
+    "ROVER_VISION",
     "FindTask",
     "GoalTask",
+    "ObjectTask",
     "Observation",
     "RobotEnv",
     "RobotVectorEnv",

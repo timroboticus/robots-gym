@@ -5,17 +5,35 @@ mod signals;
 mod viewer;
 mod wheeled;
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use engine::camera::{Renderer, Shot, deliver, take_shots};
 use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
 use numpy::PyReadonlyArray2;
 use numpy::ndarray::Array2;
+use objects::{Objects, RoomConfig};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use rayon::prelude::*;
 
-use episode::{EpisodeConfig, HeadlessSim, RobotLayout, load_robot};
+use episode::{EpisodeConfig, Furnished, HeadlessSim, RobotLayout, load_robot};
 use wheeled::Wheeled;
+
+/// Every world shares one copy of the objects, which take a second to load.
+fn load_objects(folder: PathBuf) -> PyResult<Arc<Objects>> {
+    static LOADED: Mutex<Option<(PathBuf, Arc<Objects>)>> = Mutex::new(None);
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((from, objects)) = &*loaded
+        && *from == folder
+    {
+        return Ok(objects.clone());
+    }
+    let objects = Arc::new(Objects::load(&folder).map_err(PyValueError::new_err)?);
+    *loaded = Some((folder, objects.clone()));
+    Ok(objects)
+}
 
 /// Everything about a simulation except its seed.
 #[pyclass(frozen, from_py_object)]
@@ -29,7 +47,7 @@ impl SimConfig {
     #[new]
     #[pyo3(signature = (robot_ron, parts_dirs, *, updates_per_action, macs, max_steer, arena_size_m,
         obstacles, obstacle_size_m, spawn_clearance_m, goal_distance_m, goal_clearance_m, ambient_c,
-        battery_soc, floor, picture_px, lighting, marker))]
+        battery_soc, floor, picture_px, lighting, marker, vision_s, objects, room_size_m, things, target))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         robot_ron: &str,
@@ -49,6 +67,11 @@ impl SimConfig {
         picture_px: (u32, u32),
         lighting: Option<Vec<String>>,
         marker: bool,
+        vision_s: Option<f32>,
+        objects: Option<PathBuf>,
+        room_size_m: (f32, f32),
+        things: (usize, usize),
+        target: Option<String>,
     ) -> PyResult<Self> {
         let build = load_robot(robot_ron, &parts_dirs).map_err(PyValueError::new_err)?;
         let catalog = parts::catalog();
@@ -66,6 +89,23 @@ impl SimConfig {
         let lighting = match lighting {
             Some(names) => Some(names.iter().map(kind).collect::<PyResult<Vec<_>>>()?),
             None if layout.camera.is_some() => Some(LightingKind::ALL.to_vec()),
+            None => None,
+        };
+        let room = match objects {
+            Some(folder) => Some(Furnished {
+                objects: load_objects(folder)?,
+                config: RoomConfig {
+                    size_m: room_size_m,
+                    things,
+                    target,
+                    lighting: LightingConfig {
+                        kinds: lighting.clone().unwrap_or(LightingKind::ALL.to_vec()),
+                        margin_m: 0.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }),
             None => None,
         };
         let arena = ArenaConfig {
@@ -90,6 +130,8 @@ impl SimConfig {
                 wheeled,
                 layout,
                 arena,
+                room,
+                vision_s,
                 updates_per_action: updates_per_action.max(1),
                 macs,
                 goal_distance_m,
@@ -130,6 +172,12 @@ impl SimConfig {
     #[getter]
     fn marker(&self) -> bool {
         self.inner.marker
+    }
+
+    /// Whether the robot is in a room with real objects.
+    #[getter]
+    fn furnished(&self) -> bool {
+        self.inner.room.is_some()
     }
 
     /// Left and right, per radian of driving forward: negative on a mirrored side.

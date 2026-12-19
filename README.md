@@ -21,7 +21,11 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   `reset(options={"episode_seeds": [...]})` picks exact arenas.
 - `RobotEnv(world, task)`: a single environment, registered as `robots/Goal-v0`.
 - `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
-  `policy(observations, is_first_step)` gets and returns a batch of one.
+  `policy(observations, is_first_step)` gets and returns a batch of one. Arrow keys or WASD take over
+  while held, `H` lights the headlight, `N` goes to the next episode and `V` hides the pictures.
+  A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
+  height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
+  shares of the picture.
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
   headlight a third one that switches it on above 0. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
@@ -32,7 +36,14 @@ The robot (a framework design file, default `ROVER_PI`), `parts_dirs` with your 
 the multiply-accumulates of one policy inference, which set the onboard computer's delay, power
 draw and heat. For robots with a camera: `picture_px` (width, height), `lighting` (kinds of light to
 draw from, out of `LIGHTING`; all of them by default), `floor` (`"vinyl-floor"` reflects lamps) and
-`marker` (a red post at the goal). `build()` raises `ValueError` listing every wiring problem, and gives a Python
+`marker` (a red post at the goal).
+
+`furnished=True` gives a room with real furniture and things, from the folder in `$ROBOTS_OBJECTS`
+(see the [objects](https://github.com/timroboticus/objects) module), with `room_size_m`, `things` on
+the floor, and a `target` that has to be there, such as `"chair"`. `vision_s` is the time that a
+vision model takes per picture on the onboard computer.
+
+`build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
 ### Tasks
@@ -53,6 +64,12 @@ world = WorldConfig(robot=ROVER_CAM, marker=True, floor="vinyl-floor")
 env = RobotVectorEnv(64, world, FindTask())
 ```
 
+`ObjectTask`: find an object of the kind `WorldConfig.target` in a furnished room and drive up to it
+(within 0.4 m). `ROVER_VISION` has the camera, headlight and distance sensors for it. Observations are
+a dict of `image`, `ranges_m`, `gyro_rad_s`, `accel_mps2`, `odometry`, `time_s`, and the numbers of the
+newest `picture` (taken at `picture_s`), the one the vision model is `looking_at` and the last it has
+`seen`. Use what a detector found in a picture only once that picture is `seen`.
+
 A task with other observations than one row of numbers overrides `observation_space`.
 
 ### Cameras
@@ -70,7 +87,7 @@ without a camera never use the graphics card.
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
-| `images` (only with a camera) | | `lighting` (index into `LIGHTING`, or −1) |
+| `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot
 

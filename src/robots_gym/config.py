@@ -5,11 +5,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from robots_gym._sim import UPDATE_HZ, SimConfig
+from robots_gym.objects import objects_folder
 
 ROBOTS = Path(__file__).parent / "robots"
 ROVER_PI = ROBOTS / "rover_pi.ron"
 ROVER_CAM = ROBOTS / "rover_cam.ron"
 """Sees with a camera only, and has a headlight."""
+ROVER_VISION = ROBOTS / "rover_vision.ron"
+"""Has a camera, a headlight and the distance sensors of `ROVER_PI`."""
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,18 @@ class WorldConfig:
     lighting: tuple[str, ...] | None = None
     """Kinds of light to draw from, out of `LIGHTING`. By default all of them for a robot with a
     camera; without one, light makes no difference."""
+    furnished: bool = False
+    """A room with real furniture and things instead of an arena of boxes. Needs the folder of the
+    objects module in `$ROBOTS_OBJECTS`. The `arena_*`, `obstacle*` and `goal_*` settings don't
+    apply."""
+    room_size_m: tuple[float, float] = (4.0, 6.0)
+    things: tuple[int, int] = (5, 12)
+    """Small things on the floor of a furnished room."""
+    target: str | None = None
+    """What has to be in a furnished room, such as `chair`. Any object if `None`."""
+    vision_s: float | None = None
+    """Time that a vision model takes per picture on the onboard computer, if it runs one: sets how
+    late its results come, and the computer's load and heat. See `signals["seen"]`."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
@@ -68,6 +83,11 @@ class WorldConfig:
             picture_px=self.picture_px,
             lighting=self.lighting,
             marker=self.marker,
+            vision_s=self.vision_s,
+            objects=objects_folder() if self.furnished else None,
+            room_size_m=self.room_size_m,
+            things=self.things,
+            target=self.target,
         )
         if config.report:
             warnings.warn(f"{self.robot}:\n{config.report}", stacklevel=2)

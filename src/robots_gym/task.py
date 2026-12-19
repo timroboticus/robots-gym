@@ -97,11 +97,14 @@ class GoalTask(Task):
         self._wheel_speed = np.zeros((num_envs, 2), np.float32)
         self._time_s = np.zeros(num_envs, np.float32)
 
+    def _true_distance(self, signals: Signals) -> Array:
+        return true_goal_distance(signals)
+
     def reset(self, signals: Signals, mask: Mask) -> None:
         self._last_action[mask] = 0.0
         self._wheel_speed[mask] = 0.0
         self._counts[mask] = signals["wheel_counts"][mask]
-        self._distance[mask] = true_goal_distance(signals)[mask]
+        self._distance[mask] = self._true_distance(signals)[mask]
         self._start_s[mask] = signals["time_s"][mask, 0]
         self._time_s[mask] = signals["time_s"][mask, 0]
 
@@ -128,7 +131,7 @@ class GoalTask(Task):
         self._counts = signals["wheel_counts"]
         self._time_s = time_s
 
-        distance = true_goal_distance(signals)
+        distance = self._true_distance(signals)
         success = distance < self.goal_radius_m
         collision = (signals["collided"][:, 0] > 0) & ~success
         tipped = signals["true_up"][:, 0] < 0.7
@@ -202,6 +205,56 @@ class FindTask(GoalTask):
         return {
             "image": signals["images"],
             "state": np.column_stack(state).astype(np.float32),
+        }
+
+
+class ObjectTask(GoalTask):
+    """Find an object of the kind `WorldConfig.target` in a furnished room and drive up to it
+    without touching anything else.
+
+    The robot gets its newest picture, and the numbers of the pictures that its vision model is
+    working on and has finished: a detector may use what it saw in a picture only once that
+    picture is `seen`.
+    """
+
+    _CLOCKS = ("time_s", "picture", "picture_s", "looking_at", "seen")
+
+    def __init__(
+        self, goal_radius_m: float = 0.4, time_limit_s: float = 90.0, **rewards: float
+    ) -> None:
+        super().__init__(goal_radius_m=goal_radius_m, time_limit_s=time_limit_s, **rewards)
+
+    def bind(self, config: SimConfig, num_envs: int) -> None:
+        super().bind(config, num_envs)
+        if config.picture_shape is None or not config.furnished:
+            raise ValueError("ObjectTask needs a camera and WorldConfig(furnished=True)")
+        self._picture_shape = config.picture_shape
+        self._ranges = len(config.range_max_m)
+
+    @property
+    def observation_space(self) -> gym.spaces.Space:
+        def numbers(count: int) -> gym.spaces.Box:
+            return gym.spaces.Box(-np.inf, np.inf, (count,), np.float32)
+
+        return gym.spaces.Dict(
+            {
+                "image": gym.spaces.Box(0, 255, (*self._picture_shape, 3), np.uint8),
+                "ranges_m": numbers(self._ranges),
+                **{name: numbers(3) for name in ("gyro_rad_s", "accel_mps2", "odometry")},
+                **{name: numbers(1) for name in self._CLOCKS},
+            }
+        )
+
+    def _true_distance(self, signals: Signals) -> Array:
+        return signals["true_distance_m"][:, 0]
+
+    def observe(self, signals: Signals) -> Observation:
+        names = ("gyro_rad_s", "accel_mps2", "odometry", *self._CLOCKS)
+        return {
+            "image": signals["images"],
+            # Nothing within reach counts as infinitely far.
+            "ranges_m": np.nan_to_num(signals["ranges_m"], nan=np.inf),
+            **{name: signals[name] for name in names},
         }
 
 

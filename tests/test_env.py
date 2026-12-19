@@ -1,3 +1,7 @@
+import json
+import struct
+import zlib
+from pathlib import Path
 from typing import Any
 
 import gymnasium
@@ -5,7 +9,15 @@ import numpy as np
 import pytest
 from gymnasium.utils.env_checker import check_env
 
-from robots_gym import ROVER_CAM, FindTask, RobotVectorEnv, WorldConfig, estimated_goal
+from robots_gym import (
+    ROVER_CAM,
+    ROVER_VISION,
+    FindTask,
+    ObjectTask,
+    RobotVectorEnv,
+    WorldConfig,
+    estimated_goal,
+)
 
 
 def rollout(threads: int, steps: int = 60) -> list[Any]:
@@ -108,3 +120,71 @@ def test_headlight_lights_up_the_dark_and_uses_the_battery() -> None:
     (dark, rested), (bright, used) = run(-1.0), run(1.0)
     assert bright > 2.0 * dark
     assert used < rested
+
+
+def write_objects(folder: Path) -> None:
+    """A single kind of object, a pyramid, and a grey floor."""
+    corners = np.array([[-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1], [0, 2, 0]], np.float32) / 5
+    triangles = np.array([0, 1, 2, 0, 2, 3, 0, 4, 1, 1, 4, 2, 2, 4, 3, 3, 4, 0], np.uint32)
+    normals = np.tile(np.array([0, 1, 0], np.float32), (5, 1))
+    arrays = [corners, normals, np.zeros((5, 2), np.float32), triangles]
+    starts = np.cumsum([0] + [a.nbytes for a in arrays]).tolist()
+    kinds = [(5126, 5, "VEC3"), (5126, 5, "VEC3"), (5126, 5, "VEC2"), (5125, 18, "SCALAR")]
+    looks = {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}
+    gltf = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": starts[-1]}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": s, "byteLength": a.nbytes}
+            for s, a in zip(starts, arrays, strict=False)
+        ],
+        "accessors": [
+            {"bufferView": i, "componentType": kind, "count": count, "type": shape}
+            for i, (kind, count, shape) in enumerate(kinds)
+        ],
+        "materials": [{}],
+        "meshes": [
+            {"primitives": [{"attributes": looks, "indices": 3, "material": 0}]},
+            {"primitives": [{"attributes": {"POSITION": 0}, "mode": 0}]},
+        ],
+    }
+    for accessor in gltf["accessors"][:1]:
+        accessor |= {"min": corners.min(0).tolist(), "max": corners.max(0).tolist()}
+    text = json.dumps(gltf).encode()
+    text += b" " * (-len(text) % 4)
+    data = b"".join(a.tobytes() for a in arrays)
+    glb = struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(data))
+    glb += struct.pack("<II", len(text), 0x4E4F534A) + text
+    glb += struct.pack("<II", len(data), 0x004E4942) + data
+    (folder / "pyramid.glb").write_bytes(glb)
+
+    def chunk(kind: bytes, content: bytes) -> bytes:
+        check = struct.pack(">I", zlib.crc32(kind + content))
+        return struct.pack(">I", len(content)) + kind + content + check
+
+    rows = (b"\0" + b"\x80" * 1024) * 1024
+    png = chunk(b"IHDR", struct.pack(">IIBBBBB", 1024, 1024, 8, 0, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    (folder / "floor.png").write_bytes(b"\x89PNG\r\n\x1a\n" + png)
+    (folder / "index.ron").write_text(
+        '(objects: [(id: "pyramid", class: "pyramid", mass_kg: 1.0, place: Floor, source: "", '
+        'credit: "", license: "")], floors: [("floor.png", 1.0)])'
+    )
+
+
+def test_furnished_room_says_which_picture_the_vision_model_has_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_objects(tmp_path)
+    monkeypatch.setenv("ROBOTS_OBJECTS", str(tmp_path))
+    world = WorldConfig(
+        robot=ROVER_VISION, furnished=True, target="pyramid", picture_px=(64, 36), vision_s=0.067
+    )
+    env = RobotVectorEnv(1, world, ObjectTask())
+    _, info = env.reset(seed=0)
+    assert info["signals"]["true_distance_m"][0, 0] > 0
+    observation = {}
+    for _ in range(20):
+        observation = env.step(np.zeros((1, 3)))[0]
+    assert observation["image"].any()
+    assert 0 < observation["seen"][0, 0] < observation["picture"][0, 0]

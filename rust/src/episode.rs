@@ -1,11 +1,13 @@
 //! One robot in one random arena with a goal: everything that happens between two resets.
 
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 use bevy::app::Main;
 use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
+use objects::{Objects, RoomConfig, RoomLayout};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -20,9 +22,13 @@ pub struct EpisodeConfig {
     pub wheeled: Wheeled,
     pub layout: RobotLayout,
     pub arena: ArenaConfig,
+    /// Used instead of the arena.
+    pub room: Option<Furnished>,
     /// Simulation updates (1/60 s) per action.
     pub updates_per_action: usize,
     pub macs: f64,
+    /// Time that a vision model takes per picture on the robot's computer at full speed.
+    pub vision_s: Option<f32>,
     pub goal_distance_m: (f32, f32),
     pub goal_clearance_m: f32,
     pub ambient_c: (f32, f32),
@@ -31,6 +37,13 @@ pub struct EpisodeConfig {
     pub picture_px: (u32, u32),
     /// Puts a red post at the goal.
     pub marker: bool,
+}
+
+/// A room with real objects.
+#[derive(Clone)]
+pub struct Furnished {
+    pub objects: Arc<Objects>,
+    pub config: RoomConfig,
 }
 
 /// Light paths per pixel of a picture that a policy sees.
@@ -93,6 +106,10 @@ pub struct Episode {
     pub goal: Vec2,
     pub odometry: Odometry,
     pub collided: bool,
+    /// The room, if it is furnished.
+    pub room: Option<Arc<RoomLayout>>,
+    /// The newest picture and its number, counted from 1.
+    pub picture: Option<(u64, Arc<Picture>)>,
 }
 
 pub fn heading_of(pose: &Transform) -> f32 {
@@ -100,8 +117,38 @@ pub fn heading_of(pose: &Transform) -> f32 {
     (-f.x).atan2(-f.z)
 }
 
+/// What surrounds the robot, and where it starts.
+struct Scene {
+    arena: Option<ArenaLayout>,
+    room: Option<Arc<RoomLayout>>,
+    start: Vec2,
+    heading: f32,
+    goal: Vec2,
+}
+
+fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+    let Some(furnished) = &config.room else {
+        let (arena, heading, goal) = sample_arena(config, rng)?;
+        return Ok(Scene {
+            arena: Some(arena),
+            room: None,
+            start: Vec2::ZERO,
+            heading,
+            goal,
+        });
+    };
+    let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+    Ok(Scene {
+        start: room.start,
+        heading: room.heading,
+        goal: room.pieces[room.target].at,
+        arena: None,
+        room: Some(Arc::new(room)),
+    })
+}
+
 /// An arena, the robot's heading in it, and a goal.
-fn sample_scene(
+fn sample_arena(
     config: &EpisodeConfig,
     rng: &mut ChaCha8Rng,
 ) -> Result<(ArenaLayout, f32, Vec2), String> {
@@ -134,7 +181,13 @@ fn sample_scene(
 /// Replaces the world's arena, robot and goal with new ones drawn from `seed`.
 pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(), String> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let (arena, heading, goal) = sample_scene(config, &mut rng)?;
+    let Scene {
+        arena,
+        room,
+        start,
+        heading,
+        goal,
+    } = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
             With<StaticGeom>,
@@ -155,13 +208,24 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     world.insert_resource(ambient);
 
     let firmware = config.wheeled.firmware(&config.layout.computer_name);
-    let pose = Transform::from_rotation(Quat::from_rotation_y(heading));
-    let lighting = config.arena.lighting.as_ref().map(|lighting| {
-        let seed = rng.random();
-        Lighting::generate(seed, arena.size, arena.obstacles.len(), lighting)
-    });
+    let pose =
+        Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
     let mut commands = world.commands();
-    arena.spawn_lit(&mut commands, &config.arena, lighting.as_ref());
+    if let Some(arena) = &arena {
+        let lighting = config.arena.lighting.as_ref().map(|lighting| {
+            let seed = rng.random();
+            Lighting::generate(seed, arena.size, arena.obstacles.len(), lighting)
+        });
+        arena.spawn_lit(&mut commands, &config.arena, lighting.as_ref());
+    }
+    if let (Some(room), Some(furnished)) = (&room, &config.room) {
+        let floor = config
+            .arena
+            .floor_material
+            .as_ref()
+            .expect("set in SimConfig");
+        room.spawn(&mut commands, &furnished.objects, floor);
+    }
     let robot = spawn_robot(&mut commands, &config.build, pose, firmware);
     if config.marker {
         let shape = Shape::Cylinder {
@@ -180,7 +244,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             ),
             Transform::from_xyz(goal.x, MARKER_HEIGHT_M / 2.0, goal.y),
         ));
-    } else {
+    } else if room.is_none() {
         commands.spawn((
             Goal,
             ShapeVisual::new(
@@ -198,12 +262,13 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     let mut circuit = world
         .get_mut::<Circuit>(robot)
         .expect("robot has a circuit");
-    circuit.set_workload(Workload { macs: config.macs });
-    circuit.warm_up(
-        TIMESTEP_HZ as f32 / config.updates_per_action as f32,
-        ambient,
-    );
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
+    circuit.set_workload(Workload::macs(config.macs));
+    circuit.set_vision(config.vision_s.map(|seconds| Vision {
+        workload: Workload::measured(seconds),
+        rate_hz,
+    }));
+    circuit.warm_up(rate_hz, ambient);
     circuit.set_picture_format(PictureFormat {
         width: config.picture_px.0,
         height: config.picture_px.1,
@@ -219,6 +284,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         goal,
         odometry: Odometry::starting_at(heading),
         collided: false,
+        room,
+        picture: None,
     });
     Ok(())
 }
@@ -235,6 +302,22 @@ fn sample(rng: &mut ChaCha8Rng, (low, high): (f32, f32)) -> f32 {
     }
 }
 
+/// Hands each new picture to the vision model.
+fn notice_picture(circuit: &mut Circuit, episode: &mut Episode, config: &EpisodeConfig) {
+    let cameras = &circuit.state.cameras;
+    let camera = config.layout.camera.and_then(|c| cameras.get(&c));
+    let Some(newest) = camera.and_then(|c| c.picture.clone()) else {
+        return;
+    };
+    let number = match &episode.picture {
+        Some((_, last)) if Arc::ptr_eq(last, &newest) => return,
+        Some((number, _)) => number + 1,
+        None => 1,
+    };
+    episode.picture = Some((number, newest));
+    circuit.look_at(number);
+}
+
 /// Call after every simulation update: integrates odometry and remembers collisions.
 pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
     let Some(mut episode) = world.get_resource::<Episode>().cloned() else {
@@ -245,9 +328,10 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
         .touching(episode.robot)
         .any(|e| world.get::<Floor>(e).is_none());
     episode.collided |= touched_something;
-    if let Some(circuit) = world.get::<Circuit>(episode.robot) {
+    if let Some(mut circuit) = world.get_mut::<Circuit>(episode.robot) {
+        notice_picture(&mut circuit, &mut episode, config);
         episode.odometry.update(
-            circuit,
+            &circuit,
             &config.wheeled.base,
             config.layout.imu,
             1.0 / TIMESTEP_HZ as f32,

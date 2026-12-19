@@ -171,14 +171,17 @@ def view(
 ) -> None:
     """Opens a window and runs one episode per seed.
 
-    `policy(observations, is_first_step)` gets a batch of one.
+    `policy(observations, is_first_step)` gets a batch of one. If it has a method `panels()`, the
+    window shows what that returns: `None` for no change, or a list of (title, height × width × 3
+    picture, marks), with marks of (left, top, right, bottom, label, wanted) as shares of it.
     """
     world, task = world or WorldConfig(), task or GoalTask()
     config = world.build()
     task.bind(config, 1)
     action = np.zeros((1, config.action_size), np.float32)
+    panels = getattr(policy, "panels", None)
 
-    def decide(signals: Signals, first: bool) -> tuple[Array, bool]:
+    def decide(signals: Signals, first: bool) -> tuple[Array, bool, list | None]:
         nonlocal action
         done = False
         if first:
@@ -187,6 +190,6 @@ def view(
             result = task.step(signals, action)
             done = bool((result.terminated | result.truncated)[0])
         action = _actions(policy(task.observe(signals), first))
-        return action, done
+        return action, done, panels() if panels else None
 
     _sim.view(config, list(seeds), decide)

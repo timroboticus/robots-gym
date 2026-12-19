@@ -1,4 +1,5 @@
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,11 @@ class SimConfig:
         picture_px: tuple[int, int],
         lighting: Sequence[str] | None,
         marker: bool,
+        vision_s: float | None,
+        objects: Path | None,
+        room_size_m: tuple[float, float],
+        things: tuple[int, int],
+        target: str | None,
     ) -> None: ...
     @property
     def report(self) -> str: ...
@@ -40,6 +46,8 @@ class SimConfig:
     def picture_shape(self) -> tuple[int, int] | None: ...
     @property
     def marker(self) -> bool: ...
+    @property
+    def furnished(self) -> bool: ...
     @property
     def wheel_counts_per_rad(self) -> list[float]: ...
     @property
@@ -54,5 +62,5 @@ class VecSim:
 def view(
     config: SimConfig,
     seeds: Sequence[int],
-    policy: Callable[[Signals, bool], tuple[NDArray[np.float32], bool]],
+    policy: Callable[[Signals, bool], tuple[NDArray[np.float32], bool, list | None]],
 ) -> None: ...

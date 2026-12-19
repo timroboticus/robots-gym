@@ -23,11 +23,20 @@ pub fn columns(config: &EpisodeConfig) -> Vec<(&'static str, usize)> {
         ("computer_utilisation", 1),
         ("computer_latency_s", 1),
         ("computer_speed", 1),
+        // Number of the newest picture and when it was taken, of the one that the vision model is
+        // working on, and of the last one it finished. 0 for none.
+        ("picture", 1),
+        ("picture_s", 1),
+        ("looking_at", 1),
+        ("seen", 1),
         // Truth the robot can't know: for rewards and evaluation only.
         ("true_position", 3),
         ("true_heading", 1),
         ("true_up", 1),
         ("goal", 2),
+        // To the edge of the nearest object of the wanted class in a furnished room, or else to the
+        // goal.
+        ("true_distance_m", 1),
         ("collided", 1),
         ("powered", 1),
         ("battery_soc", 1),
@@ -78,11 +87,22 @@ pub fn write(world: &World, config: &EpisodeConfig, out: &mut [f32]) {
         0.0
     });
 
+    let picture = episode.picture.as_ref();
+    put(picture.map_or(0.0, |(number, _)| *number as f32));
+    put(picture.map_or(0.0, |(_, p)| p.taken_s as f32));
+    put(computer.looking_at().unwrap_or(0) as f32);
+    put(computer.seen.map_or(0.0, |(number, _)| number as f32));
+
     pose.translation.to_array().into_iter().for_each(&mut put);
     put(heading_of(pose));
     put(pose.up().y);
     put(episode.goal.x);
     put(episode.goal.y);
+    let at = pose.translation.xz();
+    put(match (&episode.room, &config.room) {
+        (Some(room), Some(furnished)) => room.distance_to_target(at, &furnished.objects),
+        _ => at.distance(episode.goal),
+    });
     put(f32::from(episode.collided));
     let mcu_on = circuit.netlist.controller.is_some_and(|c| state.powered[c]);
     put(f32::from(mcu_on && state.powered[layout.computer]));
@@ -91,7 +111,8 @@ pub fn write(world: &World, config: &EpisodeConfig, out: &mut [f32]) {
         .and_then(|b| state.battery_soc.get(&b).copied())
         .unwrap_or(0.0) as f32);
     put(state.time_s);
-    let kind = config.arena.lighting.as_ref().and_then(|_| {
+    let lit = config.room.is_some() || config.arena.lighting.is_some();
+    let kind = lit.then_some(()).and_then(|()| {
         let kind = world.get_resource::<Lighting>()?.kind;
         LightingKind::ALL.iter().position(|k| *k == kind)
     });
