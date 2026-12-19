@@ -21,4 +21,4 @@ This module follows the root `CLAUDE.md` (outside-in rule, conventions). Rules h
   are for rewards and evaluation.
 - Same seed, same rollout, for any number of threads.
 - A new signal = a column in `rust/src/signals.rs` (`columns` and `write`) + the README table.
-- Keep the `engine`, `framework` and `parts` tags in `rust/Cargo.toml` matching each other.
+- Keep the `engine`, `framework`, `objects` and `parts` tags in `rust/Cargo.toml` matching each other.

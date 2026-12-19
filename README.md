@@ -40,7 +40,7 @@ draw from, out of `LIGHTING`; all of them by default), `floor` (`"vinyl-floor"` 
 
 `furnished=True` gives a room with real furniture and things, from the folder in `$ROBOTS_OBJECTS`
 (see the [objects](https://github.com/timroboticus/objects) module), with `room_size_m`, `things` on
-the floor, and a `target` that has to be there, such as `"chair"`. `vision_s` is the time that a
+the floor, and a `target` that has to be there, such as `"chair"`. It is always indoors. `vision_s` is the time that a
 vision model takes per picture on the onboard computer.
 
 `build()` raises `ValueError` listing every wiring problem, and gives a Python

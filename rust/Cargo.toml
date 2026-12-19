@@ -13,7 +13,7 @@ bevy = { version = "0.20.1", default-features = false }
 engine = { git = "https://github.com/timroboticus/engine", tag = "v0.7.0" }
 framework = { git = "https://github.com/timroboticus/framework", tag = "v0.6.0" }
 numpy = "0.30"
-objects = { path = "../../objects" }
+objects = { git = "https://github.com/timroboticus/objects", tag = "v0.1.0" }
 parts = { git = "https://github.com/timroboticus/parts", tag = "v0.6.0" }
 pyo3 = { version = "0.30", features = ["abi3-py312"] }
 rand = "0.9"
@@ -34,7 +34,3 @@ debug = false
 [profile.release]
 codegen-units = 1
 lto = "thin"
-
-# Until engine and objects are released with these changes.
-[patch."https://github.com/timroboticus/engine"]
-engine = { path = "../../engine" }

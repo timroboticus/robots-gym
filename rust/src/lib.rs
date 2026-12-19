@@ -91,6 +91,13 @@ impl SimConfig {
             None if layout.camera.is_some() => Some(LightingKind::ALL.to_vec()),
             None => None,
         };
+        // Outdoors has no walls, and a room's floor ends there.
+        let mut indoors = lighting.clone().unwrap_or(LightingKind::ALL.to_vec());
+        indoors.retain(|kind| *kind != LightingKind::Outdoors);
+        if objects.is_some() && indoors.is_empty() {
+            let message = "a furnished room needs a kind of light other than `outdoors`";
+            return Err(PyValueError::new_err(message));
+        }
         let room = match objects {
             Some(folder) => Some(Furnished {
                 objects: load_objects(folder)?,
@@ -99,7 +106,7 @@ impl SimConfig {
                     things,
                     target,
                     lighting: LightingConfig {
-                        kinds: lighting.clone().unwrap_or(LightingKind::ALL.to_vec()),
+                        kinds: indoors,
                         margin_m: 0.0,
                         ..Default::default()
                     },
