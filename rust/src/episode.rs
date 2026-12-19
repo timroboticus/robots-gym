@@ -153,7 +153,7 @@ fn sample_arena(
     let (near, far) = config.world.goal_distance_m;
     if reach > 0.0 {
         for _ in 0..100 {
-            let arena = ArenaLayout::generate(rng.random(), &config.arena);
+            let arena = ArenaLayout::generate(rng.random(), &config.arena)?;
             let heading = rng.random_range(-PI..PI);
             for _ in 0..1000 {
                 let goal = Vec2::new(

@@ -55,6 +55,8 @@ def test_reused_world_matches_a_fresh_one() -> None:
 def test_impossible_goal_is_an_error() -> None:
     with pytest.raises(ValueError, match="no room for a goal"):
         RobotVectorEnv(1, WorldConfig(goal_distance_m=(9.0, 10.0))).reset(seed=0)
+    with pytest.raises(ValueError, match="don't fit"):
+        RobotVectorEnv(1, WorldConfig(arena_size_m=1.0)).reset(seed=0)
 
 
 def test_a_broken_robot_file_is_named(tmp_path: Path) -> None:
