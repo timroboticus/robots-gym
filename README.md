@@ -49,6 +49,9 @@ the floor, `robot_radius_m` (space kept free for the robot), and a `target` that
 `"chair"`. It is always indoors. `vision_s` is the time that a
 vision model takes per picture on the onboard computer.
 
+`picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `fallen=True` drops a
+robot with legs, so that it starts lying somehow.
+
 `build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
@@ -132,17 +135,27 @@ python -m robots_gym.get humanoid   # into ~/.cache/robots, or --folder FOLDER
 They are not part of this package: the body is CC-BY-SA-4.0 and the policy MIT (`CREDITS.txt`). With
 another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 
-- Actions are walking ahead (1 is 0.5 m/s), turning right (1.5 rad/s) and stepping to the right (0.5 m/s).
+- Actions are walking ahead (1 is 0.5 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s), and
+  above 0 to let it find its own way, which makes it ignore the other three.
   The policy turns them into 22 joint angles, 25 times per second of simulated time, whatever `control_hz`.
 - It hardly turns on the spot, so it takes steps in a small circle instead.
-- It is for flat floors. It can't get up, climb, or use its hands, and has no camera.
+- It has a RealSense D435i on its trunk: colour pictures, and depth (`depth_m`) from 0.3 to 3 m.
+- After a fall it waits until it lies still and gets up by itself: `mode` is 0 while it walks, 1 while it lies
+  and 2 while it gets up. For that its motors may use up to 12 and 8 N·m instead of 4 and 6.
+- Getting up and finding its way are two networks of ours, trained with
+  [training](https://github.com/timroboticus/training), in the folder named like the robot's file
+  (`robots/humanoid/getup.bin` and `pilot.bin`). A robot file without such a folder only walks.
+- It is for flat floors. It can't climb, use its hands, see behind itself or anything nearer than 0.3 m.
+- `python -m robots_gym.practice OUT.json` writes the robot alone in MuJoCo's format (`mjcf`), with what each
+  drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
 
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
-order (NaN while its drive is off). Without joints or wheels, their signals are 0 wide. `images` is N × height × width × 3 (uint8). The others are 1 wide.
+order (NaN while its drive is off). `depth_m` has 16 × 9 distances along the depth camera's axis, row by row from
+the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
@@ -150,6 +163,7 @@ order (NaN while its drive is off). Without joints or wheels, their signals are 
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
+| `depth_m` | `mode` (what its program does) | `touching_s` (time touching anything but the floor), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot

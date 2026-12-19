@@ -4632,6 +4632,7 @@ dependencies = [
  "pyo3",
  "rand 0.9.5",
  "rand_chacha",
+ "rand_distr 0.5.1",
  "rayon",
  "ron",
  "serde",

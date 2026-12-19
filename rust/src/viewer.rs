@@ -22,6 +22,8 @@ struct Session {
     seed: u64,
     /// Whether a key that ends the episode was down in the last update.
     key_down: bool,
+    shove_down: bool,
+    shoves: u32,
 }
 
 enum Next {
@@ -44,6 +46,8 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
             updates: 0,
             seed,
             key_down: false,
+            shove_down: false,
+            shoves: 0,
         })
         .insert_resource(LastError::default())
         .add_systems(Startup, |world: &mut World| next_episode(world))
@@ -97,6 +101,9 @@ fn begin(world: &mut World) {
     });
 }
 
+/// How fast a shove makes a robot.
+const SHOVE_MPS: f32 = 1.2;
+
 /// Arrow keys or WASD take over from the policy while they are held. H lights a headlight, and Q and
 /// E step sideways on legs.
 fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f32]) {
@@ -109,7 +116,7 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
     if let Machine::Legs(..) = machine {
         let side = axis([KeyE; 2], [KeyQ; 2]);
         if [drive, turn, side] != [0.0; 3] {
-            action.copy_from_slice(&[drive, turn, side]);
+            action.copy_from_slice(&[drive, turn, side, 0.0]);
         }
         return;
     }
@@ -122,6 +129,23 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
     {
         *light = 1.0;
     }
+}
+
+/// P pushes the robot over, from another side each time.
+fn shove(world: &mut World, session: &mut Session) {
+    let down = world
+        .resource::<ButtonInput<KeyCode>>()
+        .pressed(KeyCode::KeyP);
+    if down && !std::mem::replace(&mut session.shove_down, down) {
+        session.shoves += 1;
+        // The golden angle, so that no side comes back soon.
+        let side = Quat::from_rotation_y(session.shoves as f32 * 2.4) * Vec3::X;
+        let robot = world.resource::<Episode>().robot;
+        world
+            .resource_mut::<Physics>()
+            .shove(robot, side * SHOVE_MPS);
+    }
+    session.shove_down = down;
 }
 
 /// From (title, height × width × 3 picture, marks of (left, top, right, bottom, label, wanted)).
@@ -161,6 +185,7 @@ fn update(world: &mut World) {
         if !was_down && another {
             return Ok(Next::Another);
         }
+        shove(world, &mut session);
         observe_update(world, &session.config);
         session.updates += 1;
         // Same settling time as a headless episode, then one decision per action period.

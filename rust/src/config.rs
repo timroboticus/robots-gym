@@ -7,8 +7,9 @@ use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
 use objects::{Objects, RoomConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
-use crate::episode::{EpisodeConfig, Furnished, RobotLayout, load_robot};
+use crate::episode::{EpisodeConfig, Furnished, RobotLayout, export, load_robot};
 use crate::signals;
 
 /// Read by name from Python's `WorldConfig`, which says what they mean.
@@ -29,7 +30,8 @@ pub struct Settings {
     pub battery_soc: (f32, f32),
     pub floor: String,
     pub marker: bool,
-    pub picture_px: (u32, u32),
+    pub picture_px: Option<(u32, u32)>,
+    pub fallen: bool,
     pub lighting: Option<Vec<String>>,
     pub room_size_m: (f32, f32),
     pub robot_radius_m: f32,
@@ -81,7 +83,14 @@ impl SimConfig {
             load_robot(&world.robot, robot_ron, &world, &bodies).map_err(PyValueError::new_err)?;
         let catalog = parts::catalog();
         let layout = RobotLayout::new(&machine).map_err(PyValueError::new_err)?;
-        if layout.camera.is_some() && (world.picture_px.0 < 32 || world.picture_px.1 < 18) {
+        let layout = RobotLayout {
+            camera: layout.camera.filter(|_| world.picture_px.is_some()),
+            ..layout
+        };
+        if world
+            .picture_px
+            .is_some_and(|(width, height)| width < 32 || height < 18)
+        {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
         }
         let kind = |name: &String| {
@@ -168,7 +177,7 @@ impl SimConfig {
     /// Height and width of the pictures in `images`, or `None` without a camera.
     #[getter]
     fn picture_shape(&self) -> Option<(u32, u32)> {
-        let (width, height) = self.inner.world.picture_px;
+        let (width, height) = self.inner.world.picture_px?;
         self.inner.layout.camera.map(|_| (height, width))
     }
 
@@ -189,6 +198,42 @@ impl SimConfig {
     #[getter]
     fn wheel_counts_per_rad(&self) -> Option<[f32; 2]> {
         self.inner.machine.wheel_base().map(|b| b.counts_per_rad)
+    }
+
+    /// A robot with joints for practice elsewhere, as a dictionary: `mjcf`, the robot alone on its
+    /// floor in MuJoCo's XML format, `joints`, a list of what each drive does, and `walking`, the file
+    /// of the policy that walks.
+    fn practice<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let (mjcf, walker) = export(&self.inner).map_err(PyValueError::new_err)?;
+        let build = &walker.plain;
+        let mut joints = Vec::new();
+        for joint in &build.design.joints {
+            let actuator = &build.design.actuators[&joint.actuator];
+            let row = PyDict::new(py);
+            // A joint is called like the link that it turns.
+            row.set_item("name", build.link(&joint.name))?;
+            row.set_item("motor", &actuator.motor)?;
+            for (key, value) in [
+                ("gear_efficiency", actuator.gear_efficiency),
+                ("stiffness_nm_per_rad", joint.stiffness_nm_per_rad),
+                ("damping_nm_s_per_rad", joint.damping_nm_s_per_rad),
+                ("torque_limit_nm", joint.torque_limit_nm),
+                (
+                    "peak_torque_nm",
+                    joint.peak_torque_nm.unwrap_or(joint.torque_limit_nm),
+                ),
+                ("start_rad", joint.start_rad),
+            ] {
+                // As written in the robot's file, not with the digits that `f32` adds.
+                row.set_item(key, value.to_string().parse::<f64>()?)?;
+            }
+            joints.push(row);
+        }
+        let robot = PyDict::new(py);
+        robot.set_item("mjcf", mjcf)?;
+        robot.set_item("joints", joints)?;
+        robot.set_item("walking", walker.walking.to_string_lossy())?;
+        Ok(robot)
     }
 
     /// Name and width of every array that a step returns.

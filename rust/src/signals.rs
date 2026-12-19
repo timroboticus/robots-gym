@@ -7,7 +7,10 @@ use numpy::ndarray::{Array2, Array4, s};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::episode::{Episode, EpisodeConfig, heading_of};
+use std::sync::atomic::Ordering;
+
+use crate::episode::{Doing, Episode, EpisodeConfig, heading_of};
+use crate::walker::DEPTH_PIXELS;
 
 /// What signals are read from.
 struct Robot<'a> {
@@ -103,6 +106,29 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |config| config.layout.drives.len(),
         |r, out| r.joints(out, |j| j.velocity_rad_s),
     ),
+    // Row by row from the top left, `NaN` where it sees nothing.
+    (
+        "depth_m",
+        |config| config.layout.depth.map_or(0, |_| DEPTH_PIXELS),
+        |r, out| {
+            let camera = r.config.layout.depth.and_then(|d| r.state.cameras.get(&d));
+            match camera.and_then(|c| c.depth.as_ref()) {
+                Some(depth) => out.copy_from_slice(&depth.distances_m),
+                None => out.fill(f32::NAN),
+            }
+        },
+    ),
+    // On legs: 0 walks, 1 has fallen, 2 gets up.
+    (
+        "mode",
+        |config| config.layout.drives.len().min(1),
+        |r, out| {
+            if let Some(out) = out.first_mut() {
+                let doing = r.world.get::<Doing>(r.episode.robot);
+                *out = doing.map_or(0.0, |d| f32::from(d.0.load(Ordering::Relaxed)));
+            }
+        },
+    ),
     // The onboard computer.
     (
         "computer_c",
@@ -185,6 +211,13 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |_| 1,
         |r, out| out[0] = f32::from(r.episode.collided),
     ),
+    ("touching_s", |_| 1, |r, out| out[0] = r.episode.touching_s),
+    // Share of the floor that it can get to.
+    (
+        "true_explored",
+        |_| 1,
+        |r, out| out[0] = r.episode.explored.as_ref().map_or(0.0, |e| e.share()),
+    ),
     (
         "powered",
         |_| 1,
@@ -257,10 +290,10 @@ pub fn add_images<'a>(
     let Some(camera) = config.layout.camera else {
         return Ok(());
     };
-    let (width, height) = (
-        config.world.picture_px.0 as usize,
-        config.world.picture_px.1 as usize,
-    );
+    let Some((width, height)) = config.world.picture_px else {
+        return Ok(());
+    };
+    let (width, height) = (width as usize, height as usize);
     let size = width * height * 3;
     let mut pixels = Vec::new();
     let mut count = 0;

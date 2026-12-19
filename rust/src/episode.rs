@@ -3,6 +3,7 @@
 use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 use bevy::app::Main;
 use bevy::prelude::*;
@@ -14,7 +15,8 @@ use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
 use crate::config::Settings;
-use crate::walker::{self, Walker};
+use crate::explored::Explored;
+use crate::walker::{self, DEPTH_PX, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
@@ -80,12 +82,27 @@ impl Machine {
         command
     }
 
-    fn spawn(&self, commands: &mut Commands, at: Transform, computer: &str) -> Entity {
+    /// On its feet or wheels, unless there is a `posture` for a robot with legs.
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        at: Transform,
+        posture: Option<&Posture>,
+        computer: &str,
+    ) -> Entity {
         match self {
             Machine::Wheels(build, wheeled) => {
                 spawn_robot(commands, build, at, wheeled.firmware(computer))
             }
-            Machine::Legs(build, walker) => spawn_jointed(commands, build, at, walker.clone()),
+            Machine::Legs(build, walker) => {
+                let (walker, doing) = walker.launch();
+                let robot = match posture {
+                    Some(posture) => spawn_posed(commands, build, posture, walker),
+                    None => spawn_jointed(commands, build, at, walker),
+                };
+                commands.entity(robot).insert(Doing(doing));
+                robot
+            }
         }
     }
 }
@@ -111,6 +128,7 @@ pub struct Furnished {
 
 /// Light paths per pixel of a picture that a policy sees.
 const SAMPLES: u32 = 9;
+const DEPTH_HZ: f32 = 15.0;
 const MARKER_RADIUS_M: f32 = 0.08;
 const MARKER_HEIGHT_M: f32 = 0.3;
 
@@ -124,6 +142,8 @@ pub struct RobotLayout {
     pub computer_name: String,
     pub battery: Option<usize>,
     pub camera: Option<usize>,
+    /// A camera that measures distances.
+    pub depth: Option<usize>,
     pub drives: Vec<usize>,
 }
 
@@ -152,6 +172,7 @@ impl RobotLayout {
             computer_name: parts[computer].0.clone(),
             battery: find(|m| matches!(m, Model::Battery { .. })),
             camera: find(|m| matches!(m, Model::Camera(_))),
+            depth: find(|m| matches!(m, Model::Camera(c) if c.depth.is_some())),
             drives: machine.drives(),
         })
     }
@@ -163,7 +184,8 @@ struct Kind {
     body: Option<String>,
 }
 
-/// `file` is only for messages about `design`, its contents. `bodies` has a folder for every body.
+/// `design` is the contents of `file`, whose folder may have one with the same name that holds
+/// networks. `bodies` has a folder for every body.
 pub fn load_robot(
     file: &Path,
     design: &str,
@@ -182,7 +204,8 @@ pub fn load_robot(
     let kind: Kind = options.from_str(design).map_err(|e| wrong(e.to_string()))?;
     if kind.body.is_some() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
-        let (build, walker) = walker::load(&design, bodies, &catalog)?;
+        let extras = file.with_extension("");
+        let (build, walker) = walker::load(&design, bodies, &catalog, &extras)?;
         return Ok(Machine::Legs(Box::new(build), walker));
     }
     let design = RobotDesign::from_ron(design).map_err(wrong)?;
@@ -198,6 +221,10 @@ pub struct Episode {
     pub goal: Vec2,
     pub odometry: Odometry,
     pub collided: bool,
+    /// Time spent touching anything but the floor.
+    pub touching_s: f32,
+    /// Of a furnished room.
+    pub explored: Option<Explored>,
     /// The room, if it is furnished.
     pub room: Option<Arc<RoomLayout>>,
     /// The newest picture and its number, counted from 1.
@@ -301,6 +328,11 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
 
     let pose =
         Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
+    let posture = config
+        .world
+        .fallen
+        .then(|| random_fall(&config.machine, start, &mut rng))
+        .flatten();
     let mut commands = world.commands();
     if let Some(arena) = &arena {
         let lighting = config.arena.lighting.as_ref().map(|lighting| {
@@ -318,7 +350,9 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         room.spawn(&mut commands, &furnished.objects, floor);
     }
     let computer = &config.layout.computer_name;
-    let robot = config.machine.spawn(&mut commands, pose, computer);
+    let robot = config
+        .machine
+        .spawn(&mut commands, pose, posture.as_ref(), computer);
     if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
@@ -365,11 +399,19 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         rate_hz,
     }));
     circuit.warm_up(rate_hz, ambient);
-    circuit.set_picture_format(PictureFormat {
-        width: config.world.picture_px.0,
-        height: config.world.picture_px.1,
-        rate_hz,
-        samples: SAMPLES,
+    match config.world.picture_px {
+        Some((width, height)) => circuit.set_picture_format(PictureFormat {
+            width,
+            height,
+            rate_hz,
+            samples: SAMPLES,
+        }),
+        None => circuit.set_filming(false),
+    }
+    circuit.set_depth_format(DepthFormat {
+        width: DEPTH_PX.0,
+        height: DEPTH_PX.1,
+        rate_hz: DEPTH_HZ,
     });
     if let Some(battery) = config.layout.battery {
         let name = config.machine.netlist().name(battery).to_string();
@@ -380,10 +422,31 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         goal,
         odometry: Odometry::starting_at(heading),
         collided: false,
+        touching_s: 0.0,
+        explored: room
+            .as_ref()
+            .map(|r| Explored::new(r, config.world.robot_radius_m)),
         room,
         picture: None,
     });
     Ok(())
+}
+
+/// What the robot's program is doing, as a [`Mode`](crate::walker::Mode).
+#[derive(Component)]
+pub struct Doing(pub Arc<AtomicU8>);
+
+/// In the air any way round with its joints anywhere, so that it lies somehow once it has landed.
+fn random_fall(machine: &Machine, at: Vec2, rng: &mut ChaCha8Rng) -> Option<Posture> {
+    let Machine::Legs(_, walker) = machine else {
+        return None;
+    };
+    let mut normal = || rng.sample::<f32, _>(rand_distr::StandardNormal);
+    let turn = Quat::from_xyzw(normal(), normal(), normal(), normal()).normalize();
+    Some(Posture {
+        trunk: Transform::from_xyz(at.x, 0.6, at.y).with_rotation(turn),
+        angles_rad: walker.any_angles(rng),
+    })
 }
 
 /// Marks the goal's visual.
@@ -424,6 +487,14 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
         .touching(episode.robot)
         .any(|e| world.get::<Floor>(e).is_none());
     episode.collided |= touched_something;
+    if touched_something {
+        episode.touching_s += 1.0 / TIMESTEP_HZ as f32;
+    }
+    if let (Some(explored), Some(pose)) =
+        (&mut episode.explored, world.get::<Transform>(episode.robot))
+    {
+        explored.visit(pose.translation.xz());
+    }
     if let Some(mut circuit) = world.get_mut::<Circuit>(episode.robot) {
         notice_picture(&mut circuit, &mut episode, config);
         if let Some(base) = config.machine.wheel_base() {
@@ -486,4 +557,32 @@ impl HeadlessSim {
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
+}
+
+/// The robot alone on its floor, in MuJoCo's XML format.
+pub fn export(config: &EpisodeConfig) -> Result<(String, &Walker), String> {
+    let Machine::Legs(_, walker) = &config.machine else {
+        return Err("only robots with joints can be exported".into());
+    };
+    let mut app = headless_app(0);
+    app.finish();
+    app.cleanup();
+    let world = app.world_mut();
+    let arena = ArenaConfig {
+        obstacle_count: 0,
+        ..config.arena.clone()
+    };
+    let layout = ArenaLayout::generate(0, &arena)?;
+    layout.spawn_lit(&mut world.commands(), &arena, None);
+    let mut commands = world.commands();
+    let robot = spawn_jointed(
+        &mut commands,
+        &walker.plain,
+        Transform::IDENTITY,
+        walker.clone(),
+    );
+    world.flush();
+    let text = export_mjcf(world)?;
+    let text = text.replace(&format!("{}/", robot.to_bits()), "");
+    Ok((text, walker))
 }

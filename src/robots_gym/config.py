@@ -53,8 +53,11 @@ class WorldConfig:
     """Material. `vinyl-floor` reflects lamps into a camera."""
     marker: bool = False
     """Puts a red post at the goal, for a robot that has to see it."""
-    picture_px: tuple[int, int] = (64, 36)
-    """Width and height of the pictures that a camera delivers."""
+    picture_px: tuple[int, int] | None = (64, 36)
+    """Width and height of the pictures that a camera delivers. `None` takes none, which is faster;
+    a depth camera still measures."""
+    fallen: bool = False
+    """Drops a robot with legs, so that it starts lying somehow."""
     lighting: tuple[str, ...] | None = None
     """Kinds of light to draw from, out of `LIGHTING`. By default all of them for a robot with a
     camera; without one, light makes no difference."""

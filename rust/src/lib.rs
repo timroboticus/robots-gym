@@ -2,6 +2,7 @@
 
 mod config;
 mod episode;
+mod explored;
 mod signals;
 mod viewer;
 mod walker;
