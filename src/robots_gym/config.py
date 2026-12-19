@@ -6,7 +6,10 @@ from pathlib import Path
 
 from robots_gym._sim import UPDATE_HZ, SimConfig
 
-ROVER_PI = Path(__file__).parent / "robots" / "rover_pi.ron"
+ROBOTS = Path(__file__).parent / "robots"
+ROVER_PI = ROBOTS / "rover_pi.ron"
+ROVER_CAM = ROBOTS / "rover_cam.ron"
+"""Sees with a camera only, and has a headlight."""
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,15 @@ class WorldConfig:
     goal_clearance_m: float = 0.25
     ambient_c: tuple[float, float] = (15.0, 35.0)
     battery_soc: tuple[float, float] = (0.4, 1.0)
+    floor: str = "concrete"
+    """Material. `vinyl-floor` reflects lamps into a camera."""
+    marker: bool = False
+    """Puts a red post at the goal, for a robot that has to see it."""
+    picture_px: tuple[int, int] = (64, 36)
+    """Width and height of the pictures that a camera delivers."""
+    lighting: tuple[str, ...] | None = None
+    """Kinds of light to draw from, out of `LIGHTING`. By default all of them for a robot with a
+    camera; without one, light makes no difference."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
@@ -52,6 +64,10 @@ class WorldConfig:
             goal_clearance_m=self.goal_clearance_m,
             ambient_c=self.ambient_c,
             battery_soc=self.battery_soc,
+            floor=self.floor,
+            picture_px=self.picture_px,
+            lighting=self.lighting,
+            marker=self.marker,
         )
         if config.report:
             warnings.warn(f"{self.robot}:\n{config.report}", stacklevel=2)

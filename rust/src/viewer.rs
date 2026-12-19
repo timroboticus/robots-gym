@@ -24,6 +24,9 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
     let mut app = App::new();
     let seed = seeds.first().copied().unwrap_or(0);
     app.add_plugins((DefaultPlugins, SimPlugin { seed }, ViewerPlugin))
+        .add_plugins(CameraPlugin {
+            preview: Some((640, 360)),
+        })
         .insert_resource(Session {
             config,
             seeds: seeds.into(),
@@ -96,12 +99,13 @@ fn update(world: &mut World) {
                 rows.as_slice_mut().expect("rows are contiguous"),
             );
             let signals = signals::to_dict(py, rows, &columns)?;
+            signals::add_images(&signals, &session.config, [&*world])?;
             let (action, done): (PyReadonlyArray2<f32>, bool) = session
                 .policy
                 .bind(py)
                 .call1((signals, since == 0))?
                 .extract()?;
-            act(world, action.as_slice()?);
+            act(world, &session.config, action.as_slice()?);
             Ok(done)
         })
     });

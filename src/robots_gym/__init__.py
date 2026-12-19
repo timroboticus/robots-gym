@@ -2,14 +2,27 @@
 
 import gymnasium
 
-from robots_gym.config import ROVER_PI, WorldConfig
+from robots_gym._sim import LIGHTING
+from robots_gym.config import ROVER_CAM, ROVER_PI, WorldConfig
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
-from robots_gym.task import GoalTask, Signals, StepResult, Task, estimated_goal
+from robots_gym.task import (
+    FindTask,
+    GoalTask,
+    Observation,
+    Signals,
+    StepResult,
+    Task,
+    estimated_goal,
+)
 
 __version__ = "0.2.0"
 __all__ = [
+    "LIGHTING",
+    "ROVER_CAM",
     "ROVER_PI",
+    "FindTask",
     "GoalTask",
+    "Observation",
     "RobotEnv",
     "RobotVectorEnv",
     "Signals",

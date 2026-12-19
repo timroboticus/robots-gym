@@ -1,10 +1,12 @@
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 UPDATE_HZ: int
-Signals = dict[str, NDArray[np.float32]]
+LIGHTING: list[str]
+Signals = dict[str, NDArray[Any]]
 
 class SimConfig:
     def __init__(
@@ -23,6 +25,10 @@ class SimConfig:
         goal_clearance_m: float,
         ambient_c: tuple[float, float],
         battery_soc: tuple[float, float],
+        floor: str,
+        picture_px: tuple[int, int],
+        lighting: Sequence[str] | None,
+        marker: bool,
     ) -> None: ...
     @property
     def report(self) -> str: ...
@@ -30,6 +36,10 @@ class SimConfig:
     def range_max_m(self) -> list[float]: ...
     @property
     def action_size(self) -> int: ...
+    @property
+    def picture_shape(self) -> tuple[int, int] | None: ...
+    @property
+    def marker(self) -> bool: ...
     @property
     def wheel_counts_per_rad(self) -> list[float]: ...
     @property

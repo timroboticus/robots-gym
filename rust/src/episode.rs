@@ -9,7 +9,7 @@ use framework::prelude::*;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-use crate::wheeled::{ACTIONS, Odometry, Wheeled};
+use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
 pub const SETTLE_UPDATES: usize = 12;
@@ -27,7 +27,16 @@ pub struct EpisodeConfig {
     pub goal_clearance_m: f32,
     pub ambient_c: (f32, f32),
     pub battery_soc: (f32, f32),
+    /// Width and height of the camera's pictures, in pixels.
+    pub picture_px: (u32, u32),
+    /// Puts a red post at the goal.
+    pub marker: bool,
 }
+
+/// Light paths per pixel of a picture that a policy sees.
+const SAMPLES: u32 = 9;
+const MARKER_RADIUS_M: f32 = 0.08;
+const MARKER_HEIGHT_M: f32 = 0.3;
 
 /// Which parts of the robot are read, and what their readings mean.
 #[derive(Clone)]
@@ -38,6 +47,7 @@ pub struct RobotLayout {
     pub computer: usize,
     pub computer_name: String,
     pub battery: Option<usize>,
+    pub camera: Option<usize>,
 }
 
 impl RobotLayout {
@@ -61,6 +71,7 @@ impl RobotLayout {
             computer,
             computer_name: parts[computer].0.clone(),
             battery: find(|m| matches!(m, Model::Battery { .. })),
+            camera: find(|m| matches!(m, Model::Camera(_))),
         })
     }
 }
@@ -125,7 +136,13 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let (arena, heading, goal) = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
-        .query_filtered::<Entity, Or<(With<StaticGeom>, With<SimBody>, With<BodyTree>, With<Goal>)>>()
+        .query_filtered::<Entity, Or<(
+            With<StaticGeom>,
+            With<SimBody>,
+            With<BodyTree>,
+            With<Lamp>,
+            With<Goal>,
+        )>>()
         .iter(world)
         .collect();
     for entity in old {
@@ -139,20 +156,43 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
 
     let firmware = config.wheeled.firmware(&config.layout.computer_name);
     let pose = Transform::from_rotation(Quat::from_rotation_y(heading));
+    let lighting = config.arena.lighting.as_ref().map(|lighting| {
+        let seed = rng.random();
+        Lighting::generate(seed, arena.size, arena.obstacles.len(), lighting)
+    });
     let mut commands = world.commands();
-    arena.spawn(&mut commands, &config.arena);
+    arena.spawn_lit(&mut commands, &config.arena, lighting.as_ref());
     let robot = spawn_robot(&mut commands, &config.build, pose, firmware);
-    commands.spawn((
-        Goal,
-        ShapeVisual::new(
-            Shape::Cylinder {
-                radius: 0.2,
-                length: 0.002,
-            },
-            Color::srgb(0.2, 0.8, 0.3),
-        ),
-        Transform::from_xyz(goal.x, 0.002, goal.y),
-    ));
+    if config.marker {
+        let shape = Shape::Cylinder {
+            radius: MARKER_RADIUS_M,
+            length: MARKER_HEIGHT_M,
+        };
+        let material = config
+            .arena
+            .obstacle_material
+            .clone()
+            .expect("set in SimConfig");
+        commands.spawn((
+            Goal,
+            StaticGeom(
+                GeomDef::new("marker", shape, 0.0, material).colored(Color::srgb(0.9, 0.12, 0.05)),
+            ),
+            Transform::from_xyz(goal.x, MARKER_HEIGHT_M / 2.0, goal.y),
+        ));
+    } else {
+        commands.spawn((
+            Goal,
+            ShapeVisual::new(
+                Shape::Cylinder {
+                    radius: 0.2,
+                    length: 0.002,
+                },
+                Color::srgb(0.2, 0.8, 0.3),
+            ),
+            Transform::from_xyz(goal.x, 0.002, goal.y),
+        ));
+    }
     world.flush();
 
     let mut circuit = world
@@ -163,6 +203,13 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         TIMESTEP_HZ as f32 / config.updates_per_action as f32,
         ambient,
     );
+    let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
+    circuit.set_picture_format(PictureFormat {
+        width: config.picture_px.0,
+        height: config.picture_px.1,
+        rate_hz,
+        samples: SAMPLES,
+    });
     if let Some(battery) = config.layout.battery {
         let name = config.build.netlist.name(battery).to_string();
         circuit.set_battery_soc(&name, soc);
@@ -209,11 +256,11 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
     world.insert_resource(episode);
 }
 
-pub fn act(world: &mut World, action: &[f32]) {
+pub fn act(world: &mut World, config: &EpisodeConfig, action: &[f32]) {
     let robot = world.resource::<Episode>().robot;
     if let Some(mut circuit) = world.get_mut::<Circuit>(robot) {
         let mut command = PolicyCommand::default();
-        for (channel, value) in ACTIONS.into_iter().zip(action) {
+        for (&channel, value) in config.wheeled.actions().iter().zip(action) {
             command[channel] = *value;
         }
         circuit.send_command(command);
@@ -244,7 +291,7 @@ impl HeadlessSim {
     }
 
     pub fn step(&mut self, config: &EpisodeConfig, action: &[f32]) {
-        act(&mut self.world, action);
+        act(&mut self.world, config, action);
         self.advance(config, config.updates_per_action);
     }
 
@@ -259,5 +306,9 @@ impl HeadlessSim {
 
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    pub fn world_mut(&mut self) -> &mut World {
+        &mut self.world
     }
 }

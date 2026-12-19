@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use engine::prelude::*;
 use numpy::IntoPyArray;
-use numpy::ndarray::{Array2, s};
+use numpy::ndarray::{Array2, Array4, s};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -32,6 +32,8 @@ pub fn columns(config: &EpisodeConfig) -> Vec<(&'static str, usize)> {
         ("powered", 1),
         ("battery_soc", 1),
         ("time_s", 1),
+        // Index into `LIGHTING`, or -1.
+        ("lighting", 1),
     ]
 }
 
@@ -87,8 +89,42 @@ pub fn write(world: &World, config: &EpisodeConfig, out: &mut [f32]) {
     put(layout
         .battery
         .and_then(|b| state.battery_soc.get(&b).copied())
-        .unwrap_or(0.0));
+        .unwrap_or(0.0) as f32);
     put(state.time_s);
+    let kind = config.arena.lighting.as_ref().and_then(|_| {
+        let kind = world.get_resource::<Lighting>()?.kind;
+        LightingKind::ALL.iter().position(|k| *k == kind)
+    });
+    put(kind.map_or(-1.0, |k| k as f32));
+}
+
+/// The newest picture that each robot's computer has received, as `images`: one row, height, width,
+/// colour. Black before the first one and after the camera lost power.
+pub fn add_images<'a>(
+    dict: &Bound<'_, PyDict>,
+    config: &EpisodeConfig,
+    worlds: impl IntoIterator<Item = &'a World>,
+) -> PyResult<()> {
+    let Some(camera) = config.layout.camera else {
+        return Ok(());
+    };
+    let (width, height) = (config.picture_px.0 as usize, config.picture_px.1 as usize);
+    let size = width * height * 3;
+    let mut pixels = Vec::new();
+    let mut count = 0;
+    for world in worlds {
+        count += 1;
+        let robot = world.resource::<Episode>().robot;
+        let state = &world.get::<Circuit>(robot).expect("has a circuit").state;
+        let seen = state.cameras.get(&camera).and_then(|c| c.picture.as_ref());
+        match seen.filter(|_| state.powered[camera]) {
+            Some(picture) => pixels.extend_from_slice(&picture.rgb),
+            None => pixels.resize(pixels.len() + size, 0),
+        }
+    }
+    let images = Array4::from_shape_vec((count, height, width, 3), pixels)
+        .expect("one picture of this size per world");
+    dict.set_item("images", images.into_pyarray(dict.py()))
 }
 
 pub fn to_dict<'py>(

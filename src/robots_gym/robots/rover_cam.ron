@@ -1,0 +1,95 @@
+// The rover with a Raspberry Pi 5 that finds its way by camera alone: no range sensors. A headlight
+// lets it see in the dark.
+(
+    name: "rover_cam",
+    base: (
+        chassis_size_m: (0.12, 0.003, 0.20),
+        chassis_material: "abs",
+        // Pololu 60x8 mm wheels.
+        wheel_radius_m: 0.03,
+        wheel_width_m: 0.008,
+        wheel_mass_kg: 0.009,
+        wheel_material: "rubber",
+        track_width_m: 0.145,
+        axle_offset_m: 0.050,
+    ),
+    electronics: (
+        parts: [
+            (name: "battery", part: "samsung-25r-2s1p-pack"),
+            (name: "regulator", part: "pololu-d24v50f5"),
+            (name: "pi", part: "raspberry-pi-5"),
+            (name: "mcu", part: "esp32-devkitc"),
+            (name: "driver", part: "tb6612fng-carrier"),
+            (name: "left_motor", part: "pololu-mmg-100-hp-6v"),
+            (name: "right_motor", part: "pololu-mmg-100-hp-6v"),
+            (name: "left_encoder", part: "pololu-magnetic-encoder-12cpr"),
+            (name: "right_encoder", part: "pololu-magnetic-encoder-12cpr"),
+            (name: "imu", part: "gy-521-mpu6050"),
+            (name: "camera", part: "camera-module-3-wide"),
+            (name: "headlight", part: "xpg2-headlight-rcd24"),
+        ],
+        wires: [
+            // Power: pack -> motors, headlight and 5 V regulator; regulator -> Pi and ESP32;
+            // the ESP32's 3.3 V regulator -> logic and I2C sensors.
+            ("battery.+", "driver.VM"),
+            ("battery.+", "regulator.VIN"),
+            ("regulator.OUT", "mcu.5V"),
+            ("regulator.OUT", "pi.5V"),
+            ("mcu.3V3", "driver.VCC"),
+            ("mcu.3V3", "driver.STBY"),
+            ("mcu.3V3", "imu.VCC"),
+            ("mcu.3V3", "left_encoder.VCC"),
+            ("mcu.3V3", "right_encoder.VCC"),
+            // The camera's ribbon cable carries its power and pictures.
+            ("pi.CAM_3V3", "camera.3V3"),
+            ("pi.CAM", "camera.CSI"),
+            // The headlight runs on the pack; the ESP32 switches it.
+            ("battery.+", "headlight.VIN"),
+            ("mcu.GPIO16", "headlight.PWM"),
+            // I2C bus: IMU (0x68) at 3.3 V.
+            ("mcu.I2C", "imu.I2C"),
+            // Motor driver.
+            ("mcu.GPIO25", "driver.AIN1"),
+            ("mcu.GPIO26", "driver.AIN2"),
+            ("mcu.GPIO27", "driver.PWMA"),
+            ("mcu.GPIO14", "driver.BIN1"),
+            ("mcu.GPIO13", "driver.BIN2"),
+            ("mcu.GPIO4", "driver.PWMB"),
+            ("driver.AOUT", "left_motor.M"),
+            ("driver.BOUT", "right_motor.M"),
+            // Encoders on input-only pins.
+            ("left_encoder.A", "mcu.GPIO34"),
+            ("left_encoder.B", "mcu.GPIO35"),
+            ("right_encoder.A", "mcu.GPIO36"),
+            ("right_encoder.B", "mcu.GPIO39"),
+            // UART between the Pi and the ESP32: sensor data up, commands down.
+            ("pi.TX", "mcu.GPIO23"),
+            ("mcu.GPIO5", "pi.RX"),
+        ],
+    ),
+    mounts: [
+        Chassis(part: "battery", position_m: (0.0, 0.012, -0.035)),
+        Chassis(part: "pi", position_m: (-0.015, 0.010, 0.0155)),
+        Chassis(part: "regulator", position_m: (0.044, 0.0059, -0.002)),
+        Chassis(part: "driver", position_m: (0.044, 0.003, 0.019)),
+        Chassis(part: "imu", position_m: (0.044, 0.003, 0.039)),
+        Chassis(part: "mcu", position_m: (-0.028, 0.0075, 0.062), yaw_deg: 90.0),
+        Chassis(part: "camera", position_m: (0.0, 0.0135, -0.0935)),
+        Chassis(part: "headlight", position_m: (0.032, 0.008, -0.095), pitch_deg: 25.0),
+        LeftWheel(motor: "left_motor"),
+        RightWheel(motor: "right_motor"),
+        Shaft(encoder: "left_encoder", motor: "left_motor"),
+        Shaft(encoder: "right_encoder", motor: "right_motor"),
+        // Plate bottom on the wheels: 30 mm wheel radius + 5 mm (half the motor height) = 35 mm.
+        // The caster is 20.8 mm tall: its 1/16" + 1/8" spacers (4.8 mm) and a 9.4 mm standoff.
+        Caster(part: "pololu-ball-caster-3-4in-metal", position_m: (0.0, -0.075), spacer_m: 0.0142),
+    ],
+    // The motors are rated 6 V on an 8.4 V pack: cap PWM at 70%.
+    drive_pins: (
+        left: (in1: "GPIO25", in2: "GPIO26", pwm: "GPIO27"),
+        right: (in1: "GPIO14", in2: "GPIO13", pwm: "GPIO4", reversed: true),
+        max_duty: 0.7,
+        ramp_s: 0.5,
+    ),
+    headlight: (pin: "GPIO16", active_low: true),
+)

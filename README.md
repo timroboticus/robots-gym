@@ -22,14 +22,17 @@ Everything other modules and users may rely on. If it's not listed here, it's in
 - `RobotEnv(world, task)`: a single environment, registered as `robots/Goal-v0`.
 - `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
   `policy(observations, is_first_step)` gets and returns a batch of one.
-- Actions are throttle and steer in [−1, 1] (positive steer turns right). Take their number from
+- Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
+  headlight a third one that switches it on above 0. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
 ### `WorldConfig`
 The robot (a framework design file, default `ROVER_PI`), `parts_dirs` with your own parts,
 `control_hz`, arena and goal settings, ambient temperature and battery charge ranges, and `macs`:
 the multiply-accumulates of one policy inference, which set the onboard computer's delay, power
-draw and heat. `build()` raises `ValueError` listing every wiring problem, and gives a Python
+draw and heat. For robots with a camera: `picture_px` (width, height), `lighting` (kinds of light to
+draw from, out of `LIGHTING`; all of them by default), `floor` (`"vinyl-floor"` reflects lamps) and
+`marker` (a red post at the goal). `build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
 ### Tasks
@@ -41,6 +44,25 @@ and `wheel_counts_per_rad` (signed, so that forward is positive on both sides).
 collision, tipping over or power loss, and is truncated after 30 s. The goal's direction comes from
 odometry (`estimated_goal`), which drifts as on a real robot.
 
+`FindTask`: find the red post by sight and drive up to it (within 0.35 m). Observations are a dict of
+`image` (height × width × 3, uint8) and `state` (turn rate, wheel speeds, last action). Nothing tells
+the robot where the post is.
+
+```python
+world = WorldConfig(robot=ROVER_CAM, marker=True, floor="vinyl-floor")
+env = RobotVectorEnv(64, world, FindTask())
+```
+
+A task with other observations than one row of numbers overrides `observation_space`.
+
+### Cameras
+`ROVER_CAM` has a Raspberry Pi Camera Module 3 Wide and a headlight, and no range sensors. All
+robots' pictures are computed together at the end of a step, on the graphics card. They show what
+the camera saw a moment earlier, as on a real Pi, with blur, noise and exposure that takes time to
+adapt; see engine's README for what is modelled. Pictures repeat exactly on the same graphics card
+and driver, for any number of environments or threads, but may differ slightly on another. Robots
+without a camera never use the graphics card.
+
 ### Signals
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
@@ -48,6 +70,7 @@ odometry (`estimated_goal`), which drifts as on a real robot.
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
+| `images` (only with a camera) | | `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot
 

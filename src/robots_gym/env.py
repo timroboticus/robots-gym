@@ -10,12 +10,29 @@ from gymnasium.vector.utils import batch_space
 
 from robots_gym import _sim
 from robots_gym.config import WorldConfig
-from robots_gym.task import Array, GoalTask, Signals, Task
+from robots_gym.task import Array, GoalTask, Observation, Signals, Task
 
 
-def _spaces(task: Task, config: _sim.SimConfig) -> tuple[gym.spaces.Box, gym.spaces.Box]:
-    observation = gym.spaces.Box(-np.inf, np.inf, (task.observation_size,), np.float32)
-    return observation, gym.spaces.Box(-1.0, 1.0, (config.action_size,), np.float32)
+def _action_space(config: _sim.SimConfig) -> gym.spaces.Box:
+    return gym.spaces.Box(-1.0, 1.0, (config.action_size,), np.float32)
+
+
+def _replace(old: Observation, new: Observation, mask: Array) -> Observation:
+    """`new` where `mask` is true."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return {key: _replace_rows(old[key], new[key], mask) for key in old}
+    assert not isinstance(old, dict) and not isinstance(new, dict)
+    return _replace_rows(old, new, mask)
+
+
+def _replace_rows(old: Array, new: Array, mask: Array) -> Array:
+    return np.where(mask.reshape(-1, *[1] * (old.ndim - 1)), new, old)
+
+
+def _first(observation: Observation) -> Observation:
+    if isinstance(observation, dict):
+        return {key: rows[0] for key, rows in observation.items()}
+    return observation[0]
 
 
 def _actions(actions: Any) -> Array:
@@ -43,9 +60,8 @@ class RobotVectorEnv(VectorEnv):
         self.task = task or GoalTask()
         self.sim_config = self.world.build()
         self.task.bind(self.sim_config, num_envs)
-        self.single_observation_space, self.single_action_space = _spaces(
-            self.task, self.sim_config
-        )
+        self.single_observation_space = self.task.observation_space
+        self.single_action_space = _action_space(self.sim_config)
         self.observation_space = batch_space(self.single_observation_space, num_envs)
         self.action_space = batch_space(self.single_action_space, num_envs)
         self._threads = threads
@@ -57,7 +73,7 @@ class RobotVectorEnv(VectorEnv):
 
     def reset(
         self, *, seed: int | Sequence[int | None] | None = None, options: dict | None = None
-    ) -> tuple[Array, dict[str, Any]]:
+    ) -> tuple[Observation, dict[str, Any]]:
         """`options={"episode_seeds": [...]}` picks the exact arenas of the first episodes."""
         if isinstance(seed, int):
             children = np.random.SeedSequence(seed).spawn(self.num_envs)
@@ -77,7 +93,7 @@ class RobotVectorEnv(VectorEnv):
         self.task.reset(signals, np.ones(self.num_envs, np.bool_))
         return self.task.observe(signals), {"signals": signals}
 
-    def step(self, actions: Any) -> tuple[Array, Array, Any, Any, dict[str, Any]]:
+    def step(self, actions: Any) -> tuple[Observation, Array, Any, Any, dict[str, Any]]:
         if self._sim is None:
             raise RuntimeError("call reset() first")
         actions = _actions(actions)
@@ -93,11 +109,11 @@ class RobotVectorEnv(VectorEnv):
             self._sim.reset([(int(i), self._next_seed(int(i))) for i in np.flatnonzero(done)])
             fresh = self._sim.signals()
             self.task.reset(fresh, done)
-            observation = np.where(done[:, None], self.task.observe(fresh), observation)
+            observation = _replace(observation, self.task.observe(fresh), done)
         return observation, result.reward, result.terminated, result.truncated, info
 
 
-class RobotEnv(gym.Env[Array, Array]):
+class RobotEnv(gym.Env[Observation, Array]):
     """One simulation with the standard Gymnasium interface."""
 
     metadata = {"render_modes": []}
@@ -113,12 +129,13 @@ class RobotEnv(gym.Env[Array, Array]):
         self.task = task or GoalTask()
         self._config = self.world.build()
         self.task.bind(self._config, 1)
-        self.observation_space, self.action_space = _spaces(self.task, self._config)
+        self.observation_space = self.task.observation_space
+        self.action_space = _action_space(self._config)
         self._sim: _sim.VecSim | None = None
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
-    ) -> tuple[Array, dict[str, Any]]:
+    ) -> tuple[Observation, dict[str, Any]]:
         super().reset(seed=seed)
         episode = int(self.np_random.integers(2**63))
         if self._sim is None:
@@ -127,9 +144,9 @@ class RobotEnv(gym.Env[Array, Array]):
             self._sim.reset([(0, episode)])
         signals = self._sim.signals()
         self.task.reset(signals, np.ones(1, np.bool_))
-        return self.task.observe(signals)[0], {}
+        return _first(self.task.observe(signals)), {}
 
-    def step(self, action: Array) -> tuple[Array, float, bool, bool, dict[str, Any]]:
+    def step(self, action: Array) -> tuple[Observation, float, bool, bool, dict[str, Any]]:
         if self._sim is None:
             raise RuntimeError("call reset() first")
         actions = _actions(action)[None]
@@ -138,7 +155,7 @@ class RobotEnv(gym.Env[Array, Array]):
         result = self.task.step(signals, actions)
         outcome = {name: bool(mask[0]) for name, mask in result.outcome.items()}
         return (
-            self.task.observe(signals)[0],
+            _first(self.task.observe(signals)),
             float(result.reward[0]),
             bool(result.terminated[0]),
             bool(result.truncated[0]),
@@ -147,7 +164,7 @@ class RobotEnv(gym.Env[Array, Array]):
 
 
 def view(
-    policy: Callable[[Array, bool], Array],
+    policy: Callable[[Observation, bool], Array],
     world: WorldConfig | None = None,
     task: Task | None = None,
     seeds: Sequence[int] = (0,),

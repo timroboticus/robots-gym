@@ -5,7 +5,8 @@ mod signals;
 mod viewer;
 mod wheeled;
 
-use engine::prelude::{ArenaConfig, TIMESTEP_HZ};
+use engine::camera::{Renderer, Shot, deliver, take_shots};
+use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
 use numpy::PyReadonlyArray2;
 use numpy::ndarray::Array2;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -14,7 +15,7 @@ use pyo3::types::PyDict;
 use rayon::prelude::*;
 
 use episode::{EpisodeConfig, HeadlessSim, RobotLayout, load_robot};
-use wheeled::{ACTIONS, Wheeled};
+use wheeled::Wheeled;
 
 /// Everything about a simulation except its seed.
 #[pyclass(frozen, from_py_object)]
@@ -28,7 +29,7 @@ impl SimConfig {
     #[new]
     #[pyo3(signature = (robot_ron, parts_dirs, *, updates_per_action, macs, max_steer, arena_size_m,
         obstacles, obstacle_size_m, spawn_clearance_m, goal_distance_m, goal_clearance_m, ambient_c,
-        battery_soc))]
+        battery_soc, floor, picture_px, lighting, marker))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         robot_ron: &str,
@@ -44,10 +45,29 @@ impl SimConfig {
         goal_clearance_m: f32,
         ambient_c: (f32, f32),
         battery_soc: (f32, f32),
+        floor: &str,
+        picture_px: (u32, u32),
+        lighting: Option<Vec<String>>,
+        marker: bool,
     ) -> PyResult<Self> {
         let build = load_robot(robot_ron, &parts_dirs).map_err(PyValueError::new_err)?;
+        let catalog = parts::catalog();
         let wheeled = Wheeled::new(&build, max_steer).map_err(PyValueError::new_err)?;
         let layout = RobotLayout::new(&build).map_err(PyValueError::new_err)?;
+        if layout.camera.is_some() && (picture_px.0 < 32 || picture_px.1 < 18) {
+            return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
+        }
+        let kind = |name: &String| {
+            let names = || LightingKind::ALL.map(LightingKind::name).join(", ");
+            LightingKind::from_name(name).ok_or_else(|| {
+                PyValueError::new_err(format!("unknown lighting `{name}`; there is {}", names()))
+            })
+        };
+        let lighting = match lighting {
+            Some(names) => Some(names.iter().map(kind).collect::<PyResult<Vec<_>>>()?),
+            None if layout.camera.is_some() => Some(LightingKind::ALL.to_vec()),
+            None => None,
+        };
         let arena = ArenaConfig {
             size: arena_size_m,
             wall_height: 0.2,
@@ -56,9 +76,13 @@ impl SimConfig {
             obstacle_min_size: obstacle_size_m.0,
             obstacle_max_size: obstacle_size_m.1,
             spawn_clearance: spawn_clearance_m,
+            lighting: lighting.map(|kinds| LightingConfig {
+                kinds,
+                ..Default::default()
+            }),
             ..Default::default()
         }
-        .with_materials(&parts::catalog(), "concrete", "plywood")
+        .with_materials(&catalog, floor, "plywood")
         .map_err(PyValueError::new_err)?;
         Ok(Self {
             inner: EpisodeConfig {
@@ -72,6 +96,8 @@ impl SimConfig {
                 goal_clearance_m,
                 ambient_c,
                 battery_soc,
+                picture_px,
+                marker,
             },
         })
     }
@@ -90,7 +116,20 @@ impl SimConfig {
     /// Numbers in one action.
     #[getter]
     fn action_size(&self) -> usize {
-        ACTIONS.len()
+        self.inner.wheeled.actions().len()
+    }
+
+    /// Height and width of the pictures in `images`, or `None` without a camera.
+    #[getter]
+    fn picture_shape(&self) -> Option<(u32, u32)> {
+        let (width, height) = self.inner.picture_px;
+        self.inner.layout.camera.map(|_| (height, width))
+    }
+
+    /// Whether the goal is marked by a red post.
+    #[getter]
+    fn marker(&self) -> bool {
+        self.inner.marker
     }
 
     /// Left and right, per radian of driving forward: negative on a mirrored side.
@@ -111,6 +150,29 @@ struct VecSim {
     config: EpisodeConfig,
     sims: Vec<HeadlessSim>,
     pool: rayon::ThreadPool,
+    /// Opened for robots with a camera only.
+    renderer: Option<Renderer>,
+}
+
+impl VecSim {
+    /// Computes the pictures that the robots have taken, all at once.
+    fn take_pictures(&mut self) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        let sims = &mut self.sims;
+        let shots: Vec<Vec<Shot>> = self.pool.install(|| {
+            sims.par_iter_mut()
+                .map(|sim| take_shots(sim.world_mut()))
+                .collect()
+        });
+        let counts: Vec<usize> = shots.iter().map(Vec::len).collect();
+        let shots: Vec<Shot> = shots.into_iter().flatten().collect();
+        let mut photos = renderer.render(&shots).into_iter();
+        for (sim, count) in sims.iter_mut().zip(counts) {
+            deliver(sim.world_mut(), photos.by_ref().take(count));
+        }
+    }
 }
 
 #[pymethods]
@@ -133,13 +195,24 @@ impl VecSim {
             })
         });
         let sims = sims.map_err(PyValueError::new_err)?;
-        Ok(Self { config, sims, pool })
+        let renderer = match config.layout.camera {
+            Some(_) => Some(Renderer::new().map_err(PyRuntimeError::new_err)?),
+            None => None,
+        };
+        let mut this = Self {
+            config,
+            sims,
+            pool,
+            renderer,
+        };
+        py.detach(|| this.take_pictures());
+        Ok(this)
     }
 
     /// Advances every simulation by one action (one row each).
     fn step(&mut self, py: Python, actions: PyReadonlyArray2<f32>) -> PyResult<()> {
         let actions = actions.as_array();
-        let expected = (self.sims.len(), ACTIONS.len());
+        let expected = (self.sims.len(), self.config.wheeled.actions().len());
         if actions.dim() != expected {
             return Err(PyValueError::new_err(format!(
                 "actions must have shape {expected:?}, got {:?}",
@@ -147,13 +220,16 @@ impl VecSim {
             )));
         }
         let actions: Vec<Vec<f32>> = actions.rows().into_iter().map(|r| r.to_vec()).collect();
-        let Self { config, sims, pool } = self;
         py.detach(|| {
+            let Self {
+                config, sims, pool, ..
+            } = self;
             pool.install(|| {
                 sims.par_iter_mut()
                     .zip(actions)
                     .for_each(|(sim, action)| sim.step(config, &action));
             });
+            self.take_pictures();
         });
         Ok(())
     }
@@ -164,13 +240,17 @@ impl VecSim {
         for (i, seed) in episodes {
             seeds[i] = Some(seed);
         }
-        let Self { config, sims, pool } = self;
         py.detach(|| {
+            let Self {
+                config, sims, pool, ..
+            } = self;
             pool.install(|| {
                 sims.par_iter_mut()
                     .zip(seeds)
                     .try_for_each(|(sim, seed)| seed.map_or(Ok(()), |s| sim.reset(config, s)))
-            })
+            })?;
+            self.take_pictures();
+            Ok::<_, String>(())
         })
         .map_err(PyValueError::new_err)
     }
@@ -187,7 +267,9 @@ impl VecSim {
                 row.as_slice_mut().expect("rows are contiguous"),
             );
         }
-        signals::to_dict(py, rows, &columns)
+        let dict = signals::to_dict(py, rows, &columns)?;
+        signals::add_images(&dict, &self.config, self.sims.iter().map(|s| s.world()))?;
+        Ok(dict)
     }
 }
 
@@ -201,6 +283,10 @@ fn view(config: SimConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResult<()> {
 #[pymodule]
 fn _sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UPDATE_HZ", TIMESTEP_HZ as u32)?;
+    m.add(
+        "LIGHTING",
+        LightingKind::ALL.map(LightingKind::name).to_vec(),
+    )?;
     m.add_class::<SimConfig>()?;
     m.add_class::<VecSim>()?;
     m.add_function(wrap_pyfunction!(view, m)?)?;

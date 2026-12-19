@@ -6,14 +6,16 @@ use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
 
-/// Command channels that a policy's actions fill, in order.
-pub const ACTIONS: [usize; 2] = [THROTTLE, STEER];
+/// Command channels that a policy's actions fill, in order. The last one only exists on robots with a
+/// headlight.
+const ACTIONS: [usize; 3] = [THROTTLE, STEER, HEADLIGHT];
 
 #[derive(Clone)]
 pub struct Wheeled {
     pub base: WheelBase,
     pins: DrivePins,
     max_steer: f32,
+    headlight: Option<LightPin>,
 }
 
 impl Wheeled {
@@ -28,7 +30,12 @@ impl Wheeled {
                 .clone()
                 .ok_or("the robot design has no drive_pins")?,
             max_steer,
+            headlight: build.design.headlight.clone(),
         })
+    }
+
+    pub fn actions(&self) -> &'static [usize] {
+        &ACTIONS[..if self.headlight.is_some() { 3 } else { 2 }]
     }
 
     pub fn firmware(&self, computer: &str) -> PolicyDrive {
@@ -37,6 +44,7 @@ impl Wheeled {
             computer: computer.into(),
             timeout_s: 0.5,
             max_steer: self.max_steer,
+            headlight: self.headlight.clone(),
         }
     }
 }

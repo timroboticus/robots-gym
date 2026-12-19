@@ -7,12 +7,14 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
+import gymnasium as gym
 import numpy as np
 from numpy.typing import NDArray
 
 from robots_gym._sim import SimConfig
 
 Array = NDArray[Any]
+Observation = Array | dict[str, Array]
 Mask = NDArray[np.bool_]
 Signals = dict[str, Array]
 
@@ -36,6 +38,11 @@ class Task(ABC):
     observation_size: int
     """Set by `bind`."""
 
+    @property
+    def observation_space(self) -> gym.spaces.Space:
+        """Of one environment. Override it when `observe` returns more than one row of numbers."""
+        return gym.spaces.Box(-np.inf, np.inf, (self.observation_size,), np.float32)
+
     @abstractmethod
     def bind(self, config: SimConfig, num_envs: int) -> None:
         """Called once, before the first episode."""
@@ -45,7 +52,7 @@ class Task(ABC):
         """New episodes started where `mask` is true."""
 
     @abstractmethod
-    def observe(self, signals: Signals) -> Array:
+    def observe(self, signals: Signals) -> Observation:
         """Policy inputs, scaled to about [-1, 1]."""
 
     @abstractmethod
@@ -98,7 +105,7 @@ class GoalTask(Task):
         self._start_s[mask] = signals["time_s"][mask, 0]
         self._time_s[mask] = signals["time_s"][mask, 0]
 
-    def observe(self, signals: Signals) -> Array:
+    def observe(self, signals: Signals) -> Observation:
         ranges = np.nan_to_num(signals["ranges_m"], nan=self.range_cap_m)
         distance, bearing = estimated_goal(signals)
         return np.column_stack(
@@ -154,6 +161,48 @@ class GoalTask(Task):
 
 def true_goal_distance(signals: Signals) -> Array:
     return np.linalg.norm(signals["goal"] - signals["true_position"][:, [0, 2]], axis=1)
+
+
+class FindTask(GoalTask):
+    """Find the red post at the goal by sight and drive up to it without touching anything else.
+
+    The robot gets its camera's newest picture, how fast it turns and its last action. Nothing
+    tells it where the post is. Needs a robot with a camera, and `WorldConfig(marker=True)`.
+    """
+
+    def __init__(
+        self, goal_radius_m: float = 0.35, time_limit_s: float = 40.0, **rewards: float
+    ) -> None:
+        super().__init__(goal_radius_m=goal_radius_m, time_limit_s=time_limit_s, **rewards)
+
+    def bind(self, config: SimConfig, num_envs: int) -> None:
+        super().bind(config, num_envs)
+        if config.picture_shape is None:
+            raise ValueError("FindTask needs a robot with a camera, such as ROVER_CAM")
+        if not config.marker:
+            raise ValueError("FindTask needs WorldConfig(marker=True)")
+        self._picture_shape = config.picture_shape
+        self.observation_size = 3 + config.action_size
+
+    @property
+    def observation_space(self) -> gym.spaces.Space:
+        return gym.spaces.Dict(
+            {
+                "image": gym.spaces.Box(0, 255, (*self._picture_shape, 3), np.uint8),
+                "state": gym.spaces.Box(-1.0, 1.0, (self.observation_size,), np.float32),
+            }
+        )
+
+    def observe(self, signals: Signals) -> Observation:
+        state = [
+            np.clip(signals["gyro_rad_s"][:, 1] / 4.0, -1.0, 1.0),
+            np.clip(self._wheel_speed / 30.0, -1.0, 1.0),
+            self._last_action,
+        ]
+        return {
+            "image": signals["images"],
+            "state": np.column_stack(state).astype(np.float32),
+        }
 
 
 def estimated_goal(signals: Signals) -> tuple[Array, Array]:
