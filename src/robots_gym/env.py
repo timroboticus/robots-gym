@@ -13,9 +13,9 @@ from robots_gym.config import WorldConfig
 from robots_gym.task import Array, GoalTask, Signals, Task
 
 
-def _spaces(task: Task) -> tuple[gym.spaces.Box, gym.spaces.Box]:
+def _spaces(task: Task, config: _sim.SimConfig) -> tuple[gym.spaces.Box, gym.spaces.Box]:
     observation = gym.spaces.Box(-np.inf, np.inf, (task.observation_size,), np.float32)
-    return observation, gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
+    return observation, gym.spaces.Box(-1.0, 1.0, (config.action_size,), np.float32)
 
 
 def _actions(actions: Any) -> Array:
@@ -43,7 +43,9 @@ class RobotVectorEnv(VectorEnv):
         self.task = task or GoalTask()
         self.sim_config = self.world.build()
         self.task.bind(self.sim_config, num_envs)
-        self.single_observation_space, self.single_action_space = _spaces(self.task)
+        self.single_observation_space, self.single_action_space = _spaces(
+            self.task, self.sim_config
+        )
         self.observation_space = batch_space(self.single_observation_space, num_envs)
         self.action_space = batch_space(self.single_action_space, num_envs)
         self._threads = threads
@@ -111,7 +113,7 @@ class RobotEnv(gym.Env[Array, Array]):
         self.task = task or GoalTask()
         self._config = self.world.build()
         self.task.bind(self._config, 1)
-        self.observation_space, self.action_space = _spaces(self.task)
+        self.observation_space, self.action_space = _spaces(self.task, self._config)
         self._sim: _sim.VecSim | None = None
 
     def reset(
@@ -157,7 +159,7 @@ def view(
     world, task = world or WorldConfig(), task or GoalTask()
     config = world.build()
     task.bind(config, 1)
-    action = np.zeros((1, 2), np.float32)
+    action = np.zeros((1, config.action_size), np.float32)
 
     def decide(signals: Signals, first: bool) -> tuple[Array, bool]:
         nonlocal action

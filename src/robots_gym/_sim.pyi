@@ -3,6 +3,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+UPDATE_HZ: int
 Signals = dict[str, NDArray[np.float32]]
 
 class SimConfig:
@@ -27,6 +28,8 @@ class SimConfig:
     def report(self) -> str: ...
     @property
     def range_max_m(self) -> list[float]: ...
+    @property
+    def action_size(self) -> int: ...
     @property
     def wheel_counts_per_rad(self) -> list[float]: ...
     @property

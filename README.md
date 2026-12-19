@@ -22,17 +22,20 @@ Everything other modules and users may rely on. If it's not listed here, it's in
 - `RobotEnv(world, task)`: a single environment, registered as `robots/Goal-v0`.
 - `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
   `policy(observations, is_first_step)` gets and returns a batch of one.
-- Actions are throttle and steer in [−1, 1] (positive steer turns right).
+- Actions are throttle and steer in [−1, 1] (positive steer turns right). Take their number from
+  the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
 ### `WorldConfig`
 The robot (a framework design file, default `ROVER_PI`), `parts_dirs` with your own parts,
 `control_hz`, arena and goal settings, ambient temperature and battery charge ranges, and `macs`:
 the multiply-accumulates of one policy inference, which set the onboard computer's delay, power
-draw and heat.
+draw and heat. `build()` raises `ValueError` listing every wiring problem, and gives a Python
+warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
 ### Tasks
 Subclass `Task` (`bind`, `reset`, `observe`, `step`) for your own; no Rust needed. Everything is
-vectorised: arrays have one row per environment.
+vectorised: arrays have one row per environment. `bind` gets the robot's `range_max_m`, `action_size`
+and `wheel_counts_per_rad` (signed, so that forward is positive on both sides).
 
 `GoalTask`: drive to a point without touching anything. It ends at the goal (within 0.2 m), on
 collision, tipping over or power loss, and is truncated after 30 s. The goal's direction comes from
@@ -58,8 +61,15 @@ env = RobotVectorEnv(64, WorldConfig(robot="my_robot.ron", parts_dirs=("my-parts
 
 ## Usage
 
-Installing builds the Rust extension, which needs a Rust toolchain and
-[Bevy's Linux packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
+On Linux x86_64, install the wheel (built on Ubuntu 24.04, so it needs glibc 2.39 or newer, and
+`libwayland-client`):
+
+```sh
+uv add https://github.com/timroboticus/robots-gym/releases/download/v0.1.0/robots_gym-0.1.0-cp312-abi3-linux_x86_64.whl
+```
+
+Elsewhere, install from source. That compiles the Rust extension, which needs a Rust toolchain and
+[Bevy's Linux packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md):
 
 ```sh
 uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.1.0"
@@ -68,8 +78,8 @@ uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.1.0"
 ## Development
 
 ```sh
-task sync    # install dependencies and build the extension
-task check   # Rust and Python: format, lint, types, tests
+go-task sync    # install dependencies and build the extension
+go-task check   # Rust and Python: format, lint, types, tests
 ```
 
 ## License

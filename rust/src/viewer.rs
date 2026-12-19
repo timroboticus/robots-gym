@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use engine::prelude::*;
 use numpy::PyReadonlyArray2;
 use numpy::ndarray::Array2;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::episode::{Episode, EpisodeConfig, act, observe_update, start};
@@ -42,6 +43,13 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
 #[derive(Resource, Default, Clone)]
 struct LastError(std::sync::Arc<std::sync::Mutex<Option<PyErr>>>);
 
+fn fail(world: &mut World, error: PyErr) {
+    if let Ok(mut last) = world.resource::<LastError>().0.lock() {
+        *last = Some(error);
+    }
+    world.write_message(AppExit::error());
+}
+
 fn next_episode(world: &mut World) {
     world.resource_scope(|world, mut session: Mut<Session>| {
         session.updates = 0;
@@ -49,7 +57,10 @@ fn next_episode(world: &mut World) {
             world.write_message(AppExit::Success);
             return;
         };
-        start(world, &session.config, seed);
+        if let Err(error) = start(world, &session.config, seed) {
+            fail(world, PyValueError::new_err(error));
+            return;
+        }
         let robot = world.resource::<Episode>().robot;
         world.entity_mut(robot).insert((
             CameraTarget,
@@ -90,19 +101,13 @@ fn update(world: &mut World) {
                 .bind(py)
                 .call1((signals, since == 0))?
                 .extract()?;
-            let action = action.as_array();
-            act(world, [action[[0, 0]], action[[0, 1]]]);
+            act(world, action.as_slice()?);
             Ok(done)
         })
     });
     match finished {
         Ok(false) => {}
         Ok(true) => next_episode(world),
-        Err(error) => {
-            if let Ok(mut last) = world.resource::<LastError>().0.lock() {
-                *last = Some(error);
-            }
-            world.write_message(AppExit::error());
-        }
+        Err(error) => fail(world, error),
     }
 }

@@ -60,7 +60,7 @@ pub fn write(world: &World, config: &EpisodeConfig, out: &mut [f32]) {
         .unwrap_or_default();
     imu.gyro_rad_s.to_array().into_iter().for_each(&mut put);
     imu.accel_mps2.to_array().into_iter().for_each(&mut put);
-    for e in layout.encoders {
+    for e in config.wheeled.base.encoders {
         put(state.encoder_counts.get(&e).copied().unwrap_or(0) as f32);
     }
     put(episode.odometry.position.x);

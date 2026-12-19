@@ -1,5 +1,6 @@
 import gymnasium
 import numpy as np
+import pytest
 from gymnasium.utils.env_checker import check_env
 
 from robots_gym import RobotVectorEnv, WorldConfig, estimated_goal
@@ -20,6 +21,22 @@ def test_follows_the_gymnasium_api() -> None:
 
 def test_same_seed_same_rollout_on_any_number_of_threads() -> None:
     np.testing.assert_array_equal(rollout(1), rollout(4))
+
+
+def test_reused_world_matches_a_fresh_one() -> None:
+    def episode(env: RobotVectorEnv) -> list[np.ndarray]:
+        observations = [env.reset(seed=1, options={"episode_seeds": [7]})[0]]
+        return observations + [env.step([[0.5, 0.2]])[0] for _ in range(40)]
+
+    reused = RobotVectorEnv(1)
+    reused.reset(seed=3)
+    reused.step([[1.0, -0.5]])
+    np.testing.assert_array_equal(episode(RobotVectorEnv(1)), episode(reused))
+
+
+def test_impossible_goal_is_an_error() -> None:
+    with pytest.raises(ValueError, match="no room for a goal"):
+        RobotVectorEnv(1, WorldConfig(goal_distance_m=(9.0, 10.0))).reset(seed=0)
 
 
 def test_drives_straight_and_knows_where_it_is() -> None:

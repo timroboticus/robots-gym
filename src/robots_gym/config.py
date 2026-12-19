@@ -1,11 +1,11 @@
 """Settings of a simulated world."""
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-from robots_gym._sim import SimConfig
+from robots_gym._sim import UPDATE_HZ, SimConfig
 
-SIM_HZ = 60
 ROVER_PI = Path(__file__).parent / "robots" / "rover_pi.ron"
 
 
@@ -34,13 +34,14 @@ class WorldConfig:
     battery_soc: tuple[float, float] = (0.4, 1.0)
 
     def build(self) -> SimConfig:
-        """Loads and validates the robot. Raises `ValueError` listing every wiring problem."""
-        if SIM_HZ % self.control_hz:
-            raise ValueError(f"control_hz must divide {SIM_HZ}, got {self.control_hz}")
-        return SimConfig(
+        """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
+        and warns about what works but is risky."""
+        if UPDATE_HZ % self.control_hz:
+            raise ValueError(f"control_hz must divide {UPDATE_HZ}, got {self.control_hz}")
+        config = SimConfig(
             Path(self.robot).read_text(),
             list(self.parts_dirs),
-            updates_per_action=SIM_HZ // self.control_hz,
+            updates_per_action=UPDATE_HZ // self.control_hz,
             macs=self.macs,
             max_steer=self.max_steer,
             arena_size_m=self.arena_size_m,
@@ -52,3 +53,6 @@ class WorldConfig:
             ambient_c=self.ambient_c,
             battery_soc=self.battery_soc,
         )
+        if config.report:
+            warnings.warn(f"{self.robot}:\n{config.report}", stacklevel=2)
+        return config

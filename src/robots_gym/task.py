@@ -81,9 +81,9 @@ class GoalTask(Task):
         self.jerk_penalty = jerk_penalty
 
     def bind(self, config: SimConfig, num_envs: int) -> None:
-        self.observation_size = len(config.range_max_m) + 8
+        self.observation_size = len(config.range_max_m) + 6 + config.action_size
         self._counts_per_rad = np.array(config.wheel_counts_per_rad, np.float32)
-        self._last_action = np.zeros((num_envs, 2), np.float32)
+        self._last_action = np.zeros((num_envs, config.action_size), np.float32)
         self._start_s = np.zeros(num_envs, np.float32)
         self._distance = np.zeros(num_envs, np.float32)
         self._counts = np.zeros((num_envs, 2), np.float32)
@@ -116,9 +116,8 @@ class GoalTask(Task):
     def step(self, signals: Signals, actions: Array) -> StepResult:
         time_s = signals["time_s"][:, 0]
         turned = (signals["wheel_counts"] - self._counts) / self._counts_per_rad
-        # The motors are mirrored: the right one counts backward when driving forward.
         dt = np.maximum(time_s - self._time_s, 1e-3)[:, None]
-        self._wheel_speed = turned * np.array([1.0, -1.0], np.float32) / dt
+        self._wheel_speed = turned / dt
         self._counts = signals["wheel_counts"]
         self._time_s = time_s
 
