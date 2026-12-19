@@ -10,7 +10,6 @@ use pyo3::prelude::*;
 
 use crate::episode::{EpisodeConfig, Furnished, RobotLayout, load_robot};
 use crate::signals;
-use crate::wheeled::Wheeled;
 
 /// Read by name from Python's `WorldConfig`, which says what they mean.
 #[derive(Clone, FromPyObject)]
@@ -33,6 +32,7 @@ pub struct Settings {
     pub picture_px: (u32, u32),
     pub lighting: Option<Vec<String>>,
     pub room_size_m: (f32, f32),
+    pub robot_radius_m: f32,
     pub things: (usize, usize),
     pub target: Option<String>,
     pub vision_s: Option<f32>,
@@ -61,9 +61,15 @@ pub struct SimConfig {
 
 #[pymethods]
 impl SimConfig {
-    /// `objects` is their folder, for a furnished room.
+    /// `objects` is their folder, for a furnished room. `bodies` has the folders that
+    /// `robots_gym.get` makes.
     #[new]
-    fn new(robot_ron: &str, world: Settings, objects: Option<PathBuf>) -> PyResult<Self> {
+    fn new(
+        robot_ron: &str,
+        world: Settings,
+        objects: Option<PathBuf>,
+        bodies: PathBuf,
+    ) -> PyResult<Self> {
         let update_hz = TIMESTEP_HZ as u32;
         let control_hz = world.control_hz;
         if control_hz == 0 || !update_hz.is_multiple_of(control_hz) {
@@ -71,11 +77,10 @@ impl SimConfig {
                 "control_hz must divide {update_hz}, got {control_hz}"
             )));
         }
-        let build = load_robot(&world.robot, robot_ron, &world.parts_dirs)
-            .map_err(PyValueError::new_err)?;
+        let machine =
+            load_robot(&world.robot, robot_ron, &world, &bodies).map_err(PyValueError::new_err)?;
         let catalog = parts::catalog();
-        let wheeled = Wheeled::new(&build, world.max_steer).map_err(PyValueError::new_err)?;
-        let layout = RobotLayout::new(&build).map_err(PyValueError::new_err)?;
+        let layout = RobotLayout::new(&machine).map_err(PyValueError::new_err)?;
         if layout.camera.is_some() && (world.picture_px.0 < 32 || world.picture_px.1 < 18) {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
         }
@@ -102,6 +107,8 @@ impl SimConfig {
                 objects: load_objects(folder)?,
                 config: RoomConfig {
                     size_m: world.room_size_m,
+                    robot_radius_m: world.robot_radius_m,
+                    reach_m: world.robot_radius_m + 0.1,
                     things: world.things,
                     target: world.target.clone(),
                     lighting: LightingConfig {
@@ -109,7 +116,6 @@ impl SimConfig {
                         margin_m: 0.0,
                         ..Default::default()
                     },
-                    ..Default::default()
                 },
             }),
             None => None,
@@ -132,8 +138,7 @@ impl SimConfig {
         .map_err(PyValueError::new_err)?;
         Ok(Self {
             inner: EpisodeConfig {
-                build,
-                wheeled,
+                machine,
                 layout,
                 arena,
                 room,
@@ -146,7 +151,7 @@ impl SimConfig {
     /// Warnings from the wiring and mechanical checks.
     #[getter]
     fn report(&self) -> String {
-        self.inner.build.report.to_string()
+        self.inner.machine.report().to_string()
     }
 
     #[getter]
@@ -157,7 +162,7 @@ impl SimConfig {
     /// Numbers in one action.
     #[getter]
     fn action_size(&self) -> usize {
-        self.inner.wheeled.actions().len()
+        self.inner.machine.action_size()
     }
 
     /// Height and width of the pictures in `images`, or `None` without a camera.
@@ -179,10 +184,11 @@ impl SimConfig {
         self.inner.room.is_some()
     }
 
-    /// Left and right, per radian of driving forward: negative on a mirrored side.
+    /// Left and right, per radian of driving forward: negative on a mirrored side. `None` without
+    /// wheels.
     #[getter]
-    fn wheel_counts_per_rad(&self) -> [f32; 2] {
-        self.inner.wheeled.base.counts_per_rad
+    fn wheel_counts_per_rad(&self) -> Option<[f32; 2]> {
+        self.inner.machine.wheel_base().map(|b| b.counts_per_rad)
     }
 
     /// Name and width of every array that a step returns.

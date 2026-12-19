@@ -1,5 +1,6 @@
 """Settings of a simulated world."""
 
+import os
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,15 @@ ROVER_CAM = ROBOTS / "rover_cam.ron"
 """Sees with a camera only, and has a headlight."""
 ROVER_VISION = ROBOTS / "rover_vision.ron"
 """Has a camera, a headlight and the distance sensors of `ROVER_PI`."""
+HUMANOID = ROBOTS / "humanoid.ron"
+"""Berkeley Humanoid Lite, which walks with its designers' policy. Needs `python -m robots_gym.get
+humanoid` once. Its actions are walking ahead, turning right and stepping to the right."""
+
+
+def bodies_folder() -> Path:
+    """Where `robots_gym.get` puts its robots, unless `$ROBOTS_BODIES` says otherwise."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return Path(os.environ.get("ROBOTS_BODIES", cache / "robots"))
 
 
 @dataclass(frozen=True)
@@ -53,6 +63,8 @@ class WorldConfig:
     objects module in `$ROBOTS_OBJECTS`. The `arena_*`, `obstacle*` and `goal_*` settings don't
     apply."""
     room_size_m: tuple[float, float] = (4.0, 6.0)
+    robot_radius_m: float = 0.2
+    """Half the width of the passages that a furnished room keeps free. 0.3 for `HUMANOID`."""
     things: tuple[int, int] = (5, 12)
     """Small things on the floor of a furnished room."""
     target: str | None = None
@@ -65,7 +77,7 @@ class WorldConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
         and warns about what works but is risky."""
         objects = objects_folder() if self.furnished else None
-        config = SimConfig(Path(self.robot).read_text(), self, objects)
+        config = SimConfig(Path(self.robot).read_text(), self, objects, bodies_folder())
         if config.report:
             warnings.warn(f"{self.robot}:\n{config.report}", stacklevel=2)
         return config

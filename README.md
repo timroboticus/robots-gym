@@ -22,12 +22,13 @@ Everything other modules and users may rely on. If it's not listed here, it's in
 - `RobotEnv(world, task)`: a single environment, registered as `robots/Goal-v0`.
 - `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
   `policy(observations, is_first_step)` gets and returns a batch of one. Arrow keys or WASD take over
-  while held, `H` lights the headlight, `N` goes to the next episode and `V` hides the pictures.
+  while held (on legs also `Q` and `E`, to step sideways), `H` lights the headlight, `R` restarts the
+  episode, `N` goes to the next one and `V` hides the pictures.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture.
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
-  headlight a third one that switches it on above 0. Take their number from
+  headlight a third one that switches it on above 0. `HUMANOID` has its own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
 ### `WorldConfig`
@@ -44,7 +45,8 @@ default includes `dark`, where a picture is nearly black unless the robot has it
 
 `furnished=True` gives a room with real furniture and things, from the folder in `$ROBOTS_OBJECTS`
 (see the [objects](https://github.com/timroboticus/objects) module), with `room_size_m`, `things` on
-the floor, and a `target` that has to be there, such as `"chair"`. It is always indoors. `vision_s` is the time that a
+the floor, `robot_radius_m` (space kept free for the robot), and a `target` that has to be there, such as
+`"chair"`. It is always indoors. `vision_s` is the time that a
 vision model takes per picture on the onboard computer.
 
 `build()` raises `ValueError` listing every wiring problem, and gives a Python
@@ -85,7 +87,7 @@ observations, rewards, terminated, truncated, info = env.step(np.ones((8, 2)))
 
 - `bind(config, num_envs)` runs once and must set `observation_size`, the numbers that `observe`
   returns per environment. `config` has the robot's `range_max_m`, `action_size` and
-  `wheel_counts_per_rad` (signed, so that forward is positive on both sides).
+  `wheel_counts_per_rad` (signed, so that forward is positive on both sides; `None` without wheels).
 - `step` returns a `StepResult(reward, terminated, truncated, outcome)`: arrays of shape (N,), and
   `outcome` with a mask for every reason an episode can end. Other shapes raise `ValueError`.
 - `observe` may only use what the robot can measure, see Signals.
@@ -119,16 +121,34 @@ adapt; see engine's README for what is modelled. Pictures repeat exactly on the 
 and driver, for any number of environments or threads, but may differ slightly on another. Robots
 without a camera never use the graphics card.
 
+### A humanoid that walks
+`HUMANOID` is [Berkeley Humanoid Lite](https://lite.berkeley-humanoid.org): 0.8 m, 16 kg, 22 joints. It walks
+with the policy that its designers trained, so nothing needs training. Get its body and policy once:
+
+```sh
+python -m robots_gym.get humanoid   # into ~/.cache/robots, or --folder FOLDER
+```
+
+They are not part of this package: the body is CC-BY-SA-4.0 and the policy MIT (`CREDITS.txt`). With
+another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
+
+- Actions are walking ahead (1 is 0.5 m/s), turning right (1.5 rad/s) and stepping to the right (0.5 m/s).
+  The policy turns them into 22 joint angles, 25 times per second of simulated time, whatever `control_hz`.
+- It hardly turns on the spot, so it takes steps in a small circle instead.
+- It is for flat floors. It can't get up, climb, or use its hands, and has no camera.
+- Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
+
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
-order of the robot file. `images` is N × height × width × 3 (uint8). The others are 1 wide.
+order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
+order (NaN while its drive is off). Without joints or wheels, their signals are 0 wide. `images` is N × height × width × 3 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
 | `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
-| `wheel_counts` | `computer_latency_s` | `collided`, `powered` |
+| `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 

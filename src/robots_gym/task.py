@@ -95,6 +95,8 @@ class GoalTask(Task):
         self.jerk_penalty = jerk_penalty
 
     def bind(self, config: SimConfig, num_envs: int) -> None:
+        if config.wheel_counts_per_rad is None:
+            raise ValueError("this task needs a robot on wheels")
         self.observation_size = len(config.range_max_m) + 6 + config.action_size
         self._counts_per_rad = np.array(config.wheel_counts_per_rad, np.float32)
         self._last_action = np.zeros((num_envs, config.action_size), np.float32)

@@ -26,6 +26,12 @@ impl Robot<'_> {
             .unwrap_or_default()
     }
 
+    fn joints(&self, out: &mut [f32], read: fn(&JointReading) -> f32) {
+        for (out, drive) in out.iter_mut().zip(&self.config.layout.drives) {
+            *out = self.state.joints.get(drive).map_or(f32::NAN, read);
+        }
+    }
+
     fn computer(&self) -> &ComputerState {
         &self.state.computers[&self.config.layout.computer]
     }
@@ -65,23 +71,37 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     ),
     (
         "wheel_counts",
-        |_| 2,
+        |config| config.machine.wheel_base().map_or(0, |_| 2),
         |r, out| {
-            for (out, encoder) in out.iter_mut().zip(r.config.wheeled.base.encoders) {
+            let encoders = r.config.machine.wheel_base().map(|b| b.encoders);
+            for (out, encoder) in out.iter_mut().zip(encoders.into_iter().flatten()) {
                 *out = r.state.encoder_counts.get(&encoder).copied().unwrap_or(0) as f32;
             }
         },
     ),
     (
         "odometry",
-        |_| 3,
+        |config| config.machine.wheel_base().map_or(0, |_| 3),
         |r, out| {
+            if out.is_empty() {
+                return;
+            }
             let odometry = &r.episode.odometry;
             odometry
                 .position
                 .extend(odometry.heading)
                 .write_to_slice(out);
         },
+    ),
+    (
+        "joint_angles_rad",
+        |config| config.layout.drives.len(),
+        |r, out| r.joints(out, |j| j.angle_rad),
+    ),
+    (
+        "joint_speeds_rad_s",
+        |config| config.layout.drives.len(),
+        |r, out| r.joints(out, |j| j.velocity_rad_s),
     ),
     // The onboard computer.
     (
@@ -170,7 +190,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |_| 1,
         |r, out| {
             let mcu = r.circuit.netlist.controller;
-            let mcu_on = mcu.is_some_and(|c| r.state.powered[c]);
+            let mcu_on = mcu.is_none_or(|c| r.state.powered[c]);
             out[0] = f32::from(mcu_on && r.computer_on());
         },
     ),

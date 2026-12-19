@@ -10,6 +10,7 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 
 from robots_gym import (
+    HUMANOID,
     ROVER_CAM,
     ROVER_VISION,
     FindTask,
@@ -21,6 +22,8 @@ from robots_gym import (
     WorldConfig,
     estimated_goal,
 )
+from robots_gym._sim import VecSim
+from robots_gym.config import bodies_folder
 from robots_gym.task import Array
 
 
@@ -214,3 +217,21 @@ def test_furnished_room_says_which_picture_the_vision_model_has_seen(
         observation = env.step(np.zeros((1, 3)))[0]
     assert observation["image"].any()
     assert 0 < observation["seen"][0, 0] < observation["picture"][0, 0]
+
+
+@pytest.mark.skipif(
+    not (bodies_folder() / "humanoid").exists(),
+    reason="needs python -m robots_gym.get humanoid",
+)
+def test_humanoid_walks_where_it_is_told() -> None:
+    world = WorldConfig(robot=HUMANOID, arena_size_m=20.0, obstacles=0)
+    sim = VecSim(world.build(), [1, 2, 3])
+    start = sim.signals()
+    for _ in range(10 * world.control_hz):
+        sim.step(np.array([[0.8, 0, 0], [0, 0, 0], [0, 1, 0]], np.float32))
+    end = sim.signals()
+    walked = np.linalg.norm(end["true_position"] - start["true_position"], axis=1)
+    assert (end["true_up"] > 0.9).all()
+    assert 3.0 < walked[0] < 5.0
+    assert walked[1] < 0.1
+    assert walked[2] < 1.0

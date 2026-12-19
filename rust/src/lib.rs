@@ -4,6 +4,7 @@ mod config;
 mod episode;
 mod signals;
 mod viewer;
+mod walker;
 mod wheeled;
 
 use engine::camera::{Renderer, Shot, deliver, take_shots};
@@ -85,7 +86,7 @@ impl VecSim {
     /// Advances every simulation by one action (one row each).
     fn step(&mut self, py: Python, actions: PyReadonlyArray2<f32>) -> PyResult<()> {
         let actions = actions.as_array();
-        let expected = (self.sims.len(), self.config.wheeled.actions().len());
+        let expected = (self.sims.len(), self.config.machine.action_size());
         if actions.dim() != expected {
             return Err(PyValueError::new_err(format!(
                 "actions must have shape {expected:?}, got {:?}",

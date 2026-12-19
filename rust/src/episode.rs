@@ -11,17 +11,88 @@ use framework::prelude::*;
 use objects::{Objects, RoomConfig, RoomLayout};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use serde::Deserialize;
 
 use crate::config::Settings;
+use crate::walker::{self, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
 pub const SETTLE_UPDATES: usize = 12;
 
+/// A robot and what moves it.
+#[derive(Clone)]
+pub enum Machine {
+    Wheels(Box<RobotBuild>, Wheeled),
+    Legs(Box<JointedBuild>, Walker),
+}
+
+impl Machine {
+    pub fn netlist(&self) -> &Netlist {
+        match self {
+            Machine::Wheels(build, _) => &build.netlist,
+            Machine::Legs(build, _) => &build.netlist,
+        }
+    }
+
+    pub fn report(&self) -> &Report {
+        match self {
+            Machine::Wheels(build, _) => &build.report,
+            Machine::Legs(build, _) => &build.report,
+        }
+    }
+
+    pub fn wheel_base(&self) -> Option<&WheelBase> {
+        match self {
+            Machine::Wheels(_, wheeled) => Some(&wheeled.base),
+            Machine::Legs(..) => None,
+        }
+    }
+
+    /// Part indices of the joint drives, in the order of the design.
+    pub fn drives(&self) -> Vec<usize> {
+        let Machine::Legs(build, _) = self else {
+            return Vec::new();
+        };
+        let joints = build.design.joints.iter();
+        let drive = |name: &str| build.netlist.part(&JointedBuild::drive(name));
+        joints.filter_map(|j| Some(drive(&j.name)?.0)).collect()
+    }
+
+    /// Numbers in one action.
+    pub fn action_size(&self) -> usize {
+        match self {
+            Machine::Wheels(_, wheeled) => wheeled.actions().len(),
+            Machine::Legs(..) => Walker::ACTIONS,
+        }
+    }
+
+    fn command(&self, action: &[f32]) -> PolicyCommand {
+        let mut command = PolicyCommand::default();
+        match self {
+            Machine::Wheels(_, wheeled) => {
+                for (&channel, value) in wheeled.actions().iter().zip(action) {
+                    command[channel] = *value;
+                }
+            }
+            Machine::Legs(..) => command[..action.len()].copy_from_slice(action),
+        }
+        command
+    }
+
+    fn spawn(&self, commands: &mut Commands, at: Transform, computer: &str) -> Entity {
+        match self {
+            Machine::Wheels(build, wheeled) => {
+                spawn_robot(commands, build, at, wheeled.firmware(computer))
+            }
+            Machine::Legs(build, walker) => spawn_jointed(commands, build, at, walker.clone()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct EpisodeConfig {
-    pub build: RobotBuild,
-    pub wheeled: Wheeled,
+    pub machine: Machine,
     pub layout: RobotLayout,
     pub arena: ArenaConfig,
     /// Used instead of the arena.
@@ -53,11 +124,12 @@ pub struct RobotLayout {
     pub computer_name: String,
     pub battery: Option<usize>,
     pub camera: Option<usize>,
+    pub drives: Vec<usize>,
 }
 
 impl RobotLayout {
-    pub fn new(build: &RobotBuild) -> Result<Self, String> {
-        let parts = &build.netlist.parts;
+    pub fn new(machine: &Machine) -> Result<Self, String> {
+        let parts = &machine.netlist().parts;
         let find = |want: fn(&Model) -> bool| parts.iter().position(|(_, s)| want(&s.model));
         let computer = find(|m| matches!(m, Model::Computer { .. })).ok_or(
             "the robot has no onboard computer to run a policy: add one, such as \
@@ -80,20 +152,43 @@ impl RobotLayout {
             computer_name: parts[computer].0.clone(),
             battery: find(|m| matches!(m, Model::Battery { .. })),
             camera: find(|m| matches!(m, Model::Camera(_))),
+            drives: machine.drives(),
         })
     }
 }
 
-/// `file` is only for messages about `design`, its contents.
-pub fn load_robot(file: &Path, design: &str, parts_dirs: &[String]) -> Result<RobotBuild, String> {
+/// Only designs for a body from elsewhere name one.
+#[derive(Deserialize)]
+struct Kind {
+    body: Option<String>,
+}
+
+/// `file` is only for messages about `design`, its contents. `bodies` has a folder for every body.
+pub fn load_robot(
+    file: &Path,
+    design: &str,
+    settings: &Settings,
+    bodies: &Path,
+) -> Result<Machine, String> {
     let mut catalog: PartCatalog = parts::catalog();
-    for dir in parts_dirs {
+    for dir in &settings.parts_dirs {
         catalog
             .load_dir(dir.as_ref())
             .map_err(|e| format!("{dir}: {e}"))?;
     }
-    let design = RobotDesign::from_ron(design).map_err(|e| format!("{}:{e}", file.display()))?;
-    build_robot(&design, &catalog).map_err(|r| r.to_string())
+    let wrong = |e: String| format!("{}:{e}", file.display());
+    let options =
+        ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
+    let kind: Kind = options.from_str(design).map_err(|e| wrong(e.to_string()))?;
+    if kind.body.is_some() {
+        let design = JointedDesign::from_ron(design).map_err(wrong)?;
+        let (build, walker) = walker::load(&design, bodies, &catalog)?;
+        return Ok(Machine::Legs(Box::new(build), walker));
+    }
+    let design = RobotDesign::from_ron(design).map_err(wrong)?;
+    let build = build_robot(&design, &catalog).map_err(|r| r.to_string())?;
+    let wheeled = Wheeled::new(&build, settings.max_steer)?;
+    Ok(Machine::Wheels(Box::new(build), wheeled))
 }
 
 /// The running episode in a simulated world.
@@ -204,7 +299,6 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     let soc = sample(&mut rng, config.world.battery_soc);
     world.insert_resource(ambient);
 
-    let firmware = config.wheeled.firmware(&config.layout.computer_name);
     let pose =
         Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
     let mut commands = world.commands();
@@ -223,7 +317,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             .expect("set in SimConfig");
         room.spawn(&mut commands, &furnished.objects, floor);
     }
-    let robot = spawn_robot(&mut commands, &config.build, pose, firmware);
+    let computer = &config.layout.computer_name;
+    let robot = config.machine.spawn(&mut commands, pose, computer);
     if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
@@ -260,7 +355,11 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         .get_mut::<Circuit>(robot)
         .expect("robot has a circuit");
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
-    circuit.set_workload(Workload::macs(config.world.macs));
+    let macs = match &config.machine {
+        Machine::Wheels(..) => config.world.macs,
+        Machine::Legs(_, walker) => walker.macs(),
+    };
+    circuit.set_workload(Workload::macs(macs));
     circuit.set_vision(config.world.vision_s.map(|seconds| Vision {
         workload: Workload::measured(seconds),
         rate_hz,
@@ -273,7 +372,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         samples: SAMPLES,
     });
     if let Some(battery) = config.layout.battery {
-        let name = config.build.netlist.name(battery).to_string();
+        let name = config.machine.netlist().name(battery).to_string();
         circuit.set_battery_soc(&name, soc);
     }
     world.insert_resource(Episode {
@@ -327,12 +426,11 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
     episode.collided |= touched_something;
     if let Some(mut circuit) = world.get_mut::<Circuit>(episode.robot) {
         notice_picture(&mut circuit, &mut episode, config);
-        episode.odometry.update(
-            &circuit,
-            &config.wheeled.base,
-            config.layout.imu,
-            1.0 / TIMESTEP_HZ as f32,
-        );
+        if let Some(base) = config.machine.wheel_base() {
+            let dt = 1.0 / TIMESTEP_HZ as f32;
+            let imu = config.layout.imu;
+            episode.odometry.update(&circuit, base, imu, dt);
+        }
     }
     world.insert_resource(episode);
 }
@@ -340,11 +438,7 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
 pub fn act(world: &mut World, config: &EpisodeConfig, action: &[f32]) {
     let robot = world.resource::<Episode>().robot;
     if let Some(mut circuit) = world.get_mut::<Circuit>(robot) {
-        let mut command = PolicyCommand::default();
-        for (&channel, value) in config.wheeled.actions().iter().zip(action) {
-            command[channel] = *value;
-        }
-        circuit.send_command(command);
+        circuit.send_command(config.machine.command(action));
     }
 }
 

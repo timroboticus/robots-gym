@@ -19,6 +19,8 @@ pyo3 = { version = "0.30", features = ["abi3-py312"] }
 rand = "0.9"
 rand_chacha = "0.9"
 rayon = "1.12"
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
