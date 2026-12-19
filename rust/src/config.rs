@@ -15,6 +15,7 @@ use crate::wheeled::Wheeled;
 /// Read by name from Python's `WorldConfig`, which says what they mean.
 #[derive(Clone, FromPyObject)]
 pub struct Settings {
+    pub robot: PathBuf,
     pub parts_dirs: Vec<String>,
     pub control_hz: u32,
     pub macs: f64,
@@ -70,7 +71,8 @@ impl SimConfig {
                 "control_hz must divide {update_hz}, got {control_hz}"
             )));
         }
-        let build = load_robot(robot_ron, &world.parts_dirs).map_err(PyValueError::new_err)?;
+        let build = load_robot(&world.robot, robot_ron, &world.parts_dirs)
+            .map_err(PyValueError::new_err)?;
         let catalog = parts::catalog();
         let wheeled = Wheeled::new(&build, world.max_steer).map_err(PyValueError::new_err)?;
         let layout = RobotLayout::new(&build).map_err(PyValueError::new_err)?;

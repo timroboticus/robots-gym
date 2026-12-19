@@ -1,6 +1,7 @@
 //! One robot in one random arena with a goal: everything that happens between two resets.
 
 use std::f32::consts::PI;
+use std::path::Path;
 use std::sync::Arc;
 
 use bevy::app::Main;
@@ -58,8 +59,11 @@ impl RobotLayout {
     pub fn new(build: &RobotBuild) -> Result<Self, String> {
         let parts = &build.netlist.parts;
         let find = |want: fn(&Model) -> bool| parts.iter().position(|(_, s)| want(&s.model));
-        let computer = find(|m| matches!(m, Model::Computer { .. }))
-            .ok_or("the robot has no onboard computer to run a policy")?;
+        let computer = find(|m| matches!(m, Model::Computer { .. })).ok_or(
+            "the robot has no onboard computer to run a policy: add one, such as \
+                 `raspberry-pi-5`, with 5 V and its TX and RX wired to the microcontroller, as in \
+                 robots_gym's rover_pi.ron",
+        )?;
         let (ranges, range_max_m) = parts
             .iter()
             .enumerate()
@@ -80,14 +84,16 @@ impl RobotLayout {
     }
 }
 
-pub fn load_robot(design: &str, parts_dirs: &[String]) -> Result<RobotBuild, String> {
+/// `file` is only for messages about `design`, its contents.
+pub fn load_robot(file: &Path, design: &str, parts_dirs: &[String]) -> Result<RobotBuild, String> {
     let mut catalog: PartCatalog = parts::catalog();
     for dir in parts_dirs {
         catalog
             .load_dir(dir.as_ref())
             .map_err(|e| format!("{dir}: {e}"))?;
     }
-    build_robot(&RobotDesign::from_ron(design)?, &catalog).map_err(|r| r.to_string())
+    let design = RobotDesign::from_ron(design).map_err(|e| format!("{}:{e}", file.display()))?;
+    build_robot(&design, &catalog).map_err(|r| r.to_string())
 }
 
 /// The running episode in a simulated world.
