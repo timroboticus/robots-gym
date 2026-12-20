@@ -54,6 +54,14 @@ robot with legs, so that it starts lying somehow. `fallen_where` says what is ar
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
 at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.
+
+`wind_mps=(0, 10)` lets the wind blow from a random side, with `wind_gusts` (standard deviation as a share of the wind,
+0.2). It pushes the robot and light things and cools the computer. It is the wind at the robot: near the ground it is
+well below what a weather report says, which is for a height of 10 m. `visibility_m=(5, 10)` fills the air with dust, so
+that one sees that far: optical distance sensors and depth cameras reach less far, ultrasonic ones as far as ever, and
+pictures are veiled. `floor_friction=(0.3, 0.5)` is a dusty, slippery floor. All are off by default, and a seed keeps its
+arena and goal with and without them. A `course` can't have dust in the air, because its tags are found without pictures.
+
 `course=True` is an agility course for robots with legs: a post with printed tags that the robot has to find and get to. In an arena
 (at least 10 m) it stands behind rows of obstacles with gaps of 0.8 to 1.2 m, in a furnished room at least 3 m away.
 
@@ -169,14 +177,14 @@ Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_pos
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
 order (NaN while its drive is off). `depth_m` has 32 × 18 distances along the depth camera's axis, row by row from
-the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and so is `tag` without a course (NaN: not seen yet). `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
+the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
 | `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
-| `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
+| `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s`, `true_wind_mps` (with gusts) |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 

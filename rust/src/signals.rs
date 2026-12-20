@@ -214,6 +214,17 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
     ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),
+    // Along x and z, gusts included.
+    (
+        "true_wind_mps",
+        |config| config.world.wind_mps.map_or(0, |_| 2),
+        |r, out| {
+            if !out.is_empty() {
+                let air = r.world.resource::<Air>();
+                air.wind_mps.xz().write_to_slice(out);
+            }
+        },
+    ),
     ("goal", |_| 2, |r, out| r.episode.goal.write_to_slice(out)),
     // To the edge of the nearest object of the wanted class in a furnished room, or else to the
     // goal.

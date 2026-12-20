@@ -55,6 +55,50 @@ def test_reused_world_matches_a_fresh_one() -> None:
     np.testing.assert_array_equal(episode(RobotVectorEnv(1)), episode(reused))
 
 
+STORM = WorldConfig(wind_mps=(8.0, 12.0), visibility_m=(5.0, 10.0), floor_friction=(0.3, 0.5))
+
+
+def weathered(world: WorldConfig, threads: int = 1, *, reused: bool = False) -> list[Signals]:
+    """What four robots measure for 2 s."""
+    sim = VecSim(world.build(), [1, 2, 3, 4] if reused else [7, 8, 9, 10], threads)
+    if reused:
+        sim.step(np.ones((4, 2), np.float32))
+        sim.reset(list(enumerate([7, 8, 9, 10])))
+    signals = [sim.signals()]
+    for _ in range(40):
+        sim.step(np.tile(np.array([0.5, 0.2], np.float32), (4, 1)))
+        signals.append(sim.signals())
+    return signals
+
+
+def test_weather_changes_nothing_else_about_a_seed() -> None:
+    calm, windy = weathered(WorldConfig())[0], weathered(STORM)[0]
+    for name in ("goal", "battery_soc"):
+        np.testing.assert_array_equal(calm[name], windy[name])
+    assert calm["true_wind_mps"].shape == (4, 0)
+    wind = np.linalg.norm(windy["true_wind_mps"], axis=1)
+    assert windy["true_wind_mps"].shape == (4, 2)
+    assert (wind > 2).all()
+
+
+def test_weather_is_the_same_on_any_number_of_threads_and_in_reused_worlds() -> None:
+    fresh = weathered(STORM)
+    np.testing.assert_equal(fresh, weathered(STORM, threads=4))
+    np.testing.assert_equal(fresh, weathered(STORM, reused=True))
+
+
+def test_impossible_weather_is_an_error() -> None:
+    for world in (
+        WorldConfig(wind_mps=(0.0, 40.0)),
+        WorldConfig(wind_gusts=1.0),
+        WorldConfig(visibility_m=(0.5, 5.0)),
+        WorldConfig(floor_friction=(0.5, 0.3)),
+        WorldConfig(robot=HUMANOID, course=True, visibility_m=(5.0, 5.0)),
+    ):
+        with pytest.raises(ValueError, match="wind|visibility|friction"):
+            world.build()
+
+
 def test_impossible_goal_is_an_error() -> None:
     with pytest.raises(ValueError, match="no room for a goal"):
         RobotVectorEnv(1, WorldConfig(goal_distance_m=(9.0, 10.0))).reset(seed=0)

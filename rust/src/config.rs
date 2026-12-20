@@ -31,6 +31,10 @@ pub struct Settings {
     pub ambient_c: (f32, f32),
     pub battery_soc: (f32, f32),
     pub floor: String,
+    pub wind_mps: Option<(f32, f32)>,
+    pub wind_gusts: f32,
+    pub visibility_m: Option<(f32, f32)>,
+    pub floor_friction: Option<(f32, f32)>,
     pub marker: bool,
     pub picture_px: Option<(u32, u32)>,
     pub fallen: bool,
@@ -43,6 +47,31 @@ pub struct Settings {
     pub things: (usize, usize),
     pub target: Option<String>,
     pub vision_s: Option<f32>,
+}
+
+impl Settings {
+    fn check_weather(&self) -> Result<(), String> {
+        let within = |range: Option<(f32, f32)>, low: f32, high: f32| {
+            range.is_none_or(|(from, to)| low <= from && from <= to && to <= high)
+        };
+        if !within(self.wind_mps, 0.0, 30.0) {
+            return Err("`wind_mps` must be a range within 0 to 30 m/s".into());
+        }
+        if !(0.0..=0.5).contains(&self.wind_gusts) {
+            return Err("`wind_gusts` must be from 0 to 0.5".into());
+        }
+        if !within(self.visibility_m, 1.0, f32::MAX) {
+            return Err("`visibility_m` must be a range from 1 m".into());
+        }
+        if !within(self.floor_friction, 0.05, 1.5) {
+            return Err("`floor_friction` must be a range within 0.05 to 1.5".into());
+        }
+        if self.course && self.visibility_m.is_some() {
+            // Tags are found without pictures, so dust would not hide them.
+            return Err("`course` doesn't go with `visibility_m`".into());
+        }
+        Ok(())
+    }
 }
 
 /// Every world shares one copy of the objects, which take a second to load.
@@ -84,6 +113,7 @@ impl SimConfig {
                 "control_hz must divide {update_hz}, got {control_hz}"
             )));
         }
+        world.check_weather().map_err(PyValueError::new_err)?;
         let machine =
             load_robot(&world.robot, robot_ron, &world, &bodies).map_err(PyValueError::new_err)?;
         let catalog = parts::catalog();
