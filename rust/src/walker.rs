@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
-use engine::bevy::math::{Quat, Vec2, Vec3};
+use engine::bevy::math::{Mat3, Quat, Vec2, Vec3};
 use engine::prelude::*;
 use framework::prelude::*;
 use rand::Rng;
@@ -47,7 +47,9 @@ const COURSE_FAR_M: f32 = 5.0;
 const COURSE_INPUTS: usize = PILOT_FRAMES * (COURSE_ROW + PILOT_PIXELS);
 /// Height of its eyes, and what counts as 1.
 const EYE_M: f32 = 0.82;
-const TALL_M: f32 = 0.3;
+const TALL_M: f32 = 0.1;
+/// How far from the floor a point may be to count as floor, at first and then again.
+const FLOOR_M: [f32; 2] = [0.12, 0.03];
 const COURSE_AGO_S: f32 = 5.0;
 
 /// With `legs.bin`, which was trained by `legs.py`.
@@ -818,7 +820,7 @@ fn tallest(distances_m: &[f32], view: Quat) -> Vec<f32> {
     let (width, height) = (CAMERA_PX.0 as usize, CAMERA_PX.1 as usize);
     let part = 2 * FINER;
     let across = |i: usize, n: usize| (2 * i + 1) as f32 / n as f32 - 1.0;
-    let mut tallest = vec![f32::NEG_INFINITY; PILOT_PIXELS];
+    let mut points = Vec::new();
     for row in (1..height).step_by(2) {
         for pair in 0..width / 2 {
             let column = 2 * pair + usize::from(pair < width / 4);
@@ -828,10 +830,27 @@ fn tallest(distances_m: &[f32], view: Quat) -> Vec<f32> {
             }
             let (x, y) = (across(column, width), across(row, height));
             let ray = Vec3::new(x * DEPTH_SPAN.0, -y * DEPTH_SPAN.1, -1.0);
-            let high = EYE_M + (view * ray).y * distance_m;
-            let cell = &mut tallest[row / part * (width / part) + column / part];
-            *cell = cell.max(high);
+            let place = view * ray * distance_m;
+            let cell = row / part * (width / part) + column / part;
+            points.push((cell, Vec3::new(1.0, place.x, place.z), EYE_M + place.y));
         }
+    }
+    // It only knows roughly which way is up, so it looks for the floor in the picture.
+    let mut floor = Vec3::ZERO;
+    for near_m in FLOOR_M {
+        // Without points, the floor is where it should be.
+        let (mut square, mut sum) = (Mat3::IDENTITY, Vec3::ZERO);
+        for &(_, at, high) in &points {
+            if (high - floor.dot(at)).abs() < near_m {
+                square += Mat3::from_cols(at * at.x, at * at.y, at * at.z);
+                sum += at * high;
+            }
+        }
+        floor = square.inverse() * sum;
+    }
+    let mut tallest = vec![f32::NEG_INFINITY; PILOT_PIXELS];
+    for (cell, at, high) in points {
+        tallest[cell] = tallest[cell].max(high - floor.dot(at));
     }
     let scaled = |high: f32| (high / TALL_M).clamp(-0.5, 1.0);
     let seen = tallest.into_iter();
@@ -990,8 +1009,7 @@ mod tests {
 
     #[test]
     fn a_mug_stands_out_from_the_floor() {
-        let tilt = -0.5;
-        let view = Quat::from_rotation_x(tilt);
+        let view = Quat::from_rotation_x(-0.5);
         let (width, height) = CAMERA_PX;
         let across = |i: u32, n: u32| (2 * i + 1) as f32 / n as f32 - 1.0;
         let mut picture = Vec::new();
@@ -1005,10 +1023,14 @@ mod tests {
                 (ray.x * front).abs() < 0.04 && (0.0..0.1).contains(&(EYE_M + ray.y * front));
             picture.push(if on_mug { front } else { floor });
         }
-        let tall = tallest(&picture, view);
+        // It is wrong about which way is up.
+        let tall = tallest(
+            &picture,
+            Quat::from_rotation_z(0.02) * Quat::from_rotation_x(-0.52),
+        );
         let highest = tall.iter().copied().fold(0.0, f32::max) * TALL_M;
         assert!((0.05..0.1).contains(&highest), "{highest}");
-        assert!(tall.iter().filter(|t| t.abs() > 0.02).count() <= 4);
+        assert!(tall.iter().filter(|t| t.abs() > 0.05).count() <= 4);
         assert_eq!(smaller(&picture).len(), DEPTH_PIXELS);
     }
 }
