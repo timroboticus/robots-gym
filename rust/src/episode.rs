@@ -17,7 +17,7 @@ use crate::config::Settings;
 use crate::course::{Course, spawn_post, tags};
 use crate::explored::Explored;
 use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
-use crate::walker::{self, DEPTH_PX, Shared, Walker};
+use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
@@ -487,9 +487,11 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         }),
         None => circuit.set_filming(false),
     }
+    // Only the pilot for courses looks for things as small as a mug, and it takes three times as long.
+    let depth_px = if way_m.is_some() { CAMERA_PX } else { DEPTH_PX };
     circuit.set_depth_format(DepthFormat {
-        width: DEPTH_PX.0,
-        height: DEPTH_PX.1,
+        width: depth_px.0,
+        height: depth_px.1,
         rate_hz: DEPTH_HZ,
     });
     if way_m.is_some() {

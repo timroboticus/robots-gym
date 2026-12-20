@@ -10,7 +10,7 @@ use pyo3::types::PyDict;
 use std::sync::atomic::Ordering;
 
 use crate::episode::{Doing, Episode, EpisodeConfig, heading_of};
-use crate::walker::DEPTH_PIXELS;
+use crate::walker::{DEPTH_PIXELS, smaller};
 
 /// What signals are read from.
 struct Robot<'a> {
@@ -113,7 +113,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |r, out| {
             let camera = r.config.layout.depth.and_then(|d| r.state.cameras.get(&d));
             match camera.and_then(|c| c.depth.as_ref()) {
-                Some(depth) => out.copy_from_slice(&depth.distances_m),
+                Some(depth) => out.copy_from_slice(&smaller(&depth.distances_m)),
                 None => out.fill(f32::NAN),
             }
         },

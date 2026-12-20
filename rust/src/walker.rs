@@ -29,6 +29,9 @@ const GETUP_S: f32 = 5.0;
 const WAYS: usize = 4;
 pub const DEPTH_PX: (u32, u32) = (32, 18);
 pub const DEPTH_PIXELS: usize = (DEPTH_PX.0 * DEPTH_PX.1) as usize;
+/// On a course, the camera's picture is this much finer. Its middle pixels are those of the smaller one.
+const FINER: usize = 3;
+pub const CAMERA_PX: (u32, u32) = (DEPTH_PX.0 * FINER as u32, DEPTH_PX.1 * FINER as u32);
 const PILOT_HZ: f32 = 5.0;
 const PILOT_FRAMES: usize = 3;
 /// The pilot sees every other row and column.
@@ -39,6 +42,12 @@ const PILOT_ROW: usize = PILOT_PIXELS + 10;
 /// saw it, and whether it ever did.
 const COURSE_ROW: usize = PILOT_ROW + 5;
 const COURSE_FAR_M: f32 = 5.0;
+/// And, for each pixel of its picture, the height of the tallest thing that the camera sees there:
+/// a mug is too small for the pixels themselves.
+const COURSE_INPUTS: usize = PILOT_FRAMES * (COURSE_ROW + PILOT_PIXELS);
+/// Height of its eyes, and what counts as 1.
+const EYE_M: f32 = 0.82;
+const TALL_M: f32 = 0.3;
 const COURSE_AGO_S: f32 = 5.0;
 
 /// With `legs.bin`, which was trained by `legs.py`.
@@ -216,6 +225,9 @@ pub struct Walker {
     step_seen_s: f32,
     step_in_last: bool,
     pilot_frames: VecDeque<Vec<f32>>,
+    /// Heights in the newest picture, and as many of them as the pilot remembers.
+    tall: Vec<f32>,
+    tall_frames: VecDeque<Vec<f32>>,
     /// Ahead and turning right, then the head to the right and up.
     pilot_wish: [f32; 4],
     pilot_next_s: f32,
@@ -286,6 +298,7 @@ impl Walker {
         self.calm_s = None;
         self.frames.clear();
         self.pilot_frames.clear();
+        self.tall_frames.clear();
         if matches!(mode, Mode::Fallen | Mode::GettingUp) {
             self.last_action.fill(0.0);
         }
@@ -387,7 +400,7 @@ pub fn load(
                 count,
             )?,
             pilot: trained("pilot.bin", PILOT_FRAMES * PILOT_ROW, 4)?,
-            course: trained("course.bin", PILOT_FRAMES * COURSE_ROW, 4)?,
+            course: trained("course.bin", COURSE_INPUTS, 4)?,
             legs: trained("legs.bin", FRAMES * (9 + 3 * count), count)?,
         },
         joints,
@@ -405,6 +418,8 @@ pub fn load(
         step_seen_s: 0.0,
         step_in_last: false,
         pilot_frames: VecDeque::new(),
+        tall: Vec::new(),
+        tall_frames: VecDeque::new(),
         pilot_wish: [0.0; 4],
         pilot_next_s: 0.0,
         on_course: false,
@@ -544,12 +559,14 @@ impl Walker {
             let on_course = asked[3] < 0.0;
             if on_course != self.on_course {
                 self.pilot_frames.clear();
+                self.tall_frames.clear();
             }
             self.on_course = on_course;
             return self.find_way(io, body);
         }
         self.on_course = false;
         self.pilot_frames.clear();
+        self.tall_frames.clear();
         [asked[0], asked[1], asked[2]]
     }
 
@@ -643,7 +660,13 @@ impl Walker {
                     1.0,
                 ]),
             }
-            let wish = pilot.run(remember(&mut self.pilot_frames, row, PILOT_FRAMES));
+            let mut seen = remember(&mut self.pilot_frames, row, PILOT_FRAMES);
+            if self.on_course {
+                let mut tall = self.tall.clone();
+                tall.resize(PILOT_PIXELS, 0.0);
+                seen.extend(remember(&mut self.tall_frames, tall, PILOT_FRAMES));
+            }
+            let wish = pilot.run(seen);
             self.pilot_wish = std::array::from_fn(|i| wish[i].clamp(-1.0, 1.0));
             self.pilot_wish[0] = self.pilot_wish[0].max(-0.5);
         }
@@ -693,21 +716,30 @@ impl Walker {
 
     fn look(&mut self, io: &ProgramIo, body: &Body) {
         let depth = self.camera.as_ref().and_then(|c| io.depth(c));
-        let Some(depth) = depth.filter(|d| d.distances_m.len() == DEPTH_PIXELS) else {
+        let fine = (CAMERA_PX.0 * CAMERA_PX.1) as usize;
+        let Some(depth) = depth.filter(|d| [DEPTH_PIXELS, fine].contains(&d.distances_m.len()))
+        else {
             self.pictures.clear();
             return;
         };
         if self.pictures.back().is_some_and(|p| p.0 == depth.taken_s) {
             return;
         }
-        let mut near: Vec<f32> = depth.distances_m.iter().map(|d| nearness(*d)).collect();
+        if depth.distances_m.len() == fine {
+            let away = |m: &&Moment| (m.time_s - depth.taken_s).abs();
+            let then = self.track.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+            let view = then.map_or_else(|| body.view(), |m| m.view);
+            self.tall = tallest(&depth.distances_m, view);
+        }
+        let distances_m = smaller(&depth.distances_m);
+        let mut near: Vec<f32> = distances_m.iter().map(|d| nearness(*d)).collect();
         near.extend(body.head);
         self.pictures.push_back((depth.taken_s, near));
         let old = depth.taken_s - STAIRS_AGO_S * (STAIRS_PICTURES - 1) as f32;
         while self.pictures.get(1).is_some_and(|p| p.0 <= old) {
             self.pictures.pop_front();
         }
-        let step = sees_step(&depth.distances_m, body);
+        let step = sees_step(&distances_m, body);
         // One picture alone may be wrong.
         if step && self.step_in_last {
             self.step_seen_s = io.time_s;
@@ -765,6 +797,46 @@ fn remember(frames: &mut VecDeque<Vec<f32>>, row: Vec<f32>, count: usize) -> Vec
     frames.pop_front();
     frames.push_back(row);
     frames.iter().flatten().copied().collect()
+}
+
+/// The picture of `DEPTH_PX` in the camera's finer one.
+pub fn smaller(picture: &[f32]) -> Vec<f32> {
+    if picture.len() == DEPTH_PIXELS {
+        return picture.to_vec();
+    }
+    let rows = picture.as_chunks::<{ CAMERA_PX.0 as usize }>().0.iter();
+    rows.skip(FINER / 2)
+        .step_by(FINER)
+        .flat_map(|row| row.iter().skip(FINER / 2).step_by(FINER).copied())
+        .collect()
+}
+
+/// For each pixel that the pilot gets, the height of the tallest thing in that part of the picture.
+/// It takes every other row and column, so that the pilot's own pixels are among them. `course.py`
+/// in training does the same.
+fn tallest(distances_m: &[f32], view: Quat) -> Vec<f32> {
+    let (width, height) = (CAMERA_PX.0 as usize, CAMERA_PX.1 as usize);
+    let part = 2 * FINER;
+    let across = |i: usize, n: usize| (2 * i + 1) as f32 / n as f32 - 1.0;
+    let mut tallest = vec![f32::NEG_INFINITY; PILOT_PIXELS];
+    for row in (1..height).step_by(2) {
+        for pair in 0..width / 2 {
+            let column = 2 * pair + usize::from(pair < width / 4);
+            let distance_m = distances_m[row * width + column];
+            if distance_m.is_nan() {
+                continue;
+            }
+            let (x, y) = (across(column, width), across(row, height));
+            let ray = Vec3::new(x * DEPTH_SPAN.0, -y * DEPTH_SPAN.1, -1.0);
+            let high = EYE_M + (view * ray).y * distance_m;
+            let cell = &mut tallest[row / part * (width / part) + column / part];
+            *cell = cell.max(high);
+        }
+    }
+    let scaled = |high: f32| (high / TALL_M).clamp(-0.5, 1.0);
+    let seen = tallest.into_iter();
+    seen.map(|high| if high.is_finite() { scaled(high) } else { 0.0 })
+        .collect()
 }
 
 /// Every other row and column, the same from the left as from the right.
@@ -909,5 +981,34 @@ impl Program for Walker {
             command[first + i] = joint.start + aim * way;
         }
         command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mug_stands_out_from_the_floor() {
+        let tilt = -0.5;
+        let view = Quat::from_rotation_x(tilt);
+        let (width, height) = CAMERA_PX;
+        let across = |i: u32, n: u32| (2 * i + 1) as f32 / n as f32 - 1.0;
+        let mut picture = Vec::new();
+        for (row, column) in (0..height).flat_map(|r| (0..width).map(move |c| (r, c))) {
+            let (x, y) = (across(column, width), across(row, height));
+            let ray = view * Vec3::new(x * DEPTH_SPAN.0, -y * DEPTH_SPAN.1, -1.0);
+            let floor = -EYE_M / ray.y;
+            // 8 cm wide and 10 cm high, 1.5 m away.
+            let front = -1.5 / ray.z;
+            let on_mug =
+                (ray.x * front).abs() < 0.04 && (0.0..0.1).contains(&(EYE_M + ray.y * front));
+            picture.push(if on_mug { front } else { floor });
+        }
+        let tall = tallest(&picture, view);
+        let highest = tall.iter().copied().fold(0.0, f32::max) * TALL_M;
+        assert!((0.05..0.1).contains(&highest), "{highest}");
+        assert!(tall.iter().filter(|t| t.abs() > 0.02).count() <= 4);
+        assert_eq!(smaller(&picture).len(), DEPTH_PIXELS);
     }
 }
