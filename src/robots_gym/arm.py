@@ -59,7 +59,7 @@ class ReachTask(Task):
         self._start_s[mask] = self._since_s[mask] = signals["time_s"][mask, 0]
 
     def observe(self, signals: Signals) -> Observation:
-        return _measured(signals, self._last_action, (signals["goal_m"] - signals["hand_m"]) * 5)
+        return _measured(signals, self._last_action, (signals["goal_m"] - _hand(signals)) * 5)
 
     def step(self, signals: Signals, actions: Array) -> StepResult:
         time_s = signals["time_s"][:, 0]
@@ -127,7 +127,7 @@ class PickTask(Task):
         self._start_s[mask] = self._since_s[mask] = signals["time_s"][mask, 0]
 
     def observe(self, signals: Signals) -> Observation:
-        to_goal = (signals["goal_m"] - signals["hand_m"]) * 5
+        to_goal = (signals["goal_m"] - _hand(signals)) * 5
         return np.column_stack([_measured(signals, self._last_action, to_goal), _seen(signals)])
 
     def step(self, signals: Signals, actions: Array) -> StepResult:
@@ -163,6 +163,12 @@ def _distance(signals: Signals) -> Array:
     return np.linalg.norm(signals["goal_m"] - signals["hand_m"], axis=1)
 
 
+def _hand(signals: Signals) -> Array:
+    """Where the hand is, or the arm's base while a silent joint keeps that unknown: so that the
+    goal and the thing are still known from there."""
+    return np.nan_to_num(signals["hand_m"])
+
+
 def _measured(signals: Signals, last_action: Array, to_goal: Array) -> Array:
     columns = [
         signals["joint_angles_rad"] / 2,
@@ -181,7 +187,7 @@ def _seen(signals: Signals) -> Array:
     that."""
     at, age_s = signals["thing_seen_m"][:, :3], signals["thing_seen_m"][:, 3:]
     box = signals["thing_seen_box"] * [1, 1, 10, 10, 10]
-    columns = [(at - signals["hand_m"]) * 5, np.isfinite(age_s), np.clip(age_s / 5, 0, 1), box]
+    columns = [(at - _hand(signals)) * 5, np.isfinite(age_s), np.clip(age_s / 5, 0, 1), box]
     return np.nan_to_num(np.column_stack(columns)).astype(np.float32)
 
 
@@ -367,8 +373,8 @@ class _Pick:
 
 class ArmPolicy:
     """A network that practised `PickTask` on the graphics card (`policy.bin` of `go-task arm:train`
-    in training). Call it with the observations of `PickTask`. With a joint that tells nothing it
-    holds still, or it would hit things."""
+    in training). Call it with the observations of `PickTask`. Ours practised with joints that fail
+    as well, limp or silent."""
 
     # Most that a decision changes the last target, the gripper's last.
     STEP_RAD = (0.08, 0.08, 0.08, 0.08, 0.08, 0.15)
@@ -399,7 +405,4 @@ class ArmPolicy:
         size = len(self._step)
         # The last action, which is the target that its joints go for, is in what it observes.
         last = observation[:, 3 * size + 9 : 4 * size + 9]
-        # Angle, speed and current of a joint are only all 0 where its servo is dead or off.
-        silent = (observation[:, : 3 * size].reshape(-1, 3, size) == 0).all(axis=1).any(axis=1)
-        step = np.where(silent[:, None], 0, self._step * np.clip(x, -1, 1))
-        return np.clip(last + step, -1, 1).astype(np.float32)
+        return np.clip(last + self._step * np.clip(x, -1, 1), -1, 1).astype(np.float32)
