@@ -488,7 +488,11 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         None => circuit.set_filming(false),
     }
     // Only the pilot for courses looks for things as small as a mug, and it takes three times as long.
-    let depth_px = if way_m.is_some() { CAMERA_PX } else { DEPTH_PX };
+    let depth_px = if way_m.is_some() || config.world.fine_depth {
+        CAMERA_PX
+    } else {
+        DEPTH_PX
+    };
     circuit.set_depth_format(DepthFormat {
         width: depth_px.0,
         height: depth_px.1,

@@ -37,6 +37,7 @@ pub struct Settings {
     pub fallen_where: String,
     pub stairs_m: Option<(f32, f32)>,
     pub course: bool,
+    pub fine_depth: bool,
     pub lighting: Option<Vec<String>>,
     pub room_size_m: (f32, f32),
     pub robot_radius_m: f32,

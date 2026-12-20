@@ -145,8 +145,11 @@ They are not part of this package: the body is CC-BY-SA-4.0 and the policy MIT (
 another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 
 - Actions are walking ahead (1 is 1 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s),
-  finding its own way (above 0 it roams, below 0 it goes to the post of a course), which makes it ignore the first three, and turning its head to the right and
-  up. At 0 the head looks ahead and 30° down. In the window, I/J/K/L move it.
+  finding its own way, and turning its head to the right and up. At 0 the head looks ahead and 30° down.
+  Above 0 it roams and ignores the first three. Below 0 it goes to the post of a course, or to a place that the first three
+  tell it: the direction (1 is 180° to the right), the distance (1 is 5 m) and how many seconds ago that was seen. It
+  remembers the place, so tell it only when there is something new, and leave them at 0 otherwise.
+  In the window, I/J/K/L move it.
   The policy turns them into 22 joint angles, 25 times per second of simulated time, whatever `control_hz`.
 - Corrections of ours (`legs.bin`) make its walk faster and let it turn on the spot. Without that file, 1 means 0.5 m/s and it
   takes steps in a small circle instead.

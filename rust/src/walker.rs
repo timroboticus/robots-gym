@@ -1,6 +1,7 @@
 //! Everything specific to robots that walk: their files, actions and the policy that others trained.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -51,6 +52,8 @@ const TALL_M: f32 = 0.1;
 /// How far from the floor a point may be to count as floor, at first and then again.
 const FLOOR_M: [f32; 2] = [0.12, 0.03];
 const COURSE_AGO_S: f32 = 5.0;
+/// A detector may take this long.
+const TRACK_S: f32 = 1.0;
 
 /// With `legs.bin`, which was trained by `legs.py`.
 const LEGS_FULL: [f32; 3] = [1.0, 1.5, 0.5];
@@ -250,9 +253,9 @@ pub struct Walker {
 }
 
 impl Walker {
-    /// Ahead, turning right, to the right, whether it finds its own way (above 0) or goes to the post
-    /// (below 0), and the head to the right
-    /// and up, from where it rests.
+    /// Ahead, turning right, to the right, whether it finds its own way (above 0) or goes to a place
+    /// (below 0), and the head to the right and up, from where it rests. When it goes to a place, the
+    /// first three can say where that is; see [`Walker::hear`].
     pub const ACTIONS: usize = 6;
 
     pub fn macs(&self) -> f64 {
@@ -564,12 +567,34 @@ impl Walker {
                 self.tall_frames.clear();
             }
             self.on_course = on_course;
+            if on_course {
+                self.hear(asked, io.time_s);
+            }
             return self.find_way(io, body);
         }
         self.on_course = false;
         self.pilot_frames.clear();
         self.tall_frames.clear();
         [asked[0], asked[1], asked[2]]
+    }
+
+    /// Somebody else saw where to go, such as a detector: the direction in half turns to the right,
+    /// the distance, and how long ago.
+    fn hear(&mut self, [right, far, ago_s, _]: [f32; 4], now: f32) {
+        let seen_s = now - ago_s.max(0.0);
+        if far > 0.0
+            && let Some(then) = self.moment(seen_s)
+        {
+            let off = Vec2::from_angle(-right * PI) * far * COURSE_FAR_M;
+            let place = then.at + Vec2::from_angle(then.left_rad).rotate(off);
+            self.post = Some((place, seen_s));
+        }
+    }
+
+    fn moment(&self, time_s: f32) -> Option<&Moment> {
+        let away = |m: &&Moment| (m.time_s - time_s).abs();
+        let track = self.track.iter();
+        track.min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     /// Keeps count of where it goes, and of where the post must be by now.
@@ -589,15 +614,13 @@ impl Walker {
             left_rad,
             view,
         });
-        while self.track.len() > 10 {
+        while self.track[0].time_s < now - TRACK_S {
             self.track.pop_front();
         }
         let tags = self.camera.as_ref().and_then(|c| io.tags(c));
         if let Some(tags) = tags.filter(|t| t.taken_s > self.tags_s) {
             self.tags_s = tags.taken_s;
-            let away = |m: &&Moment| (m.time_s - tags.taken_s).abs();
-            let then = self.track.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
-            let then = then.expect("has one by now");
+            let then = self.moment(tags.taken_s).expect("has one by now");
             let nearest = tags.seen.iter().map(|t| t.position_m);
             if let Some(tag) = nearest.min_by(|a, b| a.length().total_cmp(&b.length())) {
                 let level = then.view * (tag + Vec3::new(0.0, 0.0, -EYE_AHEAD_M));
@@ -728,8 +751,7 @@ impl Walker {
             return;
         }
         if depth.distances_m.len() == fine {
-            let away = |m: &&Moment| (m.time_s - depth.taken_s).abs();
-            let then = self.track.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+            let then = self.moment(depth.taken_s);
             let view = then.map_or_else(|| body.view(), |m| m.view);
             self.tall = tallest(&depth.distances_m, view);
         }
