@@ -51,6 +51,17 @@ class WorldConfig:
     battery_soc: tuple[float, float] = (0.4, 1.0)
     floor: str = "concrete"
     """Material. `vinyl-floor` reflects lamps into a camera."""
+    wind_mps: tuple[float, float] | None = None
+    """Range of the mean wind at the robot, up to 30 m/s, from a random side. It pushes the robot
+    and light things, and cools the computer. Near the ground, wind is well below what weather
+    reports say for a height of 10 m."""
+    wind_gusts: float = 0.2
+    """Standard deviation of gusts, as a share of the wind."""
+    visibility_m: tuple[float, float] | None = None
+    """Dust in the air: how far one sees, at least 1 m. Shortens the reach of optical distance
+    sensors and depth cameras, and veils pictures."""
+    floor_friction: tuple[float, float] | None = None
+    """A dusty floor: its friction with anything, whatever `floor` is made of. About (0.3, 0.5)."""
     marker: bool = False
     """Puts a red post at the goal, for a robot that has to see it."""
     picture_px: tuple[int, int] | None = (64, 36)

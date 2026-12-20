@@ -463,6 +463,9 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         ));
     }
     world.flush();
+    // Drawn last, so that a seed keeps its arena, light and battery with and without wind.
+    let weather = draw_weather(&config.world, &mut rng);
+    world.insert_resource(weather);
 
     let mut circuit = world
         .get_mut::<Circuit>(robot)
@@ -477,6 +480,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         workload: Workload::measured(seconds),
         rate_hz,
     }));
+    circuit.expose(&weather);
     circuit.warm_up(rate_hz, ambient);
     match config.world.picture_px {
         Some((width, height)) => circuit.set_picture_format(PictureFormat {
@@ -535,6 +539,19 @@ fn sample(rng: &mut ChaCha8Rng, (low, high): (f32, f32)) -> f32 {
         rng.random_range(low..high)
     } else {
         low
+    }
+}
+
+fn draw_weather(settings: &Settings, rng: &mut ChaCha8Rng) -> Weather {
+    let wind_mps = settings.wind_mps.map_or(Vec3::ZERO, |range| {
+        let from = rng.random_range(-PI..PI);
+        Quat::from_rotation_y(from) * Vec3::X * sample(rng, range)
+    });
+    Weather {
+        wind_mps,
+        gusts: settings.wind_gusts,
+        visibility_m: settings.visibility_m.map(|range| sample(rng, range)),
+        floor_friction: settings.floor_friction.map(|range| sample(rng, range)),
     }
 }
 
