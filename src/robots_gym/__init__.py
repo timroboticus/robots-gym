@@ -15,6 +15,7 @@ from robots_gym.config import (
     WorldConfig,
 )
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
+from robots_gym.fetch import FetchSeenRule, View, lekiwi_cameras
 from robots_gym.lekiwi import FetchRule, FetchTask
 from robots_gym.task import (
     FindTask,
@@ -39,6 +40,7 @@ __all__ = [
     "SO101",
     "ArmPolicy",
     "FetchRule",
+    "FetchSeenRule",
     "FetchTask",
     "FindTask",
     "GoalTask",
@@ -52,8 +54,10 @@ __all__ = [
     "Signals",
     "StepResult",
     "Task",
+    "View",
     "WorldConfig",
     "estimated_goal",
+    "lekiwi_cameras",
     "view",
 ]
 

@@ -76,6 +76,8 @@ class WorldConfig:
     picture_px: tuple[int, int] | None = (64, 36)
     """Width and height of the pictures that a camera delivers. `None` takes none, which is faster;
     a depth camera still measures. The camera of an arm never takes any."""
+    picture_hz: float | None = None
+    """Pictures per second. By default one for every action. Fewer are faster to simulate."""
     fallen: bool = False
     """Drops a robot with legs, so that it starts lying somehow."""
     fallen_where: str = "open"
@@ -112,9 +114,9 @@ class WorldConfig:
     thing: str | None = None
     """What lies on the table of a robot arm, to move to `goal_m`: `block`, a wooden one of 4 cm, or
     an object of the objects module in `$ROBOTS_OBJECTS`, such as `baseball`. Without one, the goal
-    is in the air, for the hand. For `LEKIWI` only the block: it lies on the floor of a furnished
-    room, 0.8 to 3 m from the start and with a straight way to it that is free, and belongs at the
-    start, which is then `goal`."""
+    is in the air, for the hand. For `LEKIWI` it lies on the floor of a furnished room, 0.8 to 3 m
+    from the start and with a straight way to it that is free, and belongs at the start, which is
+    then `goal`. A real object is the only one of its class there."""
     reach_m: tuple[float, float] = (0.15, 0.26)
     """How far from the first joint of an arm the thing and the goal are, up to 60 degrees to either
     side. `SO101` can point its hand straight down on the table from 0.08 to 0.28 m."""
