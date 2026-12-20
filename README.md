@@ -209,6 +209,8 @@ stretched, printed and moved by 14 servos. Nothing has to be downloaded. `robots
 - `foot_switches` is 1 for the left and the right foot while something presses on it.
 - Neck and head stay where they start. It has no camera, speaker or lights, and its antennas don't move.
 - `course` and `fallen` don't go with it. `python -m robots_gym.practice OUT.json --robot open-duck-mini` writes it for another simulator.
+- With `damage=True` it walks on without a servo of its neck or head, without one that turns a leg sideways (`walks_without` in its
+  file), and without a foot switch. With any other servo or its IMU broken it stands still, because it would fall.
 - `examples/duck.py` lets you steer it through furnished rooms.
 - Not modelled: 0.5° of play in the gears, the servos' own protection, time on their bus, errors in how the servos' zeros are set.
 
