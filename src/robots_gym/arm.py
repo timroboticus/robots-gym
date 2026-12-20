@@ -61,16 +61,19 @@ class ReachTask(Task):
     def step(self, signals: Signals, actions: Array) -> StepResult:
         time_s = signals["time_s"][:, 0]
         distance = _distance(signals)
+        # With a silent joint, nobody knows where the hand is.
+        lost = np.isnan(distance)
         near = distance < self.goal_radius_m
         self._since_s = np.where(near, self._since_s, time_s)
         success = near & (time_s - self._since_s >= self.hold_s)
         collision = (signals["collided"][:, 0] > 0) & ~success & self.end_on_collision
         power_lost = (signals["powered"][:, 0] == 0) & ~success
-        broken = (signals["true_broken"][:, 0] > 0) & ~success & self._can_break
+        broken = (signals["true_broken"][:, 0] > 0) | (lost & (signals["powered"][:, 0] > 0))
+        broken &= ~success & self._can_break
         failed = collision | power_lost | broken
         timeout = (time_s - self._start_s >= self.time_limit_s) & ~failed & ~success
         reward = (
-            self.progress_reward * (self._distance - distance)
+            self.progress_reward * np.nan_to_num(self._distance - distance)
             + self.near_reward * near
             + self.success_reward * success
             - self.failure_penalty * failed

@@ -5,6 +5,7 @@ import pytest
 
 from robots_gym import SO101, GoalTask, LifeMeter, RobotVectorEnv, WorldConfig
 from robots_gym._sim import VecSim
+from robots_gym.arm import ReachTask
 
 
 def rollout(world: WorldConfig, threads: int, task: GoalTask | None = None) -> list[Any]:
@@ -79,3 +80,11 @@ def test_named_parts_are_broken() -> None:
     np.testing.assert_array_equal(damage >= 1, [broken, broken])
     with pytest.raises(ValueError, match="there is no `x`"):
         WorldConfig(damage=True, broken_parts=("x",)).build()
+
+
+def test_reaching_ends_when_a_joint_goes_silent() -> None:
+    world = WorldConfig(SO101, damage=True, broken_parts=("elbow_flex drive",))
+    env = RobotVectorEnv(2, world, ReachTask())
+    env.reset(seed=0)
+    _, reward, terminated, _, info = env.step(np.zeros((2, 6), np.float32))
+    assert np.isfinite(reward).all() and terminated.all() and info["outcome"]["broken"].all()
