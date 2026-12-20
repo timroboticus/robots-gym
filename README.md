@@ -52,7 +52,8 @@ the floor, `robot_radius_m` (space kept free for the robot), and a `target` that
 `"chair"`. It is always indoors. `vision_s` is the time that a
 vision model takes per picture on the onboard computer.
 
-`picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `fallen=True` drops a
+`picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
+for every action. `fallen=True` drops a
 robot with legs, so that it starts lying somehow. `fallen_where` says what is around it then: `open` (nothing),
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
@@ -224,10 +225,20 @@ first lines).
 - It has no IMU: `odometry` comes from its three wheels alone. `images` is what the camera on its front sees, `wrist_images` the one at its
   hand.
 - `thing="block"` puts a 4 cm wooden block on the floor of the room, 0.8 to 3 m from the start, with a straight way to it that is free.
-  `goal` is then the start. `true_thing_m` is in the frame of the arm's base, as on a table, so it changes while the robot drives.
+  Instead of the block it can be a real object, such as `"baseball"` or `"apple"`, which is then the only one of its class in the room.
+  `SimConfig.true_thing_size_m` is its size, for judging only. `goal` is then the start. `true_thing_m` is in the frame of the arm's base, as on a table, so it changes while the robot drives.
 - `FetchTask`: bring the thing within 10 cm of the start and let go. Ends with `success`, `tipped`, `power_lost` or `timeout`.
 - `FetchRule(config)`: a scripted rule that does it. It knows from `true_*` signals where the thing and the robot are: a test of driving and
   grasping, not a controller for a real robot.
+- `FetchSeenRule(config, name)`: does it for one robot with what it measures itself. It looks around, explores, drives around what is
+  in the way, looks at the thing from close by, grabs it, notices from the gripper's angle and current whether it holds it, brings it
+  back by odometry and tries again if it lost it. Call it with the signals and, whenever there is news, a `View` of what a vision program saw: `things` on the floor (each with
+  `name`, `score`, `at`, `wide_m`, `high_m` and `error_m`), and how far the floor is free (`floor_m`, `blocked`), all in the frame of the robot: x
+  to the right, z back. `step` says what it is doing, `target` where it believes the thing is, `watching` whether its arm is up to look, and
+  `cameras(time_s)` where its cameras were then. `reset()` it when an episode starts. `FloorWatcher` in
+  [perception](https://github.com/timroboticus/perception) makes such views, and has the example and its results.
+- `lekiwi_cameras(config, angles_rad)`: places of the front and the wrist camera above the floor, and the matrices from their frames to
+  the robot's.
 - In the window, W/S drive, A/D turn and Q/E go sideways. After Tab the keys move the arm, as above but without its second mode, and the
   robot stands. Tab again drives on, and the arm stays as it is.
 - `examples/lekiwi.py` has `play`, `watch` and `eval`.

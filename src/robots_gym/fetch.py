@@ -94,6 +94,7 @@ class FloorMap:
 
     CELL_M = 0.05
     SIZE = 200
+    HAND_M = 0.1
     LOOKED_M = 1.1
     """Up to this far it would have recognised a small thing."""
 
@@ -149,12 +150,18 @@ class FloorMap:
         turned = np.fft.rfft2(np.fft.ifftshift(near.astype(np.float32)))
         return np.fft.irfft2(np.fft.rfft2(layer) * turned, layer.shape)
 
-    def open(self, radius_m: float, but: Array | None = None) -> Array:
-        """Where a robot of this size can be, as far as it knows, even close to `but`."""
+    def open(self, radius_m: float, but: Array | None = None, hand: Array | None = None) -> Array:
+        """Where a robot of this size can be, as far as it knows, even close to `but`. Its `hand`,
+        so far from its middle, needs some room too."""
         solid = (self.blocked >= 2) & (self.blocked > 0.35 * self.free)
         if but is not None:
             solid &= self.distance(but) > 0.15
-        return (self.free > 0) & (self.around(solid.astype(np.float32), radius_m) < 0.5)
+        open_ = (self.free > 0) & (self.around(solid.astype(np.float32), radius_m) < 0.5)
+        if hand is not None:
+            clear = self.around(solid.astype(np.float32), self.HAND_M) < 0.5
+            x, z = np.rint(hand / self.CELL_M).astype(int)
+            open_ &= np.roll(clear, (-x, -z), (0, 1))
+        return open_
 
     def ways(self, start: Array, open_: Array) -> Array:
         """How far it is from `start` to every square, around what is in the way."""
@@ -209,24 +216,29 @@ class FetchSeenRule:
     hold the thing, it tries again.
     """
 
+    LOOKING = ("look", "explore", "approach", "check", "verify")
     REACH_M = 0.2
-    RADIUS_M = 0.26
-    """Of the robot, with some space around it."""
+    TUCK_M = 0.11
+    """From the arm's first axis: where it picks things up, and where it carries them."""
+    RADII_M = (0.26, 0.21, 0.16)
+    """Of the robot, with some space around it, and with less if there is no other way."""
     FAR_M = 3.4
     """It doesn't look any farther from where it started."""
     LOOK_TURN = 0.45
-    CARRY_TURN = 0.4
-    """Faster, and a ball slips out of its hand."""
+    CARRY_TURN = 0.2
     STOP_M = 0.42
     """It stops this far before a thing to look at it closely."""
     LOWER_MPS = 0.08
     WIDEST_M = 0.12
+    THERE_M = 0.08
+    """So far from the start at most, it has brought the thing back."""
 
     def __init__(self, config: SimConfig, name: str) -> None:
         if config.arm_base_m is None:
             raise ValueError("this needs a robot that drives an arm, such as LEKIWI")
         self._config = config
         self._base_m = np.array(config.arm_base_m)
+        self._reach_m = self.REACH_M - self._base_m[2]
         self.name = name
         self.reset()
 
@@ -243,13 +255,14 @@ class FetchSeenRule:
         self._angles: list[float] = []
         self._aim = np.zeros(3)
         self.tries = 0
+        self._stand: Pose | None = None
 
     @property
     def watching(self) -> bool:
         """Whether its arm is up, so that the wrist camera sees the floor ahead."""
-        if not self._past or self.step not in ("look", "explore", "approach", "check"):
+        if not self._past or self.step not in self.LOOKING:
             return False
-        raised = CLOSER_RAD if self.step == "check" else LOOK_RAD
+        raised = CLOSER_RAD if self.step in ("check", "verify") else LOOK_RAD
         return bool(np.abs(np.subtract(self._past[-1][2], raised))[:5].max() < 0.15)
 
     @property
@@ -294,7 +307,7 @@ class FetchSeenRule:
         front, wrist = lekiwi_cameras(self._config, angles)
         if len(view.floor_m):
             self._map.add(view, pose, wrist[0][[0, 2]])
-        if self.step not in ("look", "explore", "approach", "check"):
+        if self.step not in self.LOOKING:
             # The raised camera has measured it better than the one near the floor can.
             return
         seen = []
@@ -354,7 +367,7 @@ class FetchSeenRule:
         if self._sure():
             return [0.0] * MOVES, "approach"
         if self._path is None:
-            for radius in (self.RADIUS_M, 0.21):
+            for radius in self.RADII_M[:2]:
                 open_ = self._map.open(radius)
                 far = self._map.ways(self._pose.at, open_)
                 new = (self._map.free > 0) & ~self._map.looked
@@ -421,13 +434,15 @@ class FetchSeenRule:
             self._pick_rule = PickRule(ArmAlone(self._config), place=False)  # type: ignore[arg-type]
             self._tried = False
             self.tries += 1
+            self._stand, self._angles = None, []
             return [0.0] * MOVES, "pick"
         return moves, "close"
 
     def _pick(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
         at, thing = self._pose.own(self._thing.at), self._thing
         lies_m = -BASE_HIGH_M - self._base_m[1]
-        high = float(np.clip(thing.high_m, 0.02, 0.2))
+        # Lower than `PickRule` would, up to the palm: so nothing creeps out on the way.
+        high = float(np.clip(thing.high_m - 0.016, 0.02, 0.2))
         place = [at[0] - self._base_m[0], lies_m + high / 2, at[1] - self._base_m[2], 0.0]
         told = {
             "goal_m": np.zeros((1, 3)),
@@ -439,7 +454,7 @@ class FetchSeenRule:
         doing = self._pick_rule.steps()[0]
         self._lifting = doing in ("lift", "hold")
         if doing == "hold":
-            return [0.0] * MOVES, "home" if self.holds(signals) else "missed"
+            return [0.0] * MOVES, "tuck" if self.holds(signals) else "missed"
         # It starts to look again when its fingers met.
         missed = waited_s > 2.0 and doing == "look"
         return [0.0] * MOVES, "missed" if missed or waited_s > 20.0 else "pick"
@@ -457,22 +472,69 @@ class FetchSeenRule:
             return [0.0] * MOVES, "look"
         return [-0.5 if waited_s > 1.0 else 0.0, 0.0, 0.0], "missed"
 
-    def _home(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
-        if waited_s > 0.5 and not self.holds(signals):
+    def _tuck(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
+        """Pulls the thing in. With its arm out and a load, the robot tips until its back wheel no
+        longer touches the floor, and then neither its steering nor its odometry is right."""
+        if not self._angles:
+            self._start_moving_hand()
+        there = self._move_hand(self.TUCK_M, dt)
+        if not self.holds(signals):
             return [0.0] * MOVES, "missed"
-        away = self._pose.at - self._start
-        if np.hypot(*away) > 0.6:
-            ahead, right, turn = self._go(self._start)
-            return [ahead, right, self._gently(turn)], "home"
-        moves, there = self._bring(self._start)
-        if there:
-            self._angles = self._config.arm_angles(self._arm)
-            self._aim = np.array(self._config.arm_hand(self._angles)[0])
-            return [0.0] * MOVES, "lower"
-        return [*moves[:2], self._gently(moves[2])], "home"
+        return [0.0] * MOVES, "home" if there and waited_s > 1.0 else "tuck"
 
-    def _gently(self, turn: float) -> float:
-        return float(np.clip(turn, -self.CARRY_TURN, self.CARRY_TURN))
+    def _home(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
+        """Brings it back, without turning if it can."""
+        if not self.holds(signals):
+            return [0.0] * MOVES, "missed"
+        if self._stand is None:
+            self._stand = self._where_to_stand()
+        stand = self._stand
+        if np.hypot(*(stand.at - self._pose.at)) > 0.1 and waited_s < 60.0:
+            hand = self._pose.out(np.array([0.0, self._base_m[2] - self.TUCK_M])) - self._pose.at
+            ahead, right, _ = self._go(stand.at, hand=hand)
+            return [ahead, right, 0.0], "home"
+        left = _wrap(self._pose.heading - stand.heading)
+        if abs(left) > 0.03:
+            turn = np.clip(2 * left, -self.CARRY_TURN, self.CARRY_TURN)
+            return [0.0, 0.0, float(turn)], "home"
+        x, z = self._pose.own(self._start)
+        ahead, away = -z - self._reach_m, float(np.hypot(-z - self._reach_m, x))
+        if away < 0.008:
+            return [0.0] * MOVES, "reach"
+        speed = min(0.8, 8.0 * away) / away
+        return [ahead * speed, x * speed, 0.0], "home"
+
+    def _reach(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
+        there = self._move_hand(self.REACH_M, dt)
+        return [0.0] * MOVES, "lower" if there and waited_s > 1.0 else "reach"
+
+    def _start_moving_hand(self) -> None:
+        self._angles = self._config.arm_angles(self._arm)
+        self._aim = np.array(self._config.arm_hand(self._angles)[0])
+
+    def _move_hand(self, ahead_m: float, dt: float) -> bool:
+        """Closer to the arm's first axis or away from it, at the same height."""
+        most = self.LOWER_MPS * dt
+        left = -ahead_m - self._aim[2]
+        self._aim[2] += np.clip(left, -most, most)
+        self._lift(0.0, SHUT_RAD)
+        return abs(left) < most
+
+    def _where_to_stand(self) -> Pose:
+        """From where its hand is above the start, with the least turning."""
+        assert self._map is not None
+        # The thing isn't there any more.
+        self._map.blocked[self._map.distance(self._thing.at) < 0.15] = 0.0
+        ahead = np.array([0.0, -self._reach_m])
+        for radius in self.RADII_M:
+            hand = self._pose.out(np.array([0.0, self._base_m[2] - self.TUCK_M])) - self._pose.at
+            ways = self._map.ways(self._pose.at, self._map.open(radius, hand=hand))
+            for turn in sorted(np.radians(range(-180, 180, 15)), key=abs):
+                heading = self._pose.heading + float(turn)
+                at = self._start - Pose(np.zeros(2), heading).out(ahead)
+                if np.isfinite(ways[tuple(self._map.cell(at))]):
+                    return Pose(at, heading)
+        return Pose(self._start - self._pose.out(ahead) + self._pose.at, self._pose.heading)
 
     def _lower(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
         self._lift(-dt, SHUT_RAD)
@@ -480,11 +542,29 @@ class FetchSeenRule:
 
     def _open(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
         self._arm = self._config.arm_action([*self._angles[:-1], OPEN_RAD])
-        return [0.0] * MOVES, "open" if waited_s < 0.8 else "done"
+        return [0.0] * MOVES, "open" if waited_s < 0.8 else "leave"
 
-    def _done(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
+    def _leave(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
         if waited_s < 1.0:
             self._lift(dt, OPEN_RAD)
+            return [0.0] * MOVES, "leave"
+        self.sightings.clear()
+        self._arm = self._config.arm_action(list(CLOSER_RAD))
+        far = float(np.hypot(*(self._pose.at - self._start)))
+        if far < self.STOP_M and waited_s < 5.0:
+            return [-0.6, 0.0, 0.0], "leave"
+        return [0.0] * MOVES, "verify"
+
+    def _verify(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
+        """Looks whether it lies where it belongs. A ball may have rolled away."""
+        self._arm = self._config.arm_action(list(CLOSER_RAD))
+        if self._sure() and waited_s > 2.0:
+            assert self.target is not None
+            off = np.hypot(*(self.target.at - self._start))
+            return [0.0] * MOVES, "done" if off < self.THERE_M else "approach"
+        return [0.0] * MOVES, "verify" if waited_s < 5.0 else "look"
+
+    def _done(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
         return [0.0] * MOVES, "done"
 
     # How it moves.
@@ -511,13 +591,20 @@ class FetchSeenRule:
         speed = min(0.8, 8.0 * away) / max(away, 1e-6)
         return [ahead * speed, right * speed, turn], away < 0.008
 
-    def _go(self, end: Array, but: Array | None = None, near: Array | None = None) -> list[float]:
-        """Drives around what is in the way, looking where it goes."""
+    def _go(
+        self,
+        end: Array,
+        but: Array | None = None,
+        near: Array | None = None,
+        hand: Array | None = None,
+    ) -> list[float]:
+        """Drives around what is in the way, looking where it goes, or without turning if it carries
+        something in its `hand`."""
         assert self._map is not None
         far = float(np.hypot(*(end - self._pose.at)))
         toward = end
-        for radius in (self.RADIUS_M, 0.21, 0.16):
-            ways = self._map.ways(self._pose.at, self._map.open(radius, but))
+        for radius in self.RADII_M:
+            ways = self._map.ways(self._pose.at, self._map.open(radius, but, hand))
             # As close to it as it can get.
             left = self._map.distance(end) + 0.1 * ways
             cell = np.array(np.unravel_index(int(np.argmin(left)), left.shape))
@@ -532,7 +619,7 @@ class FetchSeenRule:
         look = self._pose.own(near) if near is not None and far < 0.5 else np.array([x, z])
         bearing = float(np.arctan2(look[0], -look[1]))
         turn = float(np.clip(1.8 * bearing, -0.8, 0.8))
-        if abs(bearing) > 0.5 and far > 0.12:
+        if hand is None and abs(bearing) > 0.5 and far > 0.12:
             return [0.0, 0.0, turn]
         speed = min(1.0, 5.0 * far) / max(float(np.hypot(x, z)), 1e-6)
         return [-z * speed, x * speed, turn if far > 0.12 or near is not None else 0.0]
