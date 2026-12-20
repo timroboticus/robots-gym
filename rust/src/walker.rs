@@ -442,7 +442,7 @@ pub fn load(
 
 pub(crate) fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
     if let Some(joint) = &link.joint {
-        limits.insert(joint.name.clone(), joint.limits_rad);
+        limits.extend(joint.limits_rad.map(|ends| (joint.name.clone(), ends)));
     }
     for child in &link.children {
         joint_limits(child, limits);

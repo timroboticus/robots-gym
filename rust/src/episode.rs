@@ -17,9 +17,10 @@ use crate::arm::{self, Arm, Sight};
 use crate::config::Settings;
 use crate::course::{Course, spawn_post, tags};
 use crate::explored::Explored;
+use crate::kiwi::{self, Kiwi, Omni, lies_on_floor};
 use crate::look;
 use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
-use crate::table::{Table, Thing};
+use crate::table::{Table, Thing, block};
 use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
@@ -32,43 +33,80 @@ pub enum Machine {
     Wheels(Box<RobotBuild>, Box<Wheeled>),
     Legs(Box<JointedBuild>, Box<Walker>),
     Arm(Box<JointedBuild>, Box<Arm>),
+    Kiwi(Box<JointedBuild>, Box<Kiwi>),
 }
 
 impl Machine {
     pub fn netlist(&self) -> &Netlist {
         match self {
             Machine::Wheels(build, _) => &build.netlist,
-            Machine::Legs(build, _) | Machine::Arm(build, _) => &build.netlist,
+            Machine::Legs(build, _) | Machine::Arm(build, _) | Machine::Kiwi(build, _) => {
+                &build.netlist
+            }
         }
     }
 
     pub fn report(&self) -> &Report {
         match self {
             Machine::Wheels(build, _) => &build.report,
-            Machine::Legs(build, _) | Machine::Arm(build, _) => &build.report,
+            Machine::Legs(build, _) | Machine::Arm(build, _) | Machine::Kiwi(build, _) => {
+                &build.report
+            }
         }
     }
 
     pub fn wheel_base(&self) -> Option<&WheelBase> {
         match self {
             Machine::Wheels(_, wheeled) => Some(&wheeled.base),
-            Machine::Legs(..) | Machine::Arm(..) => None,
+            _ => None,
         }
     }
 
     /// Part indices of the joint drives, in the order of the design.
     pub fn drives(&self) -> Vec<usize> {
-        let (Machine::Legs(build, _) | Machine::Arm(build, _)) = self else {
-            return Vec::new();
+        self.drives_where(|joint| !joint.by_speed)
+    }
+
+    /// Those that turn omni wheels.
+    pub fn wheel_drives(&self) -> Vec<usize> {
+        self.drives_where(|joint| joint.by_speed)
+    }
+
+    fn drives_where(&self, want: impl Fn(&DrivenJoint) -> bool) -> Vec<usize> {
+        let build = match self {
+            Machine::Wheels(..) => return Vec::new(),
+            Machine::Legs(build, _) | Machine::Arm(build, _) | Machine::Kiwi(build, _) => build,
         };
-        let joints = build.design.joints.iter();
+        let joints = build.design.joints.iter().filter(|j| want(j));
         let drive = |name: &str| build.netlist.part(&JointedBuild::drive(name));
         joints.filter_map(|j| Some(drive(&j.name)?.0)).collect()
+    }
+
+    /// Bolted to a table.
+    pub fn at_table(&self) -> bool {
+        matches!(self, Machine::Arm(..))
+    }
+
+    pub fn kiwi(&self) -> Option<&Kiwi> {
+        match self {
+            Machine::Kiwi(_, kiwi) => Some(kiwi),
+            _ => None,
+        }
+    }
+
+    /// What a robot with an arm does until it gets its first action, which keeps it as it starts.
+    pub fn rest_action(&self) -> Option<Vec<f32>> {
+        match self {
+            Machine::Arm(_, arm) => Some(arm.rest_action()),
+            Machine::Kiwi(_, kiwi) => Some(kiwi.rest_action()),
+            _ => None,
+        }
     }
 
     pub fn arm(&self) -> Option<&Arm> {
         match self {
             Machine::Arm(_, arm) => Some(arm),
+            Machine::Kiwi(_, kiwi) => Some(&kiwi.arm),
             _ => None,
         }
     }
@@ -79,6 +117,7 @@ impl Machine {
             Machine::Wheels(_, wheeled) => wheeled.actions().len(),
             Machine::Legs(..) => Walker::ACTIONS,
             Machine::Arm(_, arm) => arm.action_size(),
+            Machine::Kiwi(_, kiwi) => kiwi.action_size(),
         }
     }
 
@@ -92,6 +131,7 @@ impl Machine {
             }
             Machine::Legs(..) => command[..action.len()].copy_from_slice(action),
             Machine::Arm(_, arm) => return arm.command(action),
+            Machine::Kiwi(_, kiwi) => return kiwi.command(action),
         }
         command
     }
@@ -123,6 +163,7 @@ impl Machine {
                 commands.entity(robot).insert(Looking(sight));
                 robot
             }
+            Machine::Kiwi(build, kiwi) => spawn_jointed(commands, build, at, (**kiwi).clone()),
         }
     }
 }
@@ -166,9 +207,13 @@ pub struct RobotLayout {
     pub computer_name: String,
     pub battery: Option<usize>,
     pub camera: Option<usize>,
+    /// A second one that only takes pictures, such as at the wrist.
+    pub wrist_camera: Option<usize>,
     /// A camera that measures distances.
     pub depth: Option<usize>,
     pub drives: Vec<usize>,
+    /// Of omni wheels.
+    pub wheel_drives: Vec<usize>,
 }
 
 impl RobotLayout {
@@ -196,8 +241,15 @@ impl RobotLayout {
             computer_name: parts[computer].0.clone(),
             battery: find(|m| matches!(m, Model::Battery { .. })),
             camera: find(|m| matches!(m, Model::Camera(_))),
+            wrist_camera: parts
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, s))| matches!(&s.model, Model::Camera(_)))
+                .nth(1)
+                .map(|(i, _)| i),
             depth: find(|m| matches!(m, Model::Camera(c) if c.depth.is_some())),
             drives: machine.drives(),
+            wheel_drives: machine.wheel_drives(),
         })
     }
 }
@@ -206,6 +258,8 @@ impl RobotLayout {
 #[derive(Deserialize)]
 struct Kind {
     body: Option<String>,
+    #[serde(default)]
+    omni: Option<Omni>,
 }
 
 /// `design` is the contents of `file`, whose folder may have one with the same name that holds
@@ -229,6 +283,10 @@ pub fn load_robot(
     if kind.body.is_some() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
         let extras = file.with_extension("");
+        if let Some(omni) = kind.omni {
+            let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras)?;
+            return Ok(Machine::Kiwi(Box::new(build), Box::new(kiwi)));
+        }
         if design.bolted {
             let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
             return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
@@ -261,7 +319,7 @@ pub struct Episode {
     /// The newest picture and its number, counted from 1.
     pub picture: Option<(u64, Arc<Picture>)>,
     pub table: Option<Table>,
-    /// What lies on the table.
+    /// What lies on the table, or on the floor for a robot that drives to it.
     pub thing: Option<Entity>,
 }
 
@@ -280,10 +338,12 @@ struct Scene {
     stairs: Option<Stairs>,
     way_m: Option<f32>,
     table: Option<Table>,
+    /// A thing on the floor.
+    thing: Option<Transform>,
 }
 
 fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
-    if let Some(arm) = config.machine.arm() {
+    if let Machine::Arm(_, arm) = &config.machine {
         let table = Table::sample(&config.world, config.thing.as_ref(), arm.rest_m(), rng);
         let empty = ArenaConfig {
             obstacle_count: 0,
@@ -298,6 +358,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
             stairs: None,
             way_m: None,
             table: Some(table),
+            thing: None,
         });
     }
     if config.world.course {
@@ -331,8 +392,12 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
             stairs,
             way_m: None,
             table: None,
+            thing: None,
         });
     };
+    if config.machine.kiwi().is_some() && config.world.thing.is_some() {
+        return sample_errand(furnished, config.world.robot_radius_m, rng);
+    }
     let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
     Ok(Scene {
         start: room.start,
@@ -343,7 +408,33 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         room: Some(Arc::new(room)),
         way_m: None,
         table: None,
+        thing: None,
     })
+}
+
+/// A thing on the floor, to bring back to the start.
+fn sample_errand(
+    furnished: &Furnished,
+    radius_m: f32,
+    rng: &mut ChaCha8Rng,
+) -> Result<Scene, String> {
+    for _ in 0..20 {
+        let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+        if let Some(thing) = lies_on_floor(&room, radius_m, rng) {
+            return Ok(Scene {
+                arena: None,
+                start: room.start,
+                heading: room.heading,
+                goal: room.start,
+                stairs: None,
+                room: Some(Arc::new(room)),
+                way_m: None,
+                table: None,
+                thing: Some(thing),
+            });
+        }
+    }
+    Err("found no room with a free way to a thing on the floor: use larger rooms".into())
 }
 
 fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
@@ -356,6 +447,7 @@ fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, 
         stairs: None,
         way_m: Some(course.way_m),
         table: None,
+        thing: None,
     };
     let Some(furnished) = &config.room else {
         let course = Course::slalom(rng)?;
@@ -419,6 +511,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         mut stairs,
         way_m,
         table,
+        thing,
     } = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
@@ -475,7 +568,11 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     }
     let wood = config.arena.obstacle_material.as_ref();
     let wood = wood.expect("set in SimConfig");
-    let thing = table.as_ref().and_then(|t| t.spawn(&mut commands, wood));
+    let on_floor = thing.map(|at| commands.spawn(BodyTree(block(at, wood))).id());
+    let thing = table
+        .as_ref()
+        .and_then(|t| t.spawn(&mut commands, wood))
+        .or(on_floor);
     let computer = &config.layout.computer_name;
     let robot = config.machine.spawn(
         &mut commands,
@@ -508,7 +605,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             ),
             Transform::from_xyz(goal.x, MARKER_HEIGHT_M / 2.0, goal.y),
         ));
-    } else if room.is_none() {
+    } else if room.is_none() || on_floor.is_some() {
         commands.spawn((
             Goal,
             ShapeVisual::new(
@@ -531,7 +628,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         .expect("robot has a circuit");
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
     let macs = match &config.machine {
-        Machine::Wheels(..) | Machine::Arm(..) => config.world.macs,
+        Machine::Wheels(..) | Machine::Arm(..) | Machine::Kiwi(..) => config.world.macs,
         Machine::Legs(_, walker) => walker.macs(),
     };
     circuit.set_workload(Workload::macs(macs));
@@ -541,8 +638,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     }));
     circuit.expose(&weather);
     circuit.warm_up(rate_hz, ambient);
-    if let Some(arm) = config.machine.arm() {
-        circuit.send_command(arm.command(&arm.rest_action()));
+    if let Some(rest) = config.machine.rest_action() {
+        circuit.send_command(config.machine.command(&rest));
     }
     match config.world.picture_px {
         Some((width, height)) => circuit.set_picture_format(PictureFormat {
@@ -554,7 +651,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         None => circuit.set_filming(false),
     }
     // Only the pilot for courses looks for things as small as a mug, and it takes three times as long.
-    let (depth_px, depth_hz) = if config.machine.arm().is_some() {
+    let (depth_px, depth_hz) = if config.machine.at_table() {
         (look::PX, look::RATE_HZ)
     } else if way_m.is_some() || config.world.fine_depth {
         (CAMERA_PX, DEPTH_HZ)
@@ -666,6 +763,15 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
             let imu = config.layout.imu;
             episode.odometry.update(&circuit, base, imu, dt);
         }
+        if let Some(kiwi) = config.machine.kiwi() {
+            let counts = |i: usize| {
+                let drive = config.layout.wheel_drives[i];
+                circuit.state.encoder_counts.get(&drive).copied()
+            };
+            if let (Some(a), Some(b), Some(c)) = (counts(0), counts(1), counts(2)) {
+                kiwi.track(&mut episode.odometry, [a, b, c]);
+            }
+        }
     }
     world.insert_resource(episode);
 }
@@ -726,8 +832,9 @@ impl HeadlessSim {
 /// A robot with joints, in MuJoCo's XML format: one with legs alone on its floor, an arm with its table
 /// and what lies on it.
 pub fn export(config: &EpisodeConfig) -> Result<String, String> {
-    if config.machine.wheel_base().is_some() {
-        return Err("only robots with joints can be exported".into());
+    let robot = &config.machine;
+    if !robot.at_table() && !matches!(robot, Machine::Legs(..)) {
+        return Err("only robots with legs and arms on a table can be exported".into());
     }
     let mut app = headless_app(0);
     app.finish();

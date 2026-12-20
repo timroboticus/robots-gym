@@ -80,27 +80,24 @@ impl Thing {
         }
     }
 
-    fn body(&self, wood: &MaterialSpec) -> BodyDef {
-        let mut body = BodyDef::new(BLOCK, JointDef::Free);
-        body.geoms.push(match self {
-            Thing::Block => GeomDef::solid(BLOCK, Shape::Box(Vec3::splat(BLOCK_M)), wood.clone())
-                .colored(Color::srgb(0.2, 0.45, 0.8)),
-            Thing::Object(objects, i) => {
-                let object = &objects.all[*i];
-                body.name = object.spec.id.clone();
-                // As in furnished rooms.
-                let material = MaterialSpec {
-                    id: object.spec.id.clone(),
-                    density_kg_m3: 0.0,
-                    friction: 0.5,
-                    restitution: 0.0,
-                    roughness: None,
-                    source: "estimate".into(),
-                };
-                let shape = Shape::Mesh(object.mesh.clone());
-                GeomDef::new("object", shape, object.spec.mass_kg, material)
-            }
-        });
+    fn body(&self, pose: Transform, wood: &MaterialSpec) -> BodyDef {
+        let Thing::Object(objects, i) = self else {
+            return block(pose, wood);
+        };
+        let object = &objects.all[*i];
+        // As in furnished rooms.
+        let material = MaterialSpec {
+            id: object.spec.id.clone(),
+            density_kg_m3: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            roughness: None,
+            source: "estimate".into(),
+        };
+        let shape = Shape::Mesh(object.mesh.clone());
+        let mut body = BodyDef::new(&object.spec.id, JointDef::Free).at(pose);
+        let geom = GeomDef::new("object", shape, object.spec.mass_kg, material);
+        body.geoms.push(geom);
         body
     }
 }
@@ -205,6 +202,15 @@ impl Table {
             );
         }
         let (thing, pose) = self.thing.as_ref()?;
-        Some(commands.spawn(BodyTree(thing.body(wood).at(*pose))).id())
+        Some(commands.spawn(BodyTree(thing.body(*pose, wood))).id())
     }
+}
+
+pub fn block(pose: Transform, wood: &MaterialSpec) -> BodyDef {
+    let mut block = BodyDef::new("block", JointDef::Free).at(pose);
+    let shape = Shape::Box(Vec3::splat(BLOCK_M));
+    block
+        .geoms
+        .push(GeomDef::solid("block", shape, wood.clone()).colored(Color::srgb(0.2, 0.45, 0.8)));
+    block
 }

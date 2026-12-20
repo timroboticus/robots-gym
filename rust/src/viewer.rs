@@ -11,6 +11,7 @@ use pyo3::prelude::*;
 
 use crate::arm::{Arm, Grip};
 use crate::episode::{Episode, EpisodeConfig, Machine, act, observe_update, start};
+use crate::kiwi::MOVES;
 use crate::signals;
 
 #[derive(Resource)]
@@ -97,6 +98,7 @@ fn begin(world: &mut World) {
             Machine::Wheels(..) => (0.9, 0.6),
             Machine::Legs(..) => (1.6, 0.7),
             Machine::Arm(..) => (0.75, 0.55),
+            Machine::Kiwi(..) => (1.1, 0.8),
         };
         let camera = ChaseCamera {
             distance_m,
@@ -143,7 +145,7 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
 /// What a person makes an arm do.
 #[derive(Default)]
 struct ByHand {
-    /// Keys turn joints instead of moving the hand.
+    /// Keys turn joints instead of moving the hand. On a robot that drives, they move the hand instead of driving.
     joints: bool,
     tab_down: bool,
     /// Angles and where the hand points, once a person has taken over.
@@ -211,6 +213,38 @@ fn move_by_hand(
     action.copy_from_slice(&arm.action(angles));
 }
 
+/// Keys drive as they do a robot on legs, or move the arm after Tab, while the robot stands. The arm stays as it
+/// was left while it drives.
+fn drive_or_move(
+    arm: &Arm,
+    by_hand: &mut ByHand,
+    keys: &ButtonInput<KeyCode>,
+    dt: f32,
+    action: &mut [f32],
+) {
+    use KeyCode::*;
+    let (moves, angles) = action.split_at_mut(MOVES);
+    let moving_arm = std::mem::take(&mut by_hand.joints);
+    if moving_arm {
+        move_by_hand(arm, by_hand, keys, dt, angles);
+        moves.fill(0.0);
+    } else {
+        move_by_hand(arm, by_hand, &ButtonInput::default(), dt, angles);
+        let axis = |plus: [KeyCode; 2], minus: [KeyCode; 2]| {
+            f32::from(keys.any_pressed(plus)) - f32::from(keys.any_pressed(minus))
+        };
+        let wanted = [
+            axis([ArrowUp, KeyW], [ArrowDown, KeyS]),
+            axis([KeyE; 2], [KeyQ; 2]),
+            axis([ArrowRight, KeyD], [ArrowLeft, KeyA]),
+        ];
+        if wanted != [0.0; MOVES] {
+            moves.copy_from_slice(&wanted);
+        }
+    }
+    by_hand.joints = moving_arm;
+}
+
 /// P pushes the robot over, from another side each time.
 fn shove(world: &mut World, session: &mut Session) {
     let down = world
@@ -270,6 +304,14 @@ fn update(world: &mut World) {
         let tab = keys.pressed(KeyCode::Tab);
         if tab && !std::mem::replace(&mut session.by_hand.tab_down, tab) {
             session.by_hand.joints ^= true;
+            if session.config.machine.kiwi().is_some() {
+                let what = if session.by_hand.joints {
+                    "move the arm"
+                } else {
+                    "drive"
+                };
+                println!("The keys {what}.");
+            }
         }
         session.by_hand.tab_down = tab;
         observe_update(world, &session.config);
@@ -303,12 +345,11 @@ fn update(world: &mut World) {
             let Session {
                 config, by_hand, ..
             } = &mut *session;
-            match config.machine.arm() {
-                Some(arm) => {
-                    let dt = config.updates_per_action as f32 / TIMESTEP_HZ as f32;
-                    move_by_hand(arm, by_hand, keys, dt, &mut action);
-                }
-                None => steer_by_hand(&config.machine, keys, &mut action),
+            let dt = config.updates_per_action as f32 / TIMESTEP_HZ as f32;
+            match &config.machine {
+                Machine::Arm(_, arm) => move_by_hand(arm, by_hand, keys, dt, &mut action),
+                Machine::Kiwi(_, kiwi) => drive_or_move(&kiwi.arm, by_hand, keys, dt, &mut action),
+                machine => steer_by_hand(machine, keys, &mut action),
             }
             act(world, &session.config, &action);
             if let Some(panels) = panels {
@@ -364,5 +405,36 @@ mod tests {
         let turned = hold(&[KeyCode::KeyA], true);
         assert!((turned[0] - closed[0] + 0.5).abs() < 1e-2);
         assert!((turned[1] - closed[1]).abs() < 1e-2);
+    }
+
+    #[test]
+    fn keys_drive_or_move_the_arm() {
+        let robots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/robots_gym/robots");
+        let design = std::fs::read_to_string(robots.join("so101.ron")).unwrap();
+        let design = framework::prelude::JointedDesign::from_ron(&design).unwrap();
+        let extras = robots.join("so101");
+        let (_, arm) =
+            crate::arm::load(&design, Path::new("none"), &parts::catalog(), &extras).unwrap();
+        let mut by_hand = ByHand::default();
+        let mut hold = |keys: &[KeyCode], moves_arm: bool| {
+            by_hand.joints = moves_arm;
+            let mut pressed = ButtonInput::default();
+            keys.iter().for_each(|k| pressed.press(*k));
+            let mut action = [vec![0.0; MOVES], arm.rest_action()].concat();
+            drive_or_move(&arm, &mut by_hand, &pressed, 0.05, &mut action);
+            assert_eq!(by_hand.joints, moves_arm);
+            action
+        };
+        let drives = hold(&[KeyCode::KeyW, KeyCode::KeyQ], false);
+        assert_eq!(drives[..MOVES], [1.0, -1.0, 0.0]);
+        assert_eq!(drives[MOVES..], arm.rest_action());
+        let moves = hold(&[KeyCode::KeyW], true);
+        assert_eq!(moves[..MOVES], [0.0; MOVES]);
+        assert_ne!(moves[MOVES..], arm.rest_action());
+        let drives = hold(&[KeyCode::KeyD], false);
+        assert_eq!(drives[..MOVES], [0.0, 0.0, 1.0]);
+        for (is, left) in drives.iter().zip(&moves).skip(MOVES) {
+            assert!((is - left).abs() < 1e-5, "the arm stays where it was left");
+        }
     }
 }

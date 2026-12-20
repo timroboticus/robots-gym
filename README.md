@@ -26,12 +26,12 @@ Everything other modules and users may rely on. If it's not listed here, it's in
 - `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
   `policy(observations, is_first_step)` gets and returns a batch of one. Arrow keys or WASD take over
   while held (on legs also `Q` and `E`, to step sideways), `H` lights the headlight, `R` restarts the
-  episode, `N` goes to the next one and `V` hides the pictures. An arm has keys of its own, see below.
+  episode, `N` goes to the next one and `V` hides the pictures. `SO101` and `LEKIWI` have keys of their own, see below.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture.
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
-  headlight a third one that switches it on above 0. `HUMANOID` and `SO101` have their own, see below. Take their number from
+  headlight a third one that switches it on above 0. `HUMANOID`, `SO101` and `LEKIWI` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
 ### `WorldConfig`
@@ -209,19 +209,43 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 - `examples/arm.py` has `play`, `watch` and `eval`, which also takes `--policy FILE`.
 - Not modelled: errors in where the camera is mounted, depth errors that neighbouring pixels share, 0.5 to 0.9° of play in the gears, the servos' own protection against overload, and time on their bus.
 
+### An arm that drives
+`LEKIWI` is [LeKiwi](https://github.com/SIGRobotics-UIUC/LeKiwi): the arm above on a base with three omni wheels, which drives in any
+direction and turns at the same time. `robots/lekiwi.ron` lists its parts, and `robots/lekiwi/body.ron` its base (Apache-2.0, see its
+first lines).
+
+- `WorldConfig(robot=LEKIWI, furnished=True, robot_radius_m=0.3)` puts it in a furnished room. It also drives in an arena. `course`,
+  `fallen` and `stairs_m` don't go with it.
+- An action has nine numbers: speed ahead, to the right, and turning to the right, where 1 is 0.2 m/s or 1.05 rad/s, then the six of the
+  arm. All of them from -1 to 1. Where the wheels would have to turn faster than their servos can, it drives slower in the same direction.
+  `SimConfig.rest_action` stands still with the arm as it starts. `arm_action`, `arm_angles`, `arm_hand` and `arm_reach` are about the
+  arm's six joints alone, and `arm_base_m` is where the arm's base is on the robot.
+- It has no IMU: `odometry` comes from its three wheels alone. `images` is what the camera on its front sees, `wrist_images` the one at its
+  hand.
+- `thing="block"` puts a 4 cm wooden block on the floor of the room, 0.8 to 3 m from the start, with a straight way to it that is free.
+  `goal` is then the start. `true_thing_m` is in the frame of the arm's base, as on a table, so it changes while the robot drives.
+- `FetchTask`: bring the thing within 10 cm of the start and let go. Ends with `success`, `tipped`, `power_lost` or `timeout`.
+- `FetchRule(config)`: a scripted rule that does it. It knows from `true_*` signals where the thing and the robot are: a test of driving and
+  grasping, not a controller for a real robot.
+- In the window, W/S drive, A/D turn and Q/E go sideways. After Tab the keys move the arm, as above but without its second mode, and the
+  robot stands. Tab again drives on, and the arm stays as it is.
+- `examples/lekiwi.py` has `play`, `watch` and `eval`.
+- Not modelled: friction in the rollers' bearings, and what the arm's section says.
+
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
-`wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
+`wheel_counts` (left, right) and `goal` (x, z) 2, or 3 (left, back, right) with omni wheels, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
 order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `depth_m` has 32 × 18 distances along
 the depth camera's axis, row by row from the top left (NaN: nothing in range), and 160 × 90 for an arm. Without joints, wheels or depth, their
 signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is
-there only on legs. Signals of an arm are 0 wide on other robots. Positions are in the frame of its base: x to the right, y
+there only on legs. The wheels of `LEKIWI` are not among its joints. Signals of an arm are 0 wide on other robots, and `goal_m`
+exists only on a table. Positions are in the frame of its base: x to the right, y
 up from the table, z back. `hand_m`, `hand_points`, `goal_m` and `true_thing_m` are 3 wide, `true_thing_turn` 4 (a
 quaternion: x, y, z, w) and `true_held` 1; `thing_seen_m` is 4 wide (place, and seconds since it was seen) and `thing_seen_box` 5
-(x and z of the direction across the thing's narrower side, the lengths of that side and of the other one, and its height, m). Those about the
-thing need a `thing`. `images` is N × height × width × 3
-(uint8). The others are 1 wide.
+(x and z of the direction across the thing's narrower side, the lengths of that side and of the other one, and its height, m), both only on a
+table. Those about the thing need a `thing`. `images` is N × height × width × 3
+(uint8), and so is `wrist_images`, which only robots with a second camera have. The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
@@ -231,7 +255,7 @@ thing need a `thing`. `images` is N × height × width × 3
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
-| `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
+| `images`, `wrist_images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot
 
