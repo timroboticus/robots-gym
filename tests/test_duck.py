@@ -1,4 +1,5 @@
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -65,3 +66,18 @@ def test_a_network_of_another_shape_is_refused(tmp_path: Path) -> None:
 def test_falls_and_courses_are_for_the_humanoid() -> None:
     with pytest.raises(ValueError, match="humanoid"):
         WorldConfig(robot=OPEN_DUCK_MINI, fallen=True).build()
+
+
+def test_walks_without_what_it_can_do_without() -> None:
+    def walked_m(broken: str) -> float:
+        world = replace(EMPTY, arena_size_m=8, damage=True, broken_parts=(broken,))
+        sim = VecSim(world.build(), [0])
+        start = sim.signals()["true_position"][0]
+        for _ in range(5 * EMPTY.control_hz):
+            sim.step(np.array([[0.6, 0.0, 0.0]], np.float32))
+        signals = sim.signals()
+        assert signals["true_up"][0, 0] > 0.9
+        return float(np.linalg.norm(signals["true_position"][0] - start))
+
+    assert walked_m("left_hip_yaw drive") > 0.4
+    assert walked_m("left_knee drive") < 0.1

@@ -88,6 +88,10 @@ pub fn load(
         })
     });
     let legs: Vec<Leg> = legs.collect::<Result<_, String>>()?;
+    let known = |name: &&String| legs.iter().any(|l| l.drive == JointedBuild::drive(name));
+    if let Some(name) = gait.walks_without.iter().find(|n| !known(n)) {
+        return Err(format!("`walks_without`: the legs have no joint `{name}`"));
+    }
     let mut stand = PolicyCommand::default();
     for (angle, joint) in stand.iter_mut().zip(&design.joints) {
         *angle = joint.start_rad;
