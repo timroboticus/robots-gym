@@ -189,7 +189,7 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 - Its program finds the thing in the camera's depth picture (160 × 90 distances, 5 times a second, no graphics card needed): `thing_seen_m` is the
   middle and how many seconds ago it was seen, and `thing_seen_box` the box around it. Both stay as they were while the arm
   hides a part of the thing, such as when it holds it, and are NaN before the first time. The error for the block is 2 mm in the
-  middle and 5 mm at most. The camera never takes colour pictures, whatever `picture_px` is.
+  middle and 5 mm at most, for a baseball 7 and 10 mm. The camera never takes colour pictures, whatever `picture_px` is.
 - An action is one angle per joint, in the order of the robot file: -1 to 1 spans what the joint can do, and the last one opens the gripper.
   A program on the computer turns the joints there no faster than their `max_speed_rad_s`. Zeros are therefore the middle of
   every range; `SimConfig.rest_action` keeps the arm as it starts.
@@ -201,6 +201,7 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 - `PickTask`: bring the thing within 3 cm of `goal_m`, on the table and let go. Ends with `success`, `dropped` (off the table),
   `power_lost` or `timeout`.
 - `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it with what the robot measures and sees, or with `place=False` only lifts.
+  On 50 unseen tables it placed the block 50 times, `baseball` 48, `clock_alarm` 32 and `clock` 26 times: high things fall over.
 - `ArmPolicy(config, file)`: a network from `go-task arm:train` in training, as `observations -> actions` for `PickTask`, with its `macs`.
 - `python -m robots_gym.practice OUT.json --robot so101` writes arm, table and block in MuJoCo's format, to practise in another
   simulator. `SimConfig.practice()` returns the same, with `hand` and `reach_m`.
