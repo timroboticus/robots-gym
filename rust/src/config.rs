@@ -9,6 +9,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::course::ARENA_M;
 use crate::episode::{EpisodeConfig, Furnished, RobotLayout, export, load_robot};
 use crate::places::Place;
 use crate::signals;
@@ -35,6 +36,7 @@ pub struct Settings {
     pub fallen: bool,
     pub fallen_where: String,
     pub stairs_m: Option<(f32, f32)>,
+    pub course: bool,
     pub lighting: Option<Vec<String>>,
     pub room_size_m: (f32, f32),
     pub robot_radius_m: f32,
@@ -95,6 +97,20 @@ impl SimConfig {
             .is_some_and(|(width, height)| width < 32 || height < 18)
         {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
+        }
+        if world.course {
+            let problem = if matches!(machine, crate::episode::Machine::Wheels(..)) {
+                Some("`course` is for robots with legs".to_string())
+            } else if world.stairs_m.is_some() || world.fallen {
+                Some("`course` goes neither with `stairs_m` nor with `fallen`".to_string())
+            } else if objects.is_none() && world.arena_size_m < ARENA_M {
+                Some(format!("a course needs an arena of at least {ARENA_M} m"))
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(PyValueError::new_err(problem));
+            }
         }
         let place = Place::ALL
             .into_iter()

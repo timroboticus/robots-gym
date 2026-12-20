@@ -3,7 +3,6 @@
 use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 
 use bevy::app::Main;
 use bevy::prelude::*;
@@ -15,9 +14,10 @@ use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
 use crate::config::Settings;
+use crate::course::{Course, spawn_post, tags};
 use crate::explored::Explored;
 use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
-use crate::walker::{self, DEPTH_PX, Walker};
+use crate::walker::{self, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
@@ -26,8 +26,8 @@ pub const SETTLE_UPDATES: usize = 12;
 /// A robot and what moves it.
 #[derive(Clone)]
 pub enum Machine {
-    Wheels(Box<RobotBuild>, Wheeled),
-    Legs(Box<JointedBuild>, Walker),
+    Wheels(Box<RobotBuild>, Box<Wheeled>),
+    Legs(Box<JointedBuild>, Box<Walker>),
 }
 
 impl Machine {
@@ -209,12 +209,12 @@ pub fn load_robot(
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
         let extras = file.with_extension("");
         let (build, walker) = walker::load(&design, bodies, &catalog, &extras)?;
-        return Ok(Machine::Legs(Box::new(build), walker));
+        return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
     }
     let design = RobotDesign::from_ron(design).map_err(wrong)?;
     let build = build_robot(&design, &catalog).map_err(|r| r.to_string())?;
     let wheeled = Wheeled::new(&build, settings.max_steer)?;
-    Ok(Machine::Wheels(Box::new(build), wheeled))
+    Ok(Machine::Wheels(Box::new(build), Box::new(wheeled)))
 }
 
 /// The running episode in a simulated world.
@@ -231,6 +231,8 @@ pub struct Episode {
     /// The room, if it is furnished.
     pub room: Option<Arc<RoomLayout>>,
     pub stairs: Option<Stairs>,
+    /// Shortest way to the post of a course.
+    pub way_m: Option<f32>,
     /// The newest picture and its number, counted from 1.
     pub picture: Option<(u64, Arc<Picture>)>,
 }
@@ -248,9 +250,13 @@ struct Scene {
     heading: f32,
     goal: Vec2,
     stairs: Option<Stairs>,
+    way_m: Option<f32>,
 }
 
 fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+    if config.world.course {
+        return sample_course(config, rng);
+    }
     let Some(furnished) = &config.room else {
         let (mut arena, heading, mut goal) = sample_arena(config, rng)?;
         let stairs = config.world.stairs_m.map(|rise| {
@@ -277,6 +283,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
             heading,
             goal,
             stairs,
+            way_m: None,
         });
     };
     let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
@@ -287,7 +294,37 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         arena: None,
         stairs: room.platform.clone(),
         room: Some(Arc::new(room)),
+        way_m: None,
     })
+}
+
+fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+    let scene = |course: Course, arena, room| Scene {
+        arena,
+        room,
+        start: course.start,
+        heading: course.heading,
+        goal: course.post,
+        stairs: None,
+        way_m: Some(course.way_m),
+    };
+    let Some(furnished) = &config.room else {
+        let course = Course::slalom(rng)?;
+        let empty = ArenaConfig {
+            obstacle_count: 0,
+            ..config.arena.clone()
+        };
+        let mut arena = ArenaLayout::generate(0, &empty)?;
+        arena.obstacles = course.blocks.clone();
+        return Ok(scene(course, Some(arena), None));
+    };
+    for _ in 0..20 {
+        let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+        if let Some(course) = Course::in_room(&room, rng) {
+            return Ok(scene(course, None, Some(Arc::new(room))));
+        }
+    }
+    Err("found no room with a place far enough for the post: use larger rooms".into())
 }
 
 /// An arena, the robot's heading in it, and a goal.
@@ -331,6 +368,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         heading,
         goal,
         mut stairs,
+        way_m,
     } = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
@@ -391,7 +429,10 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         fall.as_ref().map(|f| &f.posture),
         computer,
     );
-    if config.world.marker {
+    if way_m.is_some() {
+        let wood = config.arena.obstacle_material.as_ref();
+        spawn_post(goal, &mut commands, wood.expect("set in SimConfig"));
+    } else if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
             length: MARKER_HEIGHT_M,
@@ -451,6 +492,9 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         height: DEPTH_PX.1,
         rate_hz: DEPTH_HZ,
     });
+    if way_m.is_some() {
+        circuit.look_for_tags(tags(goal), TagFormat::default());
+    }
     if let Some(battery) = config.layout.battery {
         let name = config.machine.netlist().name(battery).to_string();
         circuit.set_battery_soc(&name, soc);
@@ -466,14 +510,15 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             .map(|r| Explored::new(r, config.world.robot_radius_m)),
         room,
         stairs,
+        way_m,
         picture: None,
     });
     Ok(())
 }
 
-/// What the robot's program is doing, as a [`Mode`](crate::walker::Mode).
+/// What the robot's program tells about itself.
 #[derive(Component)]
-pub struct Doing(pub Arc<AtomicU8>);
+pub struct Doing(pub Arc<Shared>);
 
 /// Marks the goal's visual.
 #[derive(Component)]
@@ -605,7 +650,7 @@ pub fn export(config: &EpisodeConfig) -> Result<(String, &Walker), String> {
         &mut commands,
         &walker.plain,
         Transform::IDENTITY,
-        walker.clone(),
+        (**walker).clone(),
     );
     world.flush();
     let text = export_mjcf(world)?;

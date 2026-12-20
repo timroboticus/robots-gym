@@ -125,7 +125,20 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |r, out| {
             if let Some(out) = out.first_mut() {
                 let doing = r.world.get::<Doing>(r.episode.robot);
-                *out = doing.map_or(0.0, |d| f32::from(d.0.load(Ordering::Relaxed)));
+                *out = doing.map_or(0.0, |d| f32::from(d.0.mode.load(Ordering::Relaxed)));
+            }
+        },
+    ),
+    // Where it believes that the post of a course is: to the right (rad), how far, and how long ago
+    // it saw it. `NaN` before the first time.
+    (
+        "tag",
+        |config| if config.world.course { 3 } else { 0 },
+        |r, out| {
+            if let Some(doing) = r.world.get::<Doing>(r.episode.robot) {
+                for (out, value) in out.iter_mut().zip(&doing.0.post) {
+                    *out = f32::from_bits(value.load(Ordering::Relaxed));
+                }
             }
         },
     ),
@@ -210,7 +223,9 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |r, out| {
             let at = r.pose.translation.xz();
             out[0] = match (&r.episode.room, &r.config.room) {
-                (Some(room), Some(furnished)) => room.distance_to_target(at, &furnished.objects),
+                (Some(room), Some(furnished)) if r.episode.way_m.is_none() => {
+                    room.distance_to_target(at, &furnished.objects)
+                }
                 _ => at.distance(r.episode.goal),
             };
         },
@@ -221,6 +236,12 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |r, out| out[0] = f32::from(r.episode.collided),
     ),
     ("touching_s", |_| 1, |r, out| out[0] = r.episode.touching_s),
+    // Shortest way to the post of a course, from the start.
+    (
+        "true_way_m",
+        |_| 1,
+        |r, out| out[0] = r.episode.way_m.unwrap_or(0.0),
+    ),
     // Share of the floor that it can get to.
     (
         "true_explored",

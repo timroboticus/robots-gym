@@ -1,6 +1,7 @@
 //! Python bindings: many headless simulations stepped in parallel, and a viewer for one.
 
 mod config;
+mod course;
 mod episode;
 mod explored;
 mod places;

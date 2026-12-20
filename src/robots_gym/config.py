@@ -65,6 +65,10 @@ class WorldConfig:
     """Range of the height of steps, for a flight of stairs ahead of the robot, up and down again,
     with the goal behind it. Needs an arena of at least 12 m. In a furnished room, the steps lead to
     a platform against a wall."""
+    course: bool = False
+    """An agility course for a robot with legs: a post with printed tags that it has to find and get
+    to. In an arena (at least 10 m), behind rows of obstacles with gaps of 0.8 to 1.2 m. In a
+    furnished room, at least 3 m away. `signals["tag"]` says where the robot believes it is."""
     lighting: tuple[str, ...] | None = None
     """Kinds of light to draw from, out of `LIGHTING`. By default all of them for a robot with a
     camera; without one, light makes no difference."""

@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
-use engine::bevy::math::{Quat, Vec3};
+use engine::bevy::math::{Quat, Vec2, Vec3};
 use engine::prelude::*;
 use framework::prelude::*;
 use rand::Rng;
@@ -22,6 +22,8 @@ const ACTION_RAD: f32 = 0.25;
 /// How the rest was trained: `getup.py`, `copy_stairs.py` and `roam.py` in the training module.
 const FRAMES: usize = 5;
 const GETUP_RAD: f32 = 0.5;
+/// Actions beyond this are for holding the elbows against their stops.
+const MOST: f32 = 8.0;
 /// If it isn't up by then, it tries another way.
 const GETUP_S: f32 = 5.0;
 const WAYS: usize = 4;
@@ -32,6 +34,15 @@ const PILOT_FRAMES: usize = 3;
 /// The pilot sees every other row and column.
 const PILOT_PIXELS: usize = DEPTH_PIXELS / 4;
 const PILOT_ROW: usize = PILOT_PIXELS + 10;
+
+/// On a course it also gets where the post is: sine and cosine to the right, distance, time since it
+/// saw it, and whether it ever did.
+const COURSE_ROW: usize = PILOT_ROW + 5;
+const COURSE_FAR_M: f32 = 5.0;
+const COURSE_AGO_S: f32 = 5.0;
+
+/// With `legs.bin`, which was trained by `legs.py`.
+const LEGS_FULL: [f32; 3] = [1.0, 1.5, 0.5];
 
 /// It climbs by this many pictures, this far apart: it can't see what is at its feet by now.
 const STAIRS_PICTURES: usize = 4;
@@ -129,6 +140,8 @@ struct Extras {
     getup: Option<Network>,
     stairs: Option<Network>,
     pilot: Option<Network>,
+    course: Option<Network>,
+    legs: Option<Network>,
 }
 
 #[derive(Clone)]
@@ -150,6 +163,34 @@ pub enum Mode {
     GettingUp,
     /// Like walking, with its eyes on the steps.
     Climbing,
+}
+
+/// What the program tells about itself while it runs.
+pub struct Shared {
+    /// As a [`Mode`].
+    pub mode: AtomicU8,
+    /// Bits of where it believes the post is: rad to the right, m and seconds ago.
+    pub post: [AtomicU32; 3],
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            mode: AtomicU8::new(0),
+            post: [0; 3].map(|_| AtomicU32::new(f32::NAN.to_bits())),
+        }
+    }
+}
+
+/// Where it was and looked at some moment, in its own reckoning: x ahead and y to the left of where
+/// it started.
+#[derive(Clone)]
+struct Moment {
+    time_s: f32,
+    at: Vec2,
+    left_rad: f32,
+    /// Turns a direction as its camera sees it to one that is level and ahead along -Z.
+    view: Quat,
 }
 
 #[derive(Clone)]
@@ -178,7 +219,16 @@ pub struct Walker {
     /// Ahead and turning right, then the head to the right and up.
     pilot_wish: [f32; 4],
     pilot_next_s: f32,
-    doing: Arc<AtomicU8>,
+    /// Whether the pilot goes to the post.
+    on_course: bool,
+    roams: bool,
+    track: VecDeque<Moment>,
+    /// Speed ahead and to the left that it last asked of its legs.
+    asked_mps: Vec2,
+    /// The post, reckoned like `track`, and when it last saw it.
+    post: Option<(Vec2, f32)>,
+    tags_s: f32,
+    doing: Arc<Shared>,
     /// File of the policy that walks.
     pub walking: PathBuf,
     /// The robot without looks, so that it collides as plain boxes and cylinders.
@@ -186,20 +236,23 @@ pub struct Walker {
 }
 
 impl Walker {
-    /// Ahead, turning right, to the right, whether it finds its own way, and the head to the right
+    /// Ahead, turning right, to the right, whether it finds its own way (above 0) or goes to the post
+    /// (below 0), and the head to the right
     /// and up, from where it rests.
     pub const ACTIONS: usize = 6;
 
     pub fn macs(&self) -> f64 {
-        let pilot = self.extras.pilot.as_ref().map_or(0.0, Network::macs);
+        let macs = |network: &Option<Network>| network.as_ref().map_or(0.0, Network::macs);
+        let pilot = macs(&self.extras.pilot).max(macs(&self.extras.course));
+        let walking = self.network.macs() + macs(&self.extras.legs);
         let getup = self.extras.getup.as_ref().map_or(0.0, Network::macs);
         let stairs = self.extras.stairs.as_ref().map_or(0.0, Network::macs);
         // Only one of them moves the joints at a time.
-        self.network.macs().max(getup).max(stairs) + pilot * f64::from(PILOT_HZ / RATE_HZ)
+        walking.max(getup).max(stairs) + pilot * f64::from(PILOT_HZ / RATE_HZ)
     }
 
     /// A copy for a new robot, and where to read what that one is doing.
-    pub fn launch(&self) -> (Self, Arc<AtomicU8>) {
+    pub fn launch(&self) -> (Self, Arc<Shared>) {
         let mut own = self.clone();
         own.doing = Arc::default();
         let doing = own.doing.clone();
@@ -236,7 +289,7 @@ impl Walker {
         if matches!(mode, Mode::Fallen | Mode::GettingUp) {
             self.last_action.fill(0.0);
         }
-        self.doing.store(mode as u8, Ordering::Relaxed);
+        self.doing.mode.store(mode as u8, Ordering::Relaxed);
     }
 
     /// Whether `calm` has held for `seconds`.
@@ -334,6 +387,8 @@ pub fn load(
                 count,
             )?,
             pilot: trained("pilot.bin", PILOT_FRAMES * PILOT_ROW, 4)?,
+            course: trained("course.bin", PILOT_FRAMES * COURSE_ROW, 4)?,
+            legs: trained("legs.bin", FRAMES * (9 + 3 * count), count)?,
         },
         joints,
         head,
@@ -352,6 +407,12 @@ pub fn load(
         pilot_frames: VecDeque::new(),
         pilot_wish: [0.0; 4],
         pilot_next_s: 0.0,
+        on_course: false,
+        roams: false,
+        track: VecDeque::new(),
+        asked_mps: Vec2::ZERO,
+        post: None,
+        tags_s: -1.0,
         doing: Arc::default(),
         walking: folder.join("policy.bin"),
         plain,
@@ -478,16 +539,83 @@ impl Walker {
 
     fn steer(&mut self, io: &ProgramIo, body: &Body) -> [f32; 3] {
         let asked: [f32; 4] = std::array::from_fn(|i| io.operator[i].clamp(-1.0, 1.0));
-        if asked[3] > 0.0 {
+        self.roams = asked[3] > 0.0;
+        if asked[3] != 0.0 {
+            let on_course = asked[3] < 0.0;
+            if on_course != self.on_course {
+                self.pilot_frames.clear();
+            }
+            self.on_course = on_course;
             return self.find_way(io, body);
         }
+        self.on_course = false;
         self.pilot_frames.clear();
         [asked[0], asked[1], asked[2]]
     }
 
-    /// The pilot's wish, from the last few depth pictures.
+    /// Keeps count of where it goes, and of where the post must be by now.
+    fn reckon(&mut self, io: &ProgramIo, body: &Body) {
+        let now = io.time_s;
+        let (mut at, mut left_rad) = (Vec2::ZERO, 0.0);
+        if let Some(last) = self.track.back() {
+            let dt = now - last.time_s;
+            let spin: f32 = body.gyro.iter().zip(&body.up).map(|(g, u)| g * u).sum();
+            left_rad = last.left_rad + spin * dt;
+            at = last.at + Vec2::from_angle(left_rad).rotate(self.asked_mps) * dt;
+        }
+        let view = body.view();
+        self.track.push_back(Moment {
+            time_s: now,
+            at,
+            left_rad,
+            view,
+        });
+        while self.track.len() > 10 {
+            self.track.pop_front();
+        }
+        let tags = self.camera.as_ref().and_then(|c| io.tags(c));
+        if let Some(tags) = tags.filter(|t| t.taken_s > self.tags_s) {
+            self.tags_s = tags.taken_s;
+            let away = |m: &&Moment| (m.time_s - tags.taken_s).abs();
+            let then = self.track.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+            let then = then.expect("has one by now");
+            let nearest = tags.seen.iter().map(|t| t.position_m);
+            if let Some(tag) = nearest.min_by(|a, b| a.length().total_cmp(&b.length())) {
+                let level = then.view * (tag + Vec3::new(0.0, 0.0, -EYE_AHEAD_M));
+                let off = Vec2::new(-level.z, -level.x);
+                // The tag is on the post's surface.
+                let off = off + off.normalize_or_zero() * crate::course::POST_M.x / 2.0;
+                let post = then.at + Vec2::from_angle(then.left_rad).rotate(off);
+                self.post = Some((post, tags.taken_s));
+            }
+        }
+        let told = self.post_now(now).unwrap_or([f32::NAN; 3]);
+        for (bits, value) in self.doing.post.iter().zip(told) {
+            bits.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// To the right (rad), how far, and how long ago it saw it.
+    fn post_now(&self, now: f32) -> Option<[f32; 3]> {
+        let ((post, seen_s), here) = (self.post?, self.track.back()?);
+        let off = Vec2::from_angle(-here.left_rad).rotate(post - here.at);
+        Some([-off.to_angle(), off.length(), now - seen_s])
+    }
+
     fn find_way(&mut self, io: &ProgramIo, body: &Body) -> [f32; 3] {
-        let Some(pilot) = &self.extras.pilot else {
+        let post = self.on_course.then(|| self.post_now(io.time_s));
+        if let Some(Some([_, far_m, _])) = post
+            // Its reckoning may be off by a little.
+            && far_m < crate::course::THERE_M - 0.1
+        {
+            return [0.0; 3];
+        }
+        let pilot = if self.on_course {
+            &self.extras.course
+        } else {
+            &self.extras.pilot
+        };
+        let Some(pilot) = pilot else {
             return [0.0; 3];
         };
         if self.pilot_frames.is_empty() {
@@ -504,6 +632,17 @@ impl Walker {
             row.push(body.gyro[2]);
             row.extend(self.pilot_wish);
             row.extend(body.head);
+            match post {
+                None => {}
+                Some(None) => row.extend([0.0, 0.0, 0.0, 1.0, 0.0]),
+                Some(Some([right, far_m, ago_s])) => row.extend([
+                    right.sin(),
+                    right.cos(),
+                    (far_m / COURSE_FAR_M).min(1.0),
+                    (ago_s / COURSE_AGO_S).min(1.0),
+                    1.0,
+                ]),
+            }
             let wish = pilot.run(remember(&mut self.pilot_frames, row, PILOT_FRAMES));
             self.pilot_wish = std::array::from_fn(|i| wish[i].clamp(-1.0, 1.0));
             self.pilot_wish[0] = self.pilot_wish[0].max(-0.5);
@@ -513,17 +652,43 @@ impl Walker {
     }
 
     fn walk(&mut self, wish: [f32; 3], body: &Body) {
-        let [mut ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * FULL[i]);
-        if right_turn.abs() > 0.1 && ahead.abs() < TURNING_MPS {
+        // The pilot that roams learned with the designers' policy alone.
+        let legs = self.extras.legs.as_ref().filter(|_| !self.roams);
+        let full = if legs.is_some() { LEGS_FULL } else { FULL };
+        let [mut ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * full[i]);
+        if legs.is_none() && right_turn.abs() > 0.1 && ahead.abs() < TURNING_MPS {
             ahead = TURNING_MPS.copysign(ahead);
         }
-        let mut seen = vec![ahead, -right, -right_turn];
+        self.asked_mps = Vec2::new(ahead, -right);
+        // It falls if asked for more than it knows.
+        let known = ahead.clamp(-FULL[0], FULL[0]);
+        let mut seen = vec![known, -right, -right_turn];
         seen.extend(body.gyro);
         seen.extend(body.up.map(|u| -u));
         seen.extend(&body.angles);
         seen.extend(&body.speeds);
         seen.extend(&self.last_action);
-        self.last_action = self.network.run(seen);
+        let mut action = self.network.run(seen);
+        if let Some(legs) = legs {
+            let row = self.senses([ahead, -right, -right_turn], body);
+            let more = legs.run(remember(&mut self.frames, row, FRAMES));
+            action.iter_mut().zip(more).for_each(|(a, m)| *a += m);
+        } else {
+            self.frames.clear();
+        }
+        self.last_action = action;
+    }
+
+    /// A row of what the networks that climb and correct the walk remember.
+    fn senses(&self, wish: [f32; 3], body: &Body) -> Vec<f32> {
+        let mut row = wish.to_vec();
+        row.extend(body.gyro);
+        row.extend(body.up.map(|u| -u));
+        row.extend(&body.angles);
+        row.extend(body.speeds.iter().map(|s| s * 0.05));
+        // Walking leaves far larger ones behind.
+        row.extend(self.last_action.iter().map(|a| a.clamp(-MOST, MOST)));
+        row
     }
 
     fn look(&mut self, io: &ProgramIo, body: &Body) {
@@ -558,13 +723,8 @@ impl Walker {
             return;
         };
         let [ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * FULL[i]);
-        let mut row = vec![ahead, -right, -right_turn];
-        row.extend(body.gyro);
-        row.extend(body.up.map(|u| -u));
-        row.extend(&body.angles);
-        row.extend(body.speeds.iter().map(|s| s * 0.05));
-        // Walking leaves far larger ones behind.
-        row.extend(self.last_action.iter().map(|a| a.clamp(-8.0, 8.0)));
+        let row = self.senses([ahead, -right, -right_turn], body);
+        self.asked_mps = Vec2::new(ahead, -right);
         let mut seen = remember(&mut self.frames, row, FRAMES);
         for i in 0..STAIRS_PICTURES {
             let then = newest + 1e-3 - STAIRS_AGO_S * i as f32;
@@ -574,7 +734,7 @@ impl Walker {
         }
         self.last_action = stairs.run(seen);
         for action in &mut self.last_action {
-            *action = action.clamp(-8.0, 8.0);
+            *action = action.clamp(-MOST, MOST);
         }
     }
 
@@ -621,11 +781,18 @@ fn for_pilot(picture: &[f32]) -> Vec<f32> {
 
 /// Whether flat ground ahead of it lies a step higher or lower than flat ground nearer by. Heights
 /// themselves are no use: they are off by centimetres while it sways.
+impl Body {
+    /// Turns what its camera sees to a frame that is level, with -Z ahead and x to the right.
+    fn view(&self) -> Quat {
+        let [ahead, left, up] = self.up;
+        let level = Quat::from_rotation_arc(Vec3::new(-left, up, -ahead).normalize(), Vec3::Y);
+        level * Quat::from_rotation_y(self.head[0]) * Quat::from_rotation_x(self.head[1])
+    }
+}
+
 fn sees_step(distances_m: &[f32], body: &Body) -> bool {
     let (width, height) = (DEPTH_PX.0 as usize, DEPTH_PX.1 as usize);
-    let [ahead, left, up] = body.up;
-    let level = Quat::from_rotation_arc(Vec3::new(-left, up, -ahead).normalize(), Vec3::Y);
-    let turn = level * Quat::from_rotation_y(body.head[0]) * Quat::from_rotation_x(body.head[1]);
+    let turn = body.view();
     let across = |i: usize, n: usize| (2 * i + 1) as f32 / n as f32 - 1.0;
     let place = |column: usize, row: usize| {
         let (x, y) = (across(column, width), across(row, height));
@@ -679,12 +846,16 @@ impl Program for Walker {
 
     fn reset(&mut self) {
         self.switch(Mode::Walking, 0.0);
+        self.track.clear();
+        self.post = None;
     }
 
     fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
         self.head_aim = [io.operator[4], io.operator[5]].map(|a| a.clamp(-1.0, 1.0));
         if let Some(body) = self.measure(io) {
             self.look(io, &body);
+            self.reckon(io, &body);
+            self.asked_mps = Vec2::ZERO;
             self.decide(&body, io.time_s);
             match self.mode {
                 Mode::Walking => {
@@ -713,7 +884,13 @@ impl Program for Walker {
             }
             _ => ACTION_RAD,
         };
+        let corrected = self.mode == Mode::Walking && !self.frames.is_empty();
         for ((out, action), joint) in command.iter_mut().zip(&self.last_action).zip(&self.joints) {
+            let action = if corrected {
+                action.clamp(-MOST, MOST)
+            } else {
+                *action
+            };
             *out = action * scale + joint.start;
             if self.mode == Mode::GettingUp {
                 *out = out.clamp(joint.reach.0, joint.reach.1);

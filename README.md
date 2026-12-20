@@ -54,6 +54,8 @@ robot with legs, so that it starts lying somehow. `fallen_where` says what is ar
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
 at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.
+`course=True` is an agility course for robots with legs: a post with printed tags that the robot has to find and get to. In an arena
+(at least 10 m) it stands behind rows of obstacles with gaps of 0.8 to 1.2 m, in a furnished room at least 3 m away.
 
 `build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
@@ -139,11 +141,12 @@ python -m robots_gym.get humanoid   # into ~/.cache/robots, or --folder FOLDER
 They are not part of this package: the body is CC-BY-SA-4.0 and the policy MIT (`CREDITS.txt`). With
 another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 
-- Actions are walking ahead (1 is 0.5 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s),
-  above 0 to let it find its own way, which makes it ignore the first three, and turning its head to the right and
+- Actions are walking ahead (1 is 1 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s),
+  finding its own way (above 0 it roams, below 0 it goes to the post of a course), which makes it ignore the first three, and turning its head to the right and
   up. At 0 the head looks ahead and 30° down. In the window, I/J/K/L move it.
   The policy turns them into 22 joint angles, 25 times per second of simulated time, whatever `control_hz`.
-- It hardly turns on the spot, so it takes steps in a small circle instead.
+- Corrections of ours (`legs.bin`) make its walk faster and let it turn on the spot. Without that file, 1 means 0.5 m/s and it
+  takes steps in a small circle instead.
 - Its head turns 90° to both sides, and from 60° down to 30° up. Two servos turn it, ball bearings and brackets
   carry it, and a guard on the trunk takes the blow in a fall.
 - It has a RealSense D435i on its head: colour pictures, and depth (`depth_m`) from 0.3 to 3 m.
@@ -153,9 +156,9 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   its head looks down by itself. It is made for steps of up to 12 cm;
   [training](https://github.com/timroboticus/training) has the results.
 - For getting up and climbing, its motors may use up to 12 and 8 N·m instead of 4 and 6.
-- Getting up, climbing and finding its way are three networks of ours, trained with
+- Those corrections, getting up, climbing, roaming and running a course are five networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
-  (`robots/humanoid/getup.bin`, `stairs.bin` and `pilot.bin`). A robot file without such a folder only walks.
+  (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`). A robot file without such a folder only walks.
 - It can't use its hands, see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
@@ -166,7 +169,7 @@ Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_pos
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
 order (NaN while its drive is off). `depth_m` has 32 × 18 distances along the depth camera's axis, row by row from
-the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
+the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and so is `tag` without a course (NaN: not seen yet). `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
@@ -174,7 +177,7 @@ the top left (NaN: nothing in range). Without joints, wheels or depth, their sig
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
-| `depth_m` | `mode` (what its program does) | `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
+| `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot

@@ -235,7 +235,7 @@ def test_humanoid_walks_where_it_is_told() -> None:
     end = sim.signals()
     walked = np.linalg.norm(end["true_position"] - start["true_position"], axis=1)
     assert (end["true_up"] > 0.9).all()
-    assert 3.0 < walked[0] < 5.0
+    assert 5.0 < walked[0] < 8.0
     assert walked[1] < 0.1
     assert walked[2] < 1.0
 
@@ -274,3 +274,29 @@ def test_humanoid_gets_up() -> None:
         modes.append(sim.signals()["mode"][:, 0])
     assert (np.array(modes) == 2).any(axis=0).all(), "all have to get up"
     assert (sim.signals()["true_up"] > 0.9).sum() >= 7
+
+
+@pytest.mark.skipif(
+    not (bodies_folder() / "humanoid").exists(),
+    reason="needs python -m robots_gym.get humanoid",
+)
+def test_humanoid_remembers_the_post_of_a_course() -> None:
+    world = WorldConfig(robot=HUMANOID, arena_size_m=10.0, picture_px=None, course=True)
+    sim = VecSim(world.build(), list(range(16)))
+    for step in range(12 * world.control_hz):
+        # Looks to all sides while it stands.
+        action = np.zeros((16, 6), np.float32)
+        action[:, 4] = np.sin(step / world.control_hz)
+        action[:, 5] = 0.4
+        sim.step(action)
+    signals = sim.signals()
+    right, far, _ = signals["tag"].T
+    off = signals["goal"] - signals["true_position"][:, [0, 2]]
+    heading = signals["true_heading"][:, 0]
+    to = np.arctan2(-off[:, 0], -off[:, 1]) - heading
+    wrong = np.abs((-right - to + np.pi) % (2 * np.pi) - np.pi)
+    found = np.isfinite(far)
+    assert found.sum() >= 3
+    assert (wrong[found] < 0.2).all()
+    assert (np.abs(far - np.linalg.norm(off, axis=1))[found] < 0.4).all()
+    assert (signals["true_way_m"] > 2).all()
