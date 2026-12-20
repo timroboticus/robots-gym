@@ -84,10 +84,7 @@ def _on_floor(signals: Signals, place: Array) -> Array:
     return signals["true_position"][:, [0, 2]] + turned
 
 
-BLOCK_M = 0.04
-
-
-class _ArmAlone:
+class ArmAlone:
     """What `PickRule` needs to know of the arm."""
 
     def __init__(self, config: SimConfig) -> None:
@@ -137,7 +134,7 @@ class _Fetch:
         rest = config.rest_action
         assert rest is not None
         self.arm = rest[MOVES:]
-        self.pick = PickRule(_ArmAlone(config), place=False)  # type: ignore[arg-type]
+        self.pick = PickRule(ArmAlone(config), place=False)  # type: ignore[arg-type]
         self.picking = False
         self.step = "go"
         self.since_s = 0.0
@@ -216,10 +213,18 @@ class _Fetch:
             "goal_m": np.zeros((1, 3)),
             # It has no camera that measures distances.
             "thing_seen_m": np.array([[*signals["true_thing_m"][0], 0.0]]),
-            "thing_seen_box": np.array([[*side, *[BLOCK_M] * 3]]),
+            "thing_seen_box": np.array([self._box(side)]),
         }
         self.arm = self.pick(signals, np.array([not self.picking]))[0].tolist()
         self.picking = True
+
+    def _box(self, side: list[float]) -> list[float]:
+        size = self.config.true_thing_size_m
+        assert size is not None
+        wide, high, deep = size
+        if wide <= deep:
+            return [*side, wide, deep, high]
+        return [side[1], -side[0], deep, wide, high]
 
     def _lift(self, dt: float, fingers: float = SHUT_RAD) -> None:
         self.aim[1] += self.LOWER_MPS * dt

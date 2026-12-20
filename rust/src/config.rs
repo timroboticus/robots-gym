@@ -39,6 +39,7 @@ pub struct Settings {
     pub floor_friction: Option<(f32, f32)>,
     pub marker: bool,
     pub picture_px: Option<(u32, u32)>,
+    pub picture_hz: Option<f32>,
     pub fallen: bool,
     pub fallen_where: String,
     pub stairs_m: Option<(f32, f32)>,
@@ -139,13 +140,14 @@ impl SimConfig {
         {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
         }
+        let fastest_hz = control_hz as f32;
+        if (world.picture_hz).is_some_and(|hz| !(hz > 0.0 && hz <= fastest_hz)) {
+            let message = format!("`picture_hz` must be above 0 and at most {control_hz}");
+            return Err(PyValueError::new_err(message));
+        }
         if machine.kiwi().is_some() {
             let problem = if world.course || world.fallen || world.stairs_m.is_some() {
                 Some("`course`, `fallen` and `stairs_m` are for robots with legs".to_string())
-            } else if world.thing.as_ref().is_some_and(|thing| thing != BLOCK) {
-                Some(format!(
-                    "a robot that drives can only get `{BLOCK}` as its `thing`"
-                ))
             } else if world.thing.is_some() && !world.furnished {
                 Some("a robot that drives gets its `thing` in a furnished room".to_string())
             } else {
@@ -336,6 +338,12 @@ impl SimConfig {
     fn arm_base_m(&self) -> Option<[f32; 3]> {
         let kiwi = self.inner.machine.kiwi();
         kiwi.map(|k| k.arm_base_m().to_array())
+    }
+
+    /// Width, height and depth of the `thing`, which the robot doesn't know. `None` without one.
+    #[getter]
+    fn true_thing_size_m(&self) -> Option<[f32; 3]> {
+        self.inner.thing.as_ref().map(|t| t.size().to_array())
     }
 
     /// Of an arm, also one that a robot carries: the action that turns its joints to these angles.

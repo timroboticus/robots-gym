@@ -21,7 +21,7 @@ use crate::explored::Explored;
 use crate::kiwi::{self, Kiwi, Omni, lies_on_floor};
 use crate::look;
 use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
-use crate::table::{Table, Thing, block};
+use crate::table::{Table, Thing};
 use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
@@ -420,7 +420,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         });
     };
     if config.machine.kiwi().is_some() && config.world.thing.is_some() {
-        return sample_errand(furnished, config.world.robot_radius_m, rng);
+        return sample_errand(config, furnished, rng);
     }
     let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
     Ok(Scene {
@@ -438,13 +438,23 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
 
 /// A thing on the floor, to bring back to the start.
 fn sample_errand(
+    config: &EpisodeConfig,
     furnished: &Furnished,
-    radius_m: f32,
     rng: &mut ChaCha8Rng,
 ) -> Result<Scene, String> {
-    for _ in 0..20 {
+    let thing = config.thing.as_ref().expect("checked by the caller");
+    for _ in 0..100 {
         let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
-        if let Some(thing) = lies_on_floor(&room, radius_m, rng) {
+        // Nobody could tell which one is meant.
+        if room.pieces.iter().any(|p| thing.is_like(p.object)) {
+            continue;
+        }
+        if let Some((at, turned)) = lies_on_floor(&room, config.world.robot_radius_m, rng) {
+            let turned = match thing {
+                Thing::Block => turned,
+                // A block looks the same after a quarter turn.
+                Thing::Object(..) => 4.0 * turned,
+            };
             return Ok(Scene {
                 arena: None,
                 start: room.start,
@@ -454,7 +464,7 @@ fn sample_errand(
                 room: Some(Arc::new(room)),
                 way_m: None,
                 table: None,
-                thing: Some(thing),
+                thing: Some(thing.stands(at, Quat::from_rotation_y(turned))),
             });
         }
     }
@@ -592,7 +602,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     }
     let wood = config.arena.obstacle_material.as_ref();
     let wood = wood.expect("set in SimConfig");
-    let on_floor = thing.map(|at| commands.spawn(BodyTree(block(at, wood))).id());
+    let on_floor = thing.zip(config.thing.as_ref());
+    let on_floor = on_floor.map(|(at, thing)| commands.spawn(BodyTree(thing.body(at, wood))).id());
     let thing = table
         .as_ref()
         .and_then(|t| t.spawn(&mut commands, wood))
@@ -651,6 +662,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         .get_mut::<Circuit>(robot)
         .expect("robot has a circuit");
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
+    let picture_hz = config.world.picture_hz.unwrap_or(rate_hz);
     let macs = match &config.machine {
         Machine::Wheels(..) | Machine::Arm(..) | Machine::Kiwi(..) => config.world.macs,
         Machine::Legs(_, walker) => walker.macs(),
@@ -659,7 +671,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     circuit.set_workload(Workload::macs(macs));
     circuit.set_vision(config.world.vision_s.map(|seconds| Vision {
         workload: Workload::measured(seconds),
-        rate_hz,
+        rate_hz: picture_hz,
     }));
     circuit.expose(&weather);
     circuit.warm_up(rate_hz, ambient);
@@ -670,7 +682,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         Some((width, height)) => circuit.set_picture_format(PictureFormat {
             width,
             height,
-            rate_hz,
+            rate_hz: picture_hz,
             samples: SAMPLES,
         }),
         None => circuit.set_filming(false),

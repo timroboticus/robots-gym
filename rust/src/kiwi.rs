@@ -12,7 +12,6 @@ use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
 use crate::arm::{Arm, RATE_HZ, describe, read_body, with_meshes};
-use crate::table::BLOCK_M;
 use crate::wheeled::{Odometry, forward};
 
 /// Ahead, to the right, and turning to the right.
@@ -199,8 +198,13 @@ const FAR_M: f32 = 3.0;
 /// Between tries along the way.
 const STEP_M: f32 = 0.05;
 
-/// A place on the floor for a small thing, with a straight way from the start that is free for a robot.
-pub fn lies_on_floor(room: &RoomLayout, radius_m: f32, rng: &mut ChaCha8Rng) -> Option<Transform> {
+/// A place on the floor for a small thing, with a straight way from the start that is free for a robot, and
+/// up to a quarter turn for it.
+pub fn lies_on_floor(
+    room: &RoomLayout,
+    radius_m: f32,
+    rng: &mut ChaCha8Rng,
+) -> Option<(Vec3, f32)> {
     let inside = room.size_m / 2.0 - radius_m;
     let free = |at: Vec2| at.abs().max_element() < inside && room.is_free(at, radius_m);
     (0..200).find_map(|_| {
@@ -210,9 +214,6 @@ pub fn lies_on_floor(room: &RoomLayout, radius_m: f32, rng: &mut ChaCha8Rng) -> 
         let steps = (far / STEP_M).ceil() as usize;
         let way = (0..=steps).all(|i| free(room.start + side * far * i as f32 / steps as f32));
         let at = room.start + side * far;
-        way.then(|| {
-            Transform::from_xyz(at.x, BLOCK_M / 2.0, at.y)
-                .with_rotation(Quat::from_rotation_y(turned))
-        })
+        way.then_some((Vec3::new(at.x, 0.0, at.y), turned))
     })
 }

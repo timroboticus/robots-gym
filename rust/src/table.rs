@@ -65,22 +65,44 @@ impl Thing {
         }
     }
 
-    fn half_width(&self) -> f32 {
+    pub fn size(&self) -> Vec3 {
         match self {
-            Thing::Block => BLOCK_M / 2.0,
-            Thing::Object(objects, i) => objects.all[*i].size().xz().max_element() / 2.0,
+            Thing::Block => Vec3::splat(BLOCK_M),
+            Thing::Object(objects, i) => objects.all[*i].size(),
         }
+    }
+
+    fn half_width(&self) -> f32 {
+        self.size().xz().max_element() / 2.0
     }
 
     /// How high its middle is when it stands on the table.
     fn half_height(&self) -> f32 {
+        self.size().y / 2.0
+    }
+
+    /// Whether one of the room's objects, given by its place in the list, is of the same class.
+    pub fn is_like(&self, other: usize) -> bool {
         match self {
-            Thing::Block => BLOCK_M / 2.0,
-            Thing::Object(objects, i) => objects.all[*i].size().y / 2.0,
+            Thing::Block => false,
+            Thing::Object(objects, i) => {
+                objects.all[*i].spec.class == objects.all[other].spec.class
+            }
         }
     }
 
-    fn body(&self, pose: Transform, wood: &MaterialSpec) -> BodyDef {
+    /// On the ground, `at` this place and turned.
+    pub fn stands(&self, at: Vec3, turned: Quat) -> Transform {
+        let gap_m = if matches!(self, Thing::Block) {
+            0.0
+        } else {
+            GAP_M
+        };
+        let middle = at + Vec3::Y * (self.half_height() + gap_m);
+        Transform::from_translation(middle - turned * self.middle()).with_rotation(turned)
+    }
+
+    pub fn body(&self, pose: Transform, wood: &MaterialSpec) -> BodyDef {
         let Thing::Object(objects, i) = self else {
             return block(pose, wood);
         };
