@@ -262,7 +262,8 @@ class _Pick:
         self.beside_m = narrow / 2 - HALF_M
         # The tip of the moving finger ends up higher, the wider it is open.
         middle = high / 2 + 0.006 - 0.4 * max(narrow - 2 * HALF_M, 0.0)
-        self.height = max(middle, high - DEEP_M, LOWEST_M)
+        stands_m = self.thing[1] - high / 2
+        self.height = stands_m + max(middle, high - DEEP_M, LOWEST_M)
         self.across = self._best_side(np.array([x, 0.0, z]), wide < SMALL_M)
 
     def _best_side(self, side: Array, also_other: bool) -> Array:

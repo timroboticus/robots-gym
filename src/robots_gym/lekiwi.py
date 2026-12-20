@@ -84,6 +84,9 @@ def _on_floor(signals: Signals, place: Array) -> Array:
     return signals["true_position"][:, [0, 2]] + turned
 
 
+BLOCK_M = 0.04
+
+
 class _ArmAlone:
     """What `PickRule` needs to know of the arm."""
 
@@ -207,7 +210,14 @@ class _Fetch:
     def _hold(self, signals: Signals) -> None:
         if not self.picking:
             self.lies_m = float(signals["true_thing_m"][0, 1])
-        signals = signals | {"goal_m": np.zeros((1, 3))}
+        x, y, z, w = signals["true_thing_turn"][0]
+        side = [1 - 2 * (y * y + z * z), 2 * (x * z - w * y)]
+        signals = signals | {
+            "goal_m": np.zeros((1, 3)),
+            # It has no camera that measures distances.
+            "thing_seen_m": np.array([[*signals["true_thing_m"][0], 0.0]]),
+            "thing_seen_box": np.array([[*side, *[BLOCK_M] * 3]]),
+        }
         self.arm = self.pick(signals, np.array([not self.picking]))[0].tolist()
         self.picking = True
 
