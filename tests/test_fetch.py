@@ -44,6 +44,7 @@ def test_it_drives_to_what_it_is_told_to_see() -> None:
     signals = sim.signals()
     start = Pose(signals["odometry"][0, :2].astype(float), float(signals["odometry"][0, 2]))
     ball = start.out(np.array([0.3, -1.2]))
+    own = np.zeros(2)
     for _ in range(400):
         x, z, heading = signals["odometry"][0].astype(float)
         own = Pose(np.array([x, z]), heading).own(ball)

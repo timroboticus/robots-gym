@@ -53,7 +53,7 @@ def lekiwi_cameras(config: SimConfig, angles_rad: Sequence[float]) -> list[tuple
     are those in `lekiwi.ron`."""
     at, points, across = (np.array(v) for v in config.arm_hand(list(angles_rad)))
     hand = np.column_stack([across, -points, np.cross(across, -points)])
-    link = at - hand @ [0.012, -0.098, 0.0002] + config.arm_base_m
+    link = at - hand @ [0.012, -0.098, 0.0002] + np.array(config.arm_base_m)
     wrist = link + hand @ [0.0, -0.042, 0.065]
     up = np.array([0.0, BASE_HIGH_M, 0.0])
     front = np.array([0.0, 0.025, -0.113])
@@ -142,7 +142,8 @@ class FloorMap:
 
     def around(self, layer: Array, radius_m: float) -> Array:
         """For every square, the sum of a layer within `radius_m`."""
-        near = np.hypot(*(np.indices(layer.shape) - self.SIZE // 2)) <= radius_m / self.CELL_M
+        x, z = np.indices(layer.shape) - self.SIZE // 2
+        near = np.hypot(x, z) <= radius_m / self.CELL_M
         turned = np.fft.rfft2(np.fft.ifftshift(near.astype(np.float32)))
         return np.fft.irfft2(np.fft.rfft2(layer) * turned, layer.shape)
 
