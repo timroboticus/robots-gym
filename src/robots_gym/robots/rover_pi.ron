@@ -87,7 +87,7 @@
         Chassis(part: "mcu", position_m: (-0.028, 0.0075, 0.062), yaw_deg: 90.0),
         Chassis(part: "shifter", position_m: (0.012, 0.0025, 0.062)),
         // Tilted up by half their field of view so the cones clear the floor.
-        Chassis(part: "front_tof", position_m: (0.0, 0.003, -0.088), pitch_deg: 13.0),
+        Chassis(part: "front_tof", position_m: (0.0, 0.0055, -0.088), pitch_deg: 13.0),
         Chassis(part: "left_sonar", position_m: (-0.036, 0.0115, -0.078), yaw_deg: 40.0, pitch_deg: 8.0),
         Chassis(part: "right_sonar", position_m: (0.036, 0.0115, -0.078), yaw_deg: -40.0, pitch_deg: 8.0),
         LeftWheel(motor: "left_motor"),

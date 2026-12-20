@@ -75,7 +75,7 @@
         Chassis(part: "imu", position_m: (0.044, 0.003, 0.039)),
         Chassis(part: "mcu", position_m: (-0.028, 0.0075, 0.062), yaw_deg: 90.0),
         Chassis(part: "camera", position_m: (0.0, 0.0135, -0.0935)),
-        Chassis(part: "headlight", position_m: (0.032, 0.008, -0.095), pitch_deg: 25.0),
+        Chassis(part: "headlight", position_m: (0.032, 0.009, -0.095), pitch_deg: 25.0),
         LeftWheel(motor: "left_motor"),
         RightWheel(motor: "right_motor"),
         Shaft(encoder: "left_encoder", motor: "left_motor"),
