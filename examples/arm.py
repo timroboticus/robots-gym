@@ -5,7 +5,8 @@ python examples/arm.py watch 5         # a scripted rule picks up the block, on 
 python examples/arm.py eval            # the same rule on 50 tables, without a window
 python examples/arm.py eval --thing baseball   # a real thing, see $ROBOTS_OBJECTS
 python examples/arm.py play --thing none
-python examples/arm.py eval --policy policy.bin   # a trained network instead of the rule
+python examples/arm.py watch 5 --learned   # our trained network instead of the rule
+python examples/arm.py eval --policy policy.bin   # another network
 """
 
 import argparse
@@ -19,20 +20,24 @@ EVAL_SEEDS = range(30_000, 30_050)
 
 
 class Play(gym.PickTask):
-    """Nothing ends it. Also the policy, which leaves the arm as it is or to the rule."""
+    """Nothing ends it. Also the policy: leaves the arm as it is, or to a network or the rule."""
 
-    observation_size = 1
-
-    def __init__(self, *, by_itself: bool) -> None:
+    def __init__(self, *, by_itself: bool, network: str | None) -> None:
         super().__init__()
-        self.by_itself = by_itself
+        self.by_itself, self.network = by_itself, network
 
     def bind(self, config, num_envs):
+        self.observation_size = 1
         self.rest = np.array([config.rest_action], np.float32)
         self.rule = gym.PickRule(config) if self.by_itself else None
+        self.policy = gym.ArmPolicy(config, self.network) if self.network else None
+        if self.policy:
+            super().bind(config, num_envs)
 
     def reset(self, signals, mask):
         self.signals = signals
+        if self.policy:
+            super().reset(signals, mask)
         if self.by_itself:
             print("It brings the thing to the green dot. Move it yourself with the keys.")
         print("W/S ahead and back, A/D left and right, I/K up and down, up/down tilt the hand,")
@@ -42,13 +47,16 @@ class Play(gym.PickTask):
 
     def observe(self, signals):
         self.signals = signals
-        return np.zeros((1, 1), np.float32)
+        return super().observe(signals) if self.policy else np.zeros((1, 1), np.float32)
 
     def step(self, signals, actions):
+        self._last_action = actions.copy()
         never = np.zeros(1, np.bool_)
         return gym.StepResult(np.zeros(1, np.float32), never, never, {})
 
     def __call__(self, observation, first):
+        if self.policy:
+            return self.policy(observation)
         return self.rule(self.signals, np.array([first])) if self.rule else self.rest
 
 
@@ -84,11 +92,14 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("mode", choices=("play", "watch", "eval"))
 parser.add_argument("table", nargs="?", type=int, default=0, help="number of the first table")
 parser.add_argument("--tables", type=int, help="for eval: another first table")
-parser.add_argument("--policy", help="for eval: a trained network")
+parser.add_argument("--policy", help="a trained network")
+parser.add_argument("--learned", action="store_true", help="the trained network that comes with it")
 parser.add_argument(
     "--thing", default="block", help="`block`, a real object, or `none` for an empty table"
 )
 args = parser.parse_args()
+if args.learned:
+    args.policy = str(gym.SO101.with_suffix("") / "pick.bin")
 if args.thing == "none" and args.mode != "play":
     parser.error("the rule needs a thing")
 world = gym.WorldConfig(robot=gym.SO101, thing=None if args.thing == "none" else args.thing)
@@ -96,5 +107,6 @@ if args.mode == "eval":
     first = EVAL_SEEDS.start if args.tables is None else args.tables
     evaluate(world, range(first, first + len(EVAL_SEEDS)), args.policy)
 else:
-    task = Play(by_itself=args.mode == "watch")
+    watch = args.mode == "watch"
+    task = Play(by_itself=watch, network=args.policy if watch else None)
     gym.view(task, world, task, seeds=range(args.table, args.table + 1000))

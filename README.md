@@ -218,6 +218,7 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 - `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it with what the robot measures and sees, or with `place=False` only lifts.
   On 50 unseen tables it placed the block 50 times, `baseball` 48, `clock_alarm` 32 and `clock` 26 times: high things fall over.
 - `ArmPolicy(config, file)`: a network from `go-task arm:train` in training, as `observations -> actions` for `PickTask`, with its `macs`.
+  Ours is `robots/so101/pick.bin`; it practised with blocks of 3 to 5.5 cm.
 - `python -m robots_gym.practice OUT.json --robot so101` writes arm, table and block in MuJoCo's format, to practise in another
   simulator. `SimConfig.practice()` returns the same, with `hand` and `reach_m`.
 - In the window, W/S, A/D and I/K move the hand, the arrow keys tilt and roll it, and E and Q close and open the gripper. Tab switches
