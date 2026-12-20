@@ -196,14 +196,14 @@ On Linux x86_64, install the wheel (built on Ubuntu 24.04, so it needs glibc 2.3
 `libwayland-client`):
 
 ```sh
-uv add https://github.com/timroboticus/robots-gym/releases/download/v0.4.0/robots_gym-0.4.0-cp312-abi3-linux_x86_64.whl
+uv add https://github.com/timroboticus/robots-gym/releases/download/v0.5.0/robots_gym-0.5.0-cp312-abi3-linux_x86_64.whl
 ```
 
 Elsewhere, install from source. That compiles the Rust extension, which needs a Rust toolchain and
 [Bevy's Linux packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md):
 
 ```sh
-uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.4.0"
+uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.5.0"
 ```
 
 ## Development
