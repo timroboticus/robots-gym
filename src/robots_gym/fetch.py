@@ -16,6 +16,8 @@ BASE_HIGH_M = 0.036
 """From the floor to the robot's own frame."""
 LOOK_RAD = (0.0, -0.3, -0.4, 1.6, -1.57, 0.6)
 """The arm raised, so that its camera looks ahead and a little down from 0.3 m above the floor."""
+CLOSER_RAD = (0.0, -0.3, 0.0, 1.6, -1.57, 0.6)
+"""The same, looking further down, at something right in front of the robot."""
 
 
 class Thing(Protocol):
@@ -213,6 +215,8 @@ class FetchSeenRule:
     FAR_M = 3.4
     """It doesn't look any farther from where it started."""
     LOOK_TURN = 0.45
+    CARRY_TURN = 0.4
+    """Faster, and a ball slips out of its hand."""
     STOP_M = 0.42
     """It stops this far before a thing to look at it closely."""
     LOWER_MPS = 0.08
@@ -243,9 +247,10 @@ class FetchSeenRule:
     @property
     def watching(self) -> bool:
         """Whether its arm is up, so that the wrist camera sees the floor ahead."""
-        return self.step in ("look", "explore", "approach", "check") and bool(
-            self._past and np.abs(np.subtract(self._past[-1][2], LOOK_RAD))[:5].max() < 0.15
-        )
+        if not self._past or self.step not in ("look", "explore", "approach", "check"):
+            return False
+        raised = CLOSER_RAD if self.step == "check" else LOOK_RAD
+        return bool(np.abs(np.subtract(self._past[-1][2], raised))[:5].max() < 0.15)
 
     @property
     def target(self) -> Sighting | None:
@@ -388,9 +393,10 @@ class FetchSeenRule:
         target = self.target
         if target is None:
             return [0.0] * MOVES, "look"
+        self._arm = self._config.arm_action(list(CLOSER_RAD))
         moves = self._face(target.at)
         fresh = self._time_s - target.seen_s < 1.0 and target.nearest_m < 0.5
-        if waited_s > 1.5 and abs(moves[2]) < 0.1 and fresh and self._sure():
+        if waited_s > 2.5 and abs(moves[2]) < 0.1 and fresh and self._sure():
             return [0.0] * MOVES, "fold"
         if waited_s > 8.0:
             self._wrong.append(target.at)
@@ -456,13 +462,17 @@ class FetchSeenRule:
             return [0.0] * MOVES, "missed"
         away = self._pose.at - self._start
         if np.hypot(*away) > 0.6:
-            return self._go(self._start), "home"
+            ahead, right, turn = self._go(self._start)
+            return [ahead, right, self._gently(turn)], "home"
         moves, there = self._bring(self._start)
         if there:
             self._angles = self._config.arm_angles(self._arm)
             self._aim = np.array(self._config.arm_hand(self._angles)[0])
             return [0.0] * MOVES, "lower"
-        return moves, "home"
+        return [*moves[:2], self._gently(moves[2])], "home"
+
+    def _gently(self, turn: float) -> float:
+        return float(np.clip(turn, -self.CARRY_TURN, self.CARRY_TURN))
 
     def _lower(self, signals: Signals, waited_s: float, dt: float) -> tuple[list[float], str]:
         self._lift(-dt, SHUT_RAD)
