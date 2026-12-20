@@ -30,7 +30,7 @@ from robots_gym.task import (
     estimated_goal,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 keep_to_share()
 __all__ = [
     "HUMANOID",
