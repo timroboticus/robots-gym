@@ -31,7 +31,7 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture.
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
-  headlight a third one that switches it on above 0. `HUMANOID`, `SO101` and `LEKIWI` have their own, see below. Take their number from
+  headlight a third one that switches it on above 0. `HUMANOID`, `OPEN_DUCK_MINI`, `SO101` and `LEKIWI` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
 ### `WorldConfig`
@@ -178,6 +178,21 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
 
+### A small robot that one can build
+`OPEN_DUCK_MINI` is the [Open Duck Mini v2](https://github.com/apirrone/Open_Duck_Mini): two legs, 2 kg, 42 cm high with its legs
+stretched, printed and moved by 14 servos. Nothing has to be downloaded. `robots/open-duck-mini.ron` lists its parts, and
+`robots/open-duck-mini/body.ron` its links (Apache-2.0, see its first lines); their shapes are boxes of ours.
+
+- Actions are walking ahead, turning right and stepping to the right, where 1 is 0.25 m/s, 1 rad/s and 0.15 m/s. `gait` in its file sets that.
+- A network of ours (`walk.bin` in the folder named like the robot's file) turns them into angles of its ten leg joints, 50 times per second of
+  simulated time. It gets what the robot measures: its gyro, which way is up, angles and speeds of those joints, the switches under its
+  feet, its last answer and a rhythm, of the last 0.1 s. **Without that file, as now, it stands still.** It also does when it has fallen: it can't get up.
+- `foot_switches` is 1 for the left and the right foot while something presses on it.
+- Neck and head stay where they start. It has no camera, speaker or lights, and its antennas don't move.
+- `course` and `fallen` don't go with it. `python -m robots_gym.practice OUT.json --robot open-duck-mini` writes it for another simulator.
+- `examples/duck.py` lets you steer it through furnished rooms.
+- Not modelled: 0.5° of play in the gears, the servos' own protection, time on their bus, errors in how the servos' zeros are set.
+
 ### An arm on a table
 `SO101` is the [SO-101](https://github.com/TheRobotStudio/SO-ARM100) follower arm with 12 V servos: five joints and a gripper,
 0.63 kg, bolted to a table, with a D435i camera on a post at the opposite edge. Two wall adapters feed it, so `battery_soc` is 0. Nothing has to be downloaded. `robots/so101.ron` lists its parts, and `robots/so101/body.ron` its
@@ -240,7 +255,7 @@ order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one pe
 order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `depth_m` has 32 × 18 distances along
 the depth camera's axis, row by row from the top left (NaN: nothing in range), and 160 × 90 for an arm. Without joints, wheels or depth, their
 signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is
-there only on legs. The wheels of `LEKIWI` are not among its joints. Signals of an arm are 0 wide on other robots, and `goal_m`
+there only for `HUMANOID`, and `foot_switches` (left, right) only on a robot that has them. The wheels of `LEKIWI` are not among its joints. Signals of an arm are 0 wide on other robots, and `goal_m`
 exists only on a table. Positions are in the frame of its base: x to the right, y
 up from the table, z back. `hand_m`, `hand_points`, `goal_m` and `true_thing_m` are 3 wide, `true_thing_turn` 4 (a
 quaternion: x, y, z, w) and `true_held` 1; `thing_seen_m` is 4 wide (place, and seconds since it was seen) and `thing_seen_box` 5
@@ -252,7 +267,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 | --- | --- | --- |
 | `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
-| `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
+| `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
