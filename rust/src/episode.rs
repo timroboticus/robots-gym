@@ -13,10 +13,12 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
+use crate::arm::{self, Arm};
 use crate::config::Settings;
 use crate::course::{Course, spawn_post, tags};
 use crate::explored::Explored;
 use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
+use crate::table::Table;
 use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
@@ -28,33 +30,34 @@ pub const SETTLE_UPDATES: usize = 12;
 pub enum Machine {
     Wheels(Box<RobotBuild>, Box<Wheeled>),
     Legs(Box<JointedBuild>, Box<Walker>),
+    Arm(Box<JointedBuild>, Box<Arm>),
 }
 
 impl Machine {
     pub fn netlist(&self) -> &Netlist {
         match self {
             Machine::Wheels(build, _) => &build.netlist,
-            Machine::Legs(build, _) => &build.netlist,
+            Machine::Legs(build, _) | Machine::Arm(build, _) => &build.netlist,
         }
     }
 
     pub fn report(&self) -> &Report {
         match self {
             Machine::Wheels(build, _) => &build.report,
-            Machine::Legs(build, _) => &build.report,
+            Machine::Legs(build, _) | Machine::Arm(build, _) => &build.report,
         }
     }
 
     pub fn wheel_base(&self) -> Option<&WheelBase> {
         match self {
             Machine::Wheels(_, wheeled) => Some(&wheeled.base),
-            Machine::Legs(..) => None,
+            Machine::Legs(..) | Machine::Arm(..) => None,
         }
     }
 
     /// Part indices of the joint drives, in the order of the design.
     pub fn drives(&self) -> Vec<usize> {
-        let Machine::Legs(build, _) = self else {
+        let (Machine::Legs(build, _) | Machine::Arm(build, _)) = self else {
             return Vec::new();
         };
         let joints = build.design.joints.iter();
@@ -62,11 +65,19 @@ impl Machine {
         joints.filter_map(|j| Some(drive(&j.name)?.0)).collect()
     }
 
+    pub fn arm(&self) -> Option<&Arm> {
+        match self {
+            Machine::Arm(_, arm) => Some(arm),
+            _ => None,
+        }
+    }
+
     /// Numbers in one action.
     pub fn action_size(&self) -> usize {
         match self {
             Machine::Wheels(_, wheeled) => wheeled.actions().len(),
             Machine::Legs(..) => Walker::ACTIONS,
+            Machine::Arm(_, arm) => arm.action_size(),
         }
     }
 
@@ -79,6 +90,7 @@ impl Machine {
                 }
             }
             Machine::Legs(..) => command[..action.len()].copy_from_slice(action),
+            Machine::Arm(_, arm) => return arm.command(action),
         }
         command
     }
@@ -104,6 +116,7 @@ impl Machine {
                 commands.entity(robot).insert(Doing(doing));
                 robot
             }
+            Machine::Arm(build, arm) => spawn_jointed(commands, build, at, (**arm).clone()),
         }
     }
 }
@@ -208,6 +221,10 @@ pub fn load_robot(
     if kind.body.is_some() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
         let extras = file.with_extension("");
+        if design.bolted {
+            let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
+            return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
+        }
         let (build, walker) = walker::load(&design, bodies, &catalog, &extras)?;
         return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
     }
@@ -235,6 +252,9 @@ pub struct Episode {
     pub way_m: Option<f32>,
     /// The newest picture and its number, counted from 1.
     pub picture: Option<(u64, Arc<Picture>)>,
+    pub table: Option<Table>,
+    /// What lies on the table.
+    pub thing: Option<Entity>,
 }
 
 pub fn heading_of(pose: &Transform) -> f32 {
@@ -251,9 +271,27 @@ struct Scene {
     goal: Vec2,
     stairs: Option<Stairs>,
     way_m: Option<f32>,
+    table: Option<Table>,
 }
 
 fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+    if config.machine.arm().is_some() {
+        let table = Table::sample(&config.world, rng);
+        let empty = ArenaConfig {
+            obstacle_count: 0,
+            ..config.arena.clone()
+        };
+        return Ok(Scene {
+            arena: Some(ArenaLayout::generate(0, &empty)?),
+            room: None,
+            start: table.base.translation.xz(),
+            heading: 0.0,
+            goal: table.base.transform_point(table.goal_m).xz(),
+            stairs: None,
+            way_m: None,
+            table: Some(table),
+        });
+    }
     if config.world.course {
         return sample_course(config, rng);
     }
@@ -284,6 +322,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
             goal,
             stairs,
             way_m: None,
+            table: None,
         });
     };
     let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
@@ -295,6 +334,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         stairs: room.platform.clone(),
         room: Some(Arc::new(room)),
         way_m: None,
+        table: None,
     })
 }
 
@@ -307,6 +347,7 @@ fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, 
         goal: course.post,
         stairs: None,
         way_m: Some(course.way_m),
+        table: None,
     };
     let Some(furnished) = &config.room else {
         let course = Course::slalom(rng)?;
@@ -369,6 +410,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         goal,
         mut stairs,
         way_m,
+        table,
     } = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
@@ -391,6 +433,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
 
     let pose =
         Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
+    let pose = table.as_ref().map_or(pose, |t| t.base);
     let fall = match &config.machine {
         Machine::Legs(_, walker) if config.world.fallen => {
             Some(Fall::random(config.place, walker, start, &mut rng))
@@ -422,6 +465,9 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
             .expect("set in SimConfig");
         room.spawn(&mut commands, &furnished.objects, floor);
     }
+    let wood = config.arena.obstacle_material.as_ref();
+    let wood = wood.expect("set in SimConfig");
+    let thing = table.as_ref().and_then(|t| t.spawn(&mut commands, wood));
     let computer = &config.layout.computer_name;
     let robot = config.machine.spawn(
         &mut commands,
@@ -429,9 +475,14 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         fall.as_ref().map(|f| &f.posture),
         computer,
     );
-    if way_m.is_some() {
-        let wood = config.arena.obstacle_material.as_ref();
-        spawn_post(goal, &mut commands, wood.expect("set in SimConfig"));
+    if let Some(table) = &table {
+        commands.spawn((
+            Goal,
+            ShapeVisual::new(Shape::Sphere(0.008), Color::srgb(0.2, 0.8, 0.3)),
+            Transform::from_translation(table.base.transform_point(table.goal_m)),
+        ));
+    } else if way_m.is_some() {
+        spawn_post(goal, &mut commands, wood);
     } else if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
@@ -472,7 +523,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         .expect("robot has a circuit");
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
     let macs = match &config.machine {
-        Machine::Wheels(..) => config.world.macs,
+        Machine::Wheels(..) | Machine::Arm(..) => config.world.macs,
         Machine::Legs(_, walker) => walker.macs(),
     };
     circuit.set_workload(Workload::macs(macs));
@@ -482,6 +533,9 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     }));
     circuit.expose(&weather);
     circuit.warm_up(rate_hz, ambient);
+    if let Some(arm) = config.machine.arm() {
+        circuit.send_command(arm.command(&arm.rest_action()));
+    }
     match config.world.picture_px {
         Some((width, height)) => circuit.set_picture_format(PictureFormat {
             width,
@@ -522,6 +576,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         stairs,
         way_m,
         picture: None,
+        table,
+        thing,
     });
     Ok(())
 }
@@ -579,7 +635,7 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
     let touched_something = world
         .resource::<Physics>()
         .touching(episode.robot)
-        .any(|e| world.get::<Floor>(e).is_none());
+        .any(|e| world.get::<Floor>(e).is_none() && Some(e) != episode.thing);
     episode.collided |= touched_something;
     if touched_something {
         episode.touching_s += 1.0 / TIMESTEP_HZ as f32;

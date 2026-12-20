@@ -3,8 +3,9 @@
 import gymnasium
 
 from robots_gym._sim import LIGHTING
+from robots_gym.arm import PickRule, PickTask, ReachTask
 from robots_gym.capacity import keep_to_share
-from robots_gym.config import HUMANOID, ROVER_CAM, ROVER_PI, ROVER_VISION, WorldConfig
+from robots_gym.config import HUMANOID, ROVER_CAM, ROVER_PI, ROVER_VISION, SO101, WorldConfig
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
 from robots_gym.task import (
     FindTask,
@@ -25,10 +26,14 @@ __all__ = [
     "ROVER_CAM",
     "ROVER_PI",
     "ROVER_VISION",
+    "SO101",
     "FindTask",
     "GoalTask",
     "ObjectTask",
     "Observation",
+    "PickRule",
+    "PickTask",
+    "ReachTask",
     "RobotEnv",
     "RobotVectorEnv",
     "Signals",

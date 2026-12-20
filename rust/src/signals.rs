@@ -9,7 +9,8 @@ use pyo3::types::PyDict;
 
 use std::sync::atomic::Ordering;
 
-use crate::episode::{Doing, Episode, EpisodeConfig, heading_of};
+use crate::arm::{Arm, Grip};
+use crate::episode::{Doing, Episode, EpisodeConfig, Machine, heading_of};
 use crate::walker::{DEPTH_PIXELS, smaller};
 
 /// What signals are read from.
@@ -35,6 +36,45 @@ impl Robot<'_> {
         }
     }
 
+    /// The arm's joints as its encoders see them, unless one is off.
+    fn arm(&self) -> Option<(&Arm, Vec<f32>)> {
+        let arm = self.config.machine.arm()?;
+        let drives = self.config.layout.drives.iter();
+        let angles = drives.map(|d| self.state.joints.get(d).map(|j| j.angle_rad));
+        Some((arm, angles.collect::<Option<_>>()?))
+    }
+
+    fn grip(&self, out: &mut [f32], read: fn(Grip) -> Vec3) {
+        match self.arm() {
+            Some((arm, angles)) => put(read(arm.grip(&angles)), out),
+            None => out.fill(f32::NAN),
+        }
+    }
+
+    /// Where the thing on the table is, in the frame of the base.
+    fn thing(&self) -> Option<Transform> {
+        let thing = *self.world.get::<Transform>(self.episode.thing?)?;
+        let base = self.episode.table.as_ref()?.base;
+        Some(Transform::from_matrix(
+            base.to_matrix().inverse() * thing.to_matrix(),
+        ))
+    }
+
+    /// Both fingers touch the thing, and nothing else does.
+    fn held(&self) -> Option<bool> {
+        let (arm, thing) = (self.config.machine.arm()?, self.episode.thing?);
+        let physics = self.world.resource::<Physics>();
+        let touched = physics.bodies_touching(self.episode.robot);
+        let bodies = &self.world.get::<TreeBodies>(self.episode.robot)?.0;
+        let holds = |finger: &Vec<String>| {
+            let links = finger.iter().filter_map(|name| bodies.get(name));
+            links.copied().any(|link| touched.contains(&(link, thing)))
+        };
+        let others = physics.bodies_touching(thing);
+        let alone = others.iter().all(|(_, other)| *other == self.episode.robot);
+        Some(alone && arm.fingers.iter().all(holds))
+    }
+
     fn computer(&self) -> &ComputerState {
         &self.state.computers[&self.config.layout.computer]
     }
@@ -42,6 +82,21 @@ impl Robot<'_> {
     fn computer_on(&self) -> bool {
         self.state.powered[self.config.layout.computer]
     }
+}
+
+/// To a column that is 0 wide for other robots.
+fn put(v: Vec3, out: &mut [f32]) {
+    if !out.is_empty() {
+        v.write_to_slice(out);
+    }
+}
+
+fn arm_only(config: &EpisodeConfig, width: usize) -> usize {
+    config.machine.arm().map_or(0, |_| width)
+}
+
+fn thing_only(config: &EpisodeConfig, width: usize) -> usize {
+    arm_only(config, config.world.thing.as_ref().map_or(0, |_| width))
 }
 
 type Width = fn(&EpisodeConfig) -> usize;
@@ -106,6 +161,42 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |config| config.layout.drives.len(),
         |r, out| r.joints(out, |j| j.velocity_rad_s),
     ),
+    // What its motor draws, which rises with the load.
+    (
+        "joint_currents_a",
+        |config| config.layout.drives.len(),
+        |r, out| {
+            let netlist = r.config.machine.netlist();
+            for (out, drive) in out.iter_mut().zip(&r.config.layout.drives) {
+                let motor = netlist.drives[drive].motor;
+                let on = r.state.joints.contains_key(drive);
+                let motor = r.state.motors.get(&motor).filter(|_| on);
+                *out = motor.map_or(f32::NAN, |m| m.current_a);
+            }
+        },
+    ),
+    // Between the fingers of an arm, worked out from the angles of its joints, in the frame of its base:
+    // x to the right, y up from the table, z back.
+    (
+        "hand_m",
+        |config| arm_only(config, 3),
+        |r, out| r.grip(out, |g| g.at_m),
+    ),
+    (
+        "hand_points",
+        |config| arm_only(config, 3),
+        |r, out| r.grip(out, |g| g.points),
+    ),
+    // Told to the robot.
+    (
+        "goal_m",
+        |config| arm_only(config, 3),
+        |r, out| {
+            if let Some(table) = &r.episode.table {
+                put(table.goal_m, out);
+            }
+        },
+    ),
     // Row by row from the top left, `NaN` where it sees nothing.
     (
         "depth_m",
@@ -121,7 +212,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     // On legs: 0 walks, 1 has fallen, 2 gets up, 3 climbs.
     (
         "mode",
-        |config| config.layout.drives.len().min(1),
+        |config| usize::from(matches!(config.machine, Machine::Legs(..))),
         |r, out| {
             if let Some(out) = out.first_mut() {
                 let doing = r.world.get::<Doing>(r.episode.robot);
@@ -252,6 +343,35 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         "true_way_m",
         |_| 1,
         |r, out| out[0] = r.episode.way_m.unwrap_or(0.0),
+    ),
+    // The middle of the thing on an arm's table, in the frame of the base.
+    (
+        "true_thing_m",
+        |config| thing_only(config, 3),
+        |r, out| {
+            if let Some(thing) = r.thing() {
+                put(thing.translation, out);
+            }
+        },
+    ),
+    // Its rotation as a quaternion: x, y, z, w.
+    (
+        "true_thing_turn",
+        |config| thing_only(config, 4),
+        |r, out| {
+            if let Some(thing) = r.thing().filter(|_| !out.is_empty()) {
+                thing.rotation.write_to_slice(out);
+            }
+        },
+    ),
+    (
+        "true_held",
+        |config| thing_only(config, 1),
+        |r, out| {
+            if let Some(out) = out.first_mut() {
+                *out = f32::from(r.held() == Some(true));
+            }
+        },
     ),
     // Share of the floor that it can get to.
     (

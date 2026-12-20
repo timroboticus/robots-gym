@@ -1,11 +1,13 @@
 //! Python bindings: many headless simulations stepped in parallel, and a viewer for one.
 
+mod arm;
 mod config;
 mod course;
 mod episode;
 mod explored;
 mod places;
 mod signals;
+mod table;
 mod viewer;
 mod walker;
 mod wheeled;

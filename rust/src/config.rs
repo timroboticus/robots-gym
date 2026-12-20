@@ -9,10 +9,12 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use crate::arm::{Arm, Grip};
 use crate::course::ARENA_M;
 use crate::episode::{EpisodeConfig, Furnished, RobotLayout, export, load_robot};
 use crate::places::Place;
 use crate::signals;
+use crate::table::THINGS;
 
 /// Read by name from Python's `WorldConfig`, which says what they mean.
 #[derive(Clone, FromPyObject)]
@@ -48,6 +50,8 @@ pub struct Settings {
     pub things: (usize, usize),
     pub target: Option<String>,
     pub vision_s: Option<f32>,
+    pub thing: Option<String>,
+    pub reach_m: (f32, f32),
 }
 
 impl Settings {
@@ -128,6 +132,29 @@ impl SimConfig {
             .is_some_and(|(width, height)| width < 32 || height < 18)
         {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
+        }
+        if machine.arm().is_some() {
+            let (near, far) = world.reach_m;
+            let unknown = |t: &String| !THINGS.contains(&t.as_str());
+            let problem = if world.course || world.fallen || world.stairs_m.is_some() {
+                Some("`course`, `fallen` and `stairs_m` are for robots with legs".to_string())
+            } else if objects.is_some() {
+                Some("an arm stands on a table of its own, not in a furnished room".to_string())
+            } else if let Some(thing) = world.thing.as_ref().filter(|t| unknown(t)) {
+                let names = THINGS.join(", ");
+                Some(format!("unknown thing `{thing}`; there is {names}"))
+            } else if !(0.1..=far).contains(&near) || far > 0.45 {
+                Some(format!(
+                    "`reach_m` has to be two distances between 0.1 and 0.45 m, got {near} and {far}"
+                ))
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(PyValueError::new_err(problem));
+            }
+        } else if world.thing.is_some() {
+            return Err(PyValueError::new_err("`thing` is for robot arms"));
         }
         if world.course {
             let problem = if matches!(machine, crate::episode::Machine::Wheels(..)) {
@@ -264,6 +291,49 @@ impl SimConfig {
         self.inner.machine.wheel_base().map(|b| b.counts_per_rad)
     }
 
+    /// Of an arm: the action that keeps it as it starts. `None` for other robots.
+    #[getter]
+    fn rest_action(&self) -> Option<Vec<f32>> {
+        self.inner.machine.arm().map(Arm::rest_action)
+    }
+
+    /// Of an arm: the action that turns its joints to these angles.
+    fn arm_action(&self, angles_rad: Vec<f32>) -> PyResult<Vec<f32>> {
+        Ok(self.arm(&angles_rad)?.action(&angles_rad))
+    }
+
+    /// Of an arm: the angles that its joints get for an action.
+    fn arm_angles(&self, action: Vec<f32>) -> PyResult<Vec<f32>> {
+        let arm = self.arm(&action)?;
+        Ok(arm.command(&action)[..arm.action_size()].to_vec())
+    }
+
+    /// Of an arm: where its hand is at these angles, which way it points, and the direction from one
+    /// finger to the other, in the frame of its base.
+    fn arm_hand(&self, angles_rad: Vec<f32>) -> PyResult<[[f32; 3]; 3]> {
+        let grip = self.arm(&angles_rad)?.grip(&angles_rad);
+        let across = grip.across.expect("always known");
+        Ok([grip.at_m, grip.points, across].map(|v| v.to_array()))
+    }
+
+    /// Of an arm: angles that bring its hand to a place, found from where it is now. If it can't also
+    /// point as wanted there, it comes as close as it can. Without `across`, the hand doesn't roll.
+    #[pyo3(signature = (angles_rad, at_m, points, across = None))]
+    fn arm_reach(
+        &self,
+        angles_rad: Vec<f32>,
+        at_m: [f32; 3],
+        points: [f32; 3],
+        across: Option<[f32; 3]>,
+    ) -> PyResult<Vec<f32>> {
+        let goal = Grip {
+            at_m: at_m.into(),
+            points: points.into(),
+            across: across.map(Into::into),
+        };
+        Ok(self.arm(&angles_rad)?.reach(&angles_rad, goal))
+    }
+
     /// A robot with joints for practice elsewhere, as a dictionary: `mjcf`, the robot alone on its
     /// floor in MuJoCo's XML format, `joints`, a list of what each drive does, and `walking`, the file
     /// of the policy that walks.
@@ -304,5 +374,19 @@ impl SimConfig {
     #[getter]
     fn columns(&self) -> Vec<(&'static str, usize)> {
         signals::columns(&self.inner)
+    }
+}
+
+impl SimConfig {
+    /// The arm, if it has as many joints as there are `numbers`.
+    fn arm(&self, numbers: &[f32]) -> PyResult<&Arm> {
+        let arm = self.inner.machine.arm();
+        let arm = arm.ok_or_else(|| PyValueError::new_err("this robot isn't an arm"))?;
+        if numbers.len() != arm.action_size() {
+            let (want, got) = (arm.action_size(), numbers.len());
+            let message = format!("expected one number for each of {want} joints, got {got}");
+            return Err(PyValueError::new_err(message));
+        }
+        Ok(arm)
     }
 }
