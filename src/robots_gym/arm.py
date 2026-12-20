@@ -186,6 +186,8 @@ def _seen(signals: Signals) -> Array:
 
 
 SHUT_RAD = -0.17
+# Faster, the finger hits the thing so hard that it breaks 20 times sooner.
+SHUT_RAD_S = 1.5
 # The fingers only close this far without anything between them.
 EMPTY_RAD = -0.1
 # The gripper opens this far for things up to `SMALL_M` wide, and else as far as it can be of use.
@@ -330,13 +332,14 @@ class _Pick:
             # Its joints give way under load, so it aims further.
             self.correction = np.clip(self.correction + 0.15 * (wanted - hand), -0.04, 0.04)
         held = self.step in ("close", "lift", "hold", "carry", "lower")
-        self.fingers = SHUT_RAD if held else self.open
+        self.fingers = max(SHUT_RAD, self.fingers - SHUT_RAD_S * dt) if held else self.open
         near = np.linalg.norm(wanted - hand) < 0.004
         if self.step == "above":
             # Rolled and open before it goes down around the thing.
             off = signals["joint_angles_rad"] - [*self.angles[:-1], self.fingers]
             near &= np.abs(off).max() < 0.15
         ready = waited_s > 0.8 if self.step in ("close", "open") else near or waited_s > 5.0
+        ready &= self.step != "close" or self.fingers == SHUT_RAD
         if arrived and ready and following != self.step:
             missed = self.step == "lift" and signals["joint_angles_rad"][-1] < EMPTY_RAD
             self.step, self.since_s = "look" if missed else following, now_s
