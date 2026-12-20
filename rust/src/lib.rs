@@ -5,6 +5,7 @@ mod config;
 mod course;
 mod episode;
 mod explored;
+mod look;
 mod places;
 mod signals;
 mod table;

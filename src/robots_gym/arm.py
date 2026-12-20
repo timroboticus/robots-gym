@@ -1,5 +1,8 @@
 """Tasks for a robot arm on a table, and a scripted rule to compare with."""
 
+import struct
+from pathlib import Path
+
 import numpy as np
 
 from robots_gym._sim import SimConfig
@@ -74,8 +77,8 @@ class ReachTask(Task):
 class PickTask(Task):
     """Pick up the thing on the table, bring it to `goal_m` and let go of it there.
 
-    The robot can't see the thing yet, so `observe` has only what it measures of itself: this judges
-    `PickRule`, which knows where the thing is.
+    `observe` has what the robot measures of itself, where its camera last saw the thing, and the
+    goal.
     """
 
     def __init__(
@@ -87,7 +90,7 @@ class PickTask(Task):
 
     def bind(self, config: SimConfig, num_envs: int) -> None:
         _needs_arm(config, thing=True)
-        self.observation_size = 4 * config.action_size + 9
+        self.observation_size = 4 * config.action_size + 19
         self._last_action = np.zeros((num_envs, config.action_size), np.float32)
         self._rest = np.array(config.rest_action, np.float32)
         self._lies_m = np.zeros(num_envs, np.float32)
@@ -102,7 +105,8 @@ class PickTask(Task):
         self._start_s[mask] = self._since_s[mask] = signals["time_s"][mask, 0]
 
     def observe(self, signals: Signals) -> Observation:
-        return _measured(signals, self._last_action, (signals["goal_m"] - signals["hand_m"]) * 5)
+        to_goal = (signals["goal_m"] - signals["hand_m"]) * 5
+        return np.column_stack([_measured(signals, self._last_action, to_goal), _seen(signals)])
 
     def step(self, signals: Signals, actions: Array) -> StepResult:
         time_s, at = signals["time_s"][:, 0], signals["true_thing_m"]
@@ -150,10 +154,34 @@ def _measured(signals: Signals, last_action: Array, to_goal: Array) -> Array:
     return np.nan_to_num(np.column_stack(columns)).astype(np.float32)
 
 
-OPEN_RAD = 1.0
+def _seen(signals: Signals) -> Array:
+    """From the hand to the thing, how long ago it was seen, and the box around it. Only 0 before
+    that."""
+    at, age_s = signals["thing_seen_m"][:, :3], signals["thing_seen_m"][:, 3:]
+    box = signals["thing_seen_box"] * [1, 1, 10, 10, 10]
+    columns = [(at - signals["hand_m"]) * 5, np.isfinite(age_s), np.clip(age_s / 5, 0, 1), box]
+    return np.nan_to_num(np.column_stack(columns)).astype(np.float32)
+
+
 SHUT_RAD = -0.17
+# The fingers only close this far without anything between them.
+EMPTY_RAD = -0.1
+# The gripper opens this far for things up to `SMALL_M` wide, and else as far as it can be of use.
+OPEN_RAD = (1.0, 1.5)
+SMALL_M = 0.055
 # The fixed finger keeps this far from the thing on the way down.
 CLEAR_M = 0.008
+# From the fixed finger to the place in the hand that `hand_m` means.
+HALF_M = 0.02
+# How far the place between the fingers can be below the top of a thing before the palm touches it.
+DEEP_M = 0.045
+LOWEST_M = 0.016
+# A ball rolls: the camera has to see a thing further away than this before the rule plans again.
+MOVED_M = 0.008
+# Further from the goal than this, it tries again.
+MISPLACED_M = 0.025
+# For looking, the arm turns this far to the side.
+ASIDE_RAD = 1.6
 DOWN = np.array([0.0, -1.0, 0.0])
 
 
@@ -161,9 +189,10 @@ class PickRule:
     """Picks up the thing from above, brings it to the goal and lets go. With `place=False` it keeps
     holding it `lift_m` above where it was.
 
-    It knows where the thing is from the `true_*` signals, as if from a perfect camera. Where its
-    own hand is, it knows from its joints only. Call it with the signals and a mask of the new
-    episodes.
+    It knows where the thing is from its camera (`thing_seen_m` and `thing_seen_box`), and where its
+    own hand is from its joints. If the arm hides the thing, it turns aside first, and it
+    tries again if it sees the thing in the wrong place. Call it with the signals and a mask of the
+    new episodes.
     """
 
     def __init__(self, config: SimConfig, place: bool = True, lift_m: float = 0.1) -> None:
@@ -188,6 +217,8 @@ class PickRule:
 
 class _Pick:
     SPEED_MPS = 0.15
+    # Long enough for several pictures.
+    LOOK_S = 0.8
 
     def __init__(self, config: SimConfig, signals: Signals, place: bool, lift_m: float) -> None:
         self.config = config
@@ -199,43 +230,75 @@ class _Pick:
         self.angles = config.arm_angles(rest)
         self.aim = np.array(config.arm_hand(self.angles)[0])
         self.correction = np.zeros(3)
-        self.thing = signals["true_thing_m"].astype(float)
-        # Above where it lies: the tips then hold the middle of the block.
-        self.height = self.thing[1] + 0.006
-        self.across = self._best_side(signals["true_thing_turn"])
-        self.fingers = OPEN_RAD
-        self.step = "above"
+        self.fingers = OPEN_RAD[0]
+        self.step = "look"
 
-    def _best_side(self, turn: Array) -> Array:
-        """The side of the block that takes the least rolling of the hand."""
-        x, y, z, w = (float(v) for v in turn)
-        side = np.array([1 - 2 * (y * y + z * z), 0.0, 2 * (x * z - w * y)])
-        side /= np.linalg.norm(side)
-        sides = [side, -side, np.array([side[2], 0, -side[0]]), np.array([-side[2], 0, side[0]])]
+    def act(self, signals: Signals) -> list[float]:
+        now_s = float(signals["time_s"][0])
+        if self.step == "look":
+            if now_s - self.since_s < self.LOOK_S:
+                return self.config.arm_action(self.angles)
+            if signals["thing_seen_m"][3] < 0.5:
+                self._plan(signals)
+                self.aim = np.array(self.config.arm_hand(self.angles)[0])
+                self.correction = np.zeros(3)
+                self.step, self.since_s = "above", now_s
+            else:
+                # Away from the side that the arm is on now.
+                self.angles[0] = -ASIDE_RAD if self.angles[0] > 0 else ASIDE_RAD
+                self.since_s = now_s + 1.0
+                return self.config.arm_action(self.angles)
+        return self._move(signals, now_s)
+
+    def _plan(self, signals: Signals) -> None:
+        self.thing = signals["thing_seen_m"][:3].astype(float)
+        x, z, narrow, wide, high = signals["thing_seen_box"].astype(float)
+        small = narrow < SMALL_M
+        self.open = OPEN_RAD[0] if small else OPEN_RAD[1]
+        # Higher up, the hand can't point down.
+        self.carry_m = float(np.clip(0.15 - (high - DEEP_M), 0.03, self.lift_m))
+        # The thing touches the fixed finger, so its middle is elsewhere in a hand that holds more.
+        self.beside_m = narrow / 2 - HALF_M
+        # The tip of the moving finger ends up higher, the wider it is open.
+        middle = high / 2 + 0.006 - 0.4 * max(narrow - 2 * HALF_M, 0.0)
+        self.height = max(middle, high - DEEP_M, LOWEST_M)
+        self.across = self._best_side(np.array([x, 0.0, z]), wide < SMALL_M)
+
+    def _best_side(self, side: Array, also_other: bool) -> Array:
+        """The way to close the fingers that takes the least rolling of the hand."""
+        sides = [side, -side]
+        if also_other:
+            sides += [np.array([side[2], 0, -side[0]]), np.array([-side[2], 0, side[0]])]
         place = [self.thing[0], self.height, self.thing[2]]
         rolls = [abs(self.config.arm_reach(self.angles, place, DOWN, s)[-2]) for s in sides]
         return sides[int(np.argmin(rolls))]
 
-    def act(self, signals: Signals) -> list[float]:
-        now_s = float(signals["time_s"][0])
+    def _move(self, signals: Signals, now_s: float) -> list[float]:
         dt, self.time_s = now_s - self.time_s, now_s
         goal, hand = signals["goal_m"].astype(float), signals["hand_m"].astype(float)
         if not np.isfinite(hand).all():
             return self.config.arm_action(self.angles)
-        beside = self.across * CLEAR_M
-        up = np.array([0.0, self.lift_m, 0.0])
-        grasp = np.array([self.thing[0], self.height, self.thing[2]])
+        seen = signals["thing_seen_m"].astype(float)
+        fresh = seen[3] < 0.3
+        if self.step == "above" and fresh and np.linalg.norm(seen[:3] - self.thing) > MOVED_M:
+            self._plan(signals)
+        clear = self.across * CLEAR_M
+        over, up = np.array([0.0, 0.06, 0.0]), np.array([0.0, self.carry_m, 0.0])
+        grasp = np.array([self.thing[0], self.height, self.thing[2]]) - self.across * self.beside_m
+        # The hand has turned on the way.
+        across = np.array(self.config.arm_hand(signals["joint_angles_rad"])[2])
         drop = np.array([goal[0], self.height + 0.003, goal[2]])
+        drop -= across * [1, 0, 1] * self.beside_m
         wanted, following = {
-            "above": (grasp - beside + up * 0.6, "down"),
-            "down": (grasp - beside, "close"),
+            "above": (grasp - clear + over, "down"),
+            "down": (grasp - clear, "close"),
             "close": (grasp, "lift"),
             "lift": (grasp + up, "carry" if self.place else "hold"),
             "hold": (grasp + up, "hold"),
             "carry": (drop + up, "lower"),
             "lower": (drop, "open"),
             "open": (drop, "leave"),
-            "leave": (drop + up * 0.6, "leave"),
+            "leave": (drop + over, "leave"),
         }[self.step]
         arrived = self._approach(wanted, dt)
         waited_s = now_s - self.since_s
@@ -243,14 +306,23 @@ class _Pick:
             # Its joints give way under load, so it aims further.
             self.correction = np.clip(self.correction + 0.15 * (wanted - hand), -0.04, 0.04)
         held = self.step in ("close", "lift", "hold", "carry", "lower")
-        self.fingers = SHUT_RAD if held else OPEN_RAD
+        self.fingers = SHUT_RAD if held else self.open
         near = np.linalg.norm(wanted - hand) < 0.004
+        if self.step == "above":
+            # Rolled and open before it goes down around the thing.
+            off = signals["joint_angles_rad"] - [*self.angles[:-1], self.fingers]
+            near &= np.abs(off).max() < 0.15
         ready = waited_s > 0.8 if self.step in ("close", "open") else near or waited_s > 5.0
         if arrived and ready and following != self.step:
-            self.step, self.since_s = following, now_s
-        across = None if self.step in ("carry", "lower", "open", "leave") else self.across
+            missed = self.step == "lift" and signals["joint_angles_rad"][-1] < EMPTY_RAD
+            self.step, self.since_s = "look" if missed else following, now_s
+        misplaced = fresh and np.linalg.norm((seen[:3] - goal)[[0, 2]]) > MISPLACED_M
+        if arrived and self.step == "leave" and misplaced:
+            # It fell over, rolled away or was never in the hand.
+            self.step, self.since_s = "look", now_s
+        keep = None if self.step in ("carry", "lower", "open", "leave") else self.across
         target = self.aim + self.correction
-        self.angles = self.config.arm_reach(self.angles, target, DOWN, across)
+        self.angles = self.config.arm_reach(self.angles, target, DOWN, keep)
         return self.config.arm_action([*self.angles[:-1], self.fingers])
 
     def _approach(self, wanted: Array, dt: float) -> bool:
@@ -264,3 +336,39 @@ class _Pick:
         height = self.aim[1] + share * (wanted[1] - self.aim[1])
         self.aim = np.array([out * np.sin(side), height, -out * np.cos(side)])
         return share == 1.0
+
+
+class ArmPolicy:
+    """A network that practised `PickTask` on the graphics card (`policy.bin` of `go-task arm:train`
+    in training). Call it with the observations of `PickTask`."""
+
+    # Most that a decision changes the last target, the gripper's last.
+    STEP_RAD = (0.08, 0.08, 0.08, 0.08, 0.08, 0.15)
+
+    def __init__(self, config: SimConfig, file: str | Path) -> None:
+        low, high = (np.array(config.arm_angles([end] * config.action_size)) for end in (-1.0, 1.0))
+        self._step = 2 * np.array(self.STEP_RAD) / (high - low)
+        data, at = Path(file).read_bytes(), 4
+        self._layers = []
+        for _ in range(struct.unpack_from("<I", data)[0]):
+            rows, columns = struct.unpack_from("<II", data, at)
+            values = np.frombuffer(data, "<f4", rows * (columns + 1), at + 8)
+            self._layers.append((values[: rows * columns].reshape(rows, columns), values[-rows:]))
+            at += 8 + 4 * len(values)
+
+    @property
+    def macs(self) -> int:
+        """For `WorldConfig.macs`."""
+        return sum(weights.size for weights, _ in self._layers)
+
+    def __call__(self, observation: Observation, first: Mask | None = None) -> Array:
+        assert isinstance(observation, np.ndarray)
+        x = observation
+        for i, (weights, biases) in enumerate(self._layers):
+            if i:
+                x = np.where(x > 0, x, np.expm1(np.minimum(x, 0)))
+            x = x @ weights.T + biases
+        size = len(self._step)
+        # The last action, which is the target that its joints go for, is in what it observes.
+        last = observation[:, 3 * size + 9 : 4 * size + 9]
+        return np.clip(last + self._step * np.clip(x, -1, 1), -1, 1).astype(np.float32)

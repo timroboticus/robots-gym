@@ -180,12 +180,16 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 
 ### An arm on a table
 `SO101` is the [SO-101](https://github.com/TheRobotStudio/SO-ARM100) follower arm with 12 V servos: five joints and a gripper,
-0.63 kg, bolted to a table. Nothing has to be downloaded. `robots/so101.ron` lists its parts, and `robots/so101/body.ron` its
+0.63 kg, bolted to a table, with a D435i camera on a post at the opposite edge. Two wall adapters feed it, so `battery_soc` is 0. Nothing has to be downloaded. `robots/so101.ron` lists its parts, and `robots/so101/body.ron` its
 links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 
-- `WorldConfig(robot=SO101, thing="block")` puts a 4 cm wooden block on the table and a goal elsewhere on it, both `reach_m`
+- `WorldConfig(robot=SO101, thing="block")` puts a 4 cm wooden block, or by its name one of the real objects in `$ROBOTS_OBJECTS`, on the table and a goal elsewhere on it, both `reach_m`
   (0.15 to 0.26 m) from the first joint and up to 60° to either side. Without a `thing`, the goal is in the air.
   `course`, `fallen`, `stairs_m` and `furnished` don't go with an arm.
+- Its program finds the thing in the camera's depth picture (160 × 90 distances, 5 times a second, no graphics card needed): `thing_seen_m` is the
+  middle and how many seconds ago it was seen, and `thing_seen_box` the box around it. Both stay as they were while the arm
+  hides a part of the thing, such as when it holds it, and are NaN before the first time. The error for the block is 2 mm in the
+  middle and 5 mm at most. The camera never takes colour pictures, whatever `picture_px` is.
 - An action is one angle per joint, in the order of the robot file: -1 to 1 spans what the joint can do, and the last one opens the gripper.
   A program on the computer turns the joints there no faster than their `max_speed_rad_s`. Zeros are therefore the middle of
   every range; `SimConfig.rest_action` keeps the arm as it starts.
@@ -195,24 +199,28 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 - `ReachTask`: bring the hand within 1.5 cm of `goal_m` for 0.5 s without touching the table. Ends with `success`, `collision`,
   `power_lost` or `timeout`.
 - `PickTask`: bring the thing within 3 cm of `goal_m`, on the table and let go. Ends with `success`, `dropped` (off the table),
-  `power_lost` or `timeout`. The arm has no camera yet, so nothing in its observations says where the thing is.
-- `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it, or with `place=False` only lifts. It reads `true_*` signals, as if it had a perfect
-  camera: something to compare with, not a controller for a real arm.
+  `power_lost` or `timeout`.
+- `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it with what the robot measures and sees, or with `place=False` only lifts.
+- `ArmPolicy(config, file)`: a network from `go-task arm:train` in training, as `observations -> actions` for `PickTask`, with its `macs`.
+- `python -m robots_gym.practice OUT.json --robot so101` writes arm, table and block in MuJoCo's format, to practise in another
+  simulator. `SimConfig.practice()` returns the same, with `hand` and `reach_m`.
 - In the window, W/S, A/D and I/K move the hand, the arrow keys tilt and roll it, and E and Q close and open the gripper. Tab switches
   to turning joints one by one. The first key takes over from the policy until `R`.
-- `examples/arm.py` has `play`, `watch` and `eval`.
-- Not modelled: 0.5 to 0.9° of play in the gears, the servos' own protection against overload, and time on their bus.
+- `examples/arm.py` has `play`, `watch` and `eval`, which also takes `--policy FILE`.
+- Not modelled: errors in where the camera is mounted, depth errors that neighbouring pixels share, 0.5 to 0.9° of play in the gears, the servos' own protection against overload, and time on their bus.
 
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
 order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `depth_m` has 32 × 18 distances along
-the depth camera's axis, row by row from the top left (NaN: nothing in range). Without joints, wheels or depth, their
+the depth camera's axis, row by row from the top left (NaN: nothing in range), and 160 × 90 for an arm. Without joints, wheels or depth, their
 signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is
 there only on legs. Signals of an arm are 0 wide on other robots. Positions are in the frame of its base: x to the right, y
 up from the table, z back. `hand_m`, `hand_points`, `goal_m` and `true_thing_m` are 3 wide, `true_thing_turn` 4 (a
-quaternion: x, y, z, w) and `true_held` 1; the last three of them need a `thing`. `images` is N × height × width × 3
+quaternion: x, y, z, w) and `true_held` 1; `thing_seen_m` is 4 wide (place, and seconds since it was seen) and `thing_seen_box` 5
+(x and z of the direction across the thing's narrower side, the lengths of that side and of the other one, and its height, m). Those about the
+thing need a `thing`. `images` is N × height × width × 3
 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
@@ -220,9 +228,9 @@ quaternion: x, y, z, w) and `true_held` 1; the last three of them need a `thing`
 | `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
-| `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s`, `true_wind_mps` (with gusts) |
+| `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
-| `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
+| `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot

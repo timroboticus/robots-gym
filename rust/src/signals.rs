@@ -10,7 +10,8 @@ use pyo3::types::PyDict;
 use std::sync::atomic::Ordering;
 
 use crate::arm::{Arm, Grip};
-use crate::episode::{Doing, Episode, EpisodeConfig, Machine, heading_of};
+use crate::episode::{Doing, Episode, EpisodeConfig, Looking, Machine, heading_of};
+use crate::look::{self, Seen};
 use crate::walker::{DEPTH_PIXELS, smaller};
 
 /// What signals are read from.
@@ -54,10 +55,16 @@ impl Robot<'_> {
     /// Where the thing on the table is, in the frame of the base.
     fn thing(&self) -> Option<Transform> {
         let thing = *self.world.get::<Transform>(self.episode.thing?)?;
-        let base = self.episode.table.as_ref()?.base;
+        let table = self.episode.table.as_ref()?;
+        let middle = Transform::from_translation(table.thing.as_ref()?.0.middle());
         Some(Transform::from_matrix(
-            base.to_matrix().inverse() * thing.to_matrix(),
+            table.base.to_matrix().inverse() * (thing * middle).to_matrix(),
         ))
+    }
+
+    /// Where the arm's own camera last saw all of the thing.
+    fn seen(&self) -> Option<Seen> {
+        self.world.get::<Looking>(self.episode.robot)?.0.get()
     }
 
     /// Both fingers touch the thing, and nothing else does.
@@ -200,11 +207,54 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     // Row by row from the top left, `NaN` where it sees nothing.
     (
         "depth_m",
-        |config| config.layout.depth.map_or(0, |_| DEPTH_PIXELS),
+        |config| match (config.layout.depth, config.machine.arm()) {
+            (None, _) => 0,
+            (_, None) => DEPTH_PIXELS,
+            _ => look::PIXELS,
+        },
         |r, out| {
             let camera = r.config.layout.depth.and_then(|d| r.state.cameras.get(&d));
             match camera.and_then(|c| c.depth.as_ref()) {
+                Some(depth) if depth.distances_m.len() == out.len() => {
+                    out.copy_from_slice(&depth.distances_m);
+                }
                 Some(depth) => out.copy_from_slice(&smaller(&depth.distances_m)),
+                None => out.fill(f32::NAN),
+            }
+        },
+    ),
+    // Where an arm's camera last saw all of the thing on its table: its middle, in the frame of the base,
+    // and how long ago that was. `NaN` before the first time.
+    (
+        "thing_seen_m",
+        |config| thing_only(config, 4),
+        |r, out| {
+            if out.is_empty() {
+                return;
+            }
+            match r.seen() {
+                Some(seen) => seen
+                    .at_m
+                    .extend(r.state.time_s - seen.taken_s)
+                    .write_to_slice(out),
+                None => out.fill(f32::NAN),
+            }
+        },
+    ),
+    // The box around it then: x and z of the direction across its narrower side, the length of that
+    // side and of the other one, and its height.
+    (
+        "thing_seen_box",
+        |config| thing_only(config, 5),
+        |r, out| {
+            if out.is_empty() {
+                return;
+            }
+            match r.seen() {
+                Some(seen) => {
+                    seen.side.xz().write_to_slice(out);
+                    seen.size_m.write_to_slice(&mut out[2..]);
+                }
                 None => out.fill(f32::NAN),
             }
         },

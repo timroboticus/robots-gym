@@ -13,12 +13,13 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
-use crate::arm::{self, Arm};
+use crate::arm::{self, Arm, Sight};
 use crate::config::Settings;
 use crate::course::{Course, spawn_post, tags};
 use crate::explored::Explored;
+use crate::look;
 use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
-use crate::table::Table;
+use crate::table::{Table, Thing};
 use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
 
@@ -116,7 +117,12 @@ impl Machine {
                 commands.entity(robot).insert(Doing(doing));
                 robot
             }
-            Machine::Arm(build, arm) => spawn_jointed(commands, build, at, (**arm).clone()),
+            Machine::Arm(build, arm) => {
+                let (arm, sight) = arm.launch();
+                let robot = spawn_jointed(commands, build, at, arm);
+                commands.entity(robot).insert(Looking(sight));
+                robot
+            }
         }
     }
 }
@@ -128,6 +134,8 @@ pub struct EpisodeConfig {
     pub arena: ArenaConfig,
     /// Used instead of the arena.
     pub room: Option<Furnished>,
+    /// On the table of an arm.
+    pub thing: Option<Thing>,
     /// Where a robot falls that starts fallen.
     pub place: Place,
     /// Simulation updates (1/60 s) per action.
@@ -275,8 +283,8 @@ struct Scene {
 }
 
 fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
-    if config.machine.arm().is_some() {
-        let table = Table::sample(&config.world, rng);
+    if let Some(arm) = config.machine.arm() {
+        let table = Table::sample(&config.world, config.thing.as_ref(), arm.rest_m(), rng);
         let empty = ArenaConfig {
             obstacle_count: 0,
             ..config.arena.clone()
@@ -546,15 +554,17 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         None => circuit.set_filming(false),
     }
     // Only the pilot for courses looks for things as small as a mug, and it takes three times as long.
-    let depth_px = if way_m.is_some() || config.world.fine_depth {
-        CAMERA_PX
+    let (depth_px, depth_hz) = if config.machine.arm().is_some() {
+        (look::PX, look::RATE_HZ)
+    } else if way_m.is_some() || config.world.fine_depth {
+        (CAMERA_PX, DEPTH_HZ)
     } else {
-        DEPTH_PX
+        (DEPTH_PX, DEPTH_HZ)
     };
     circuit.set_depth_format(DepthFormat {
         width: depth_px.0,
         height: depth_px.1,
-        rate_hz: DEPTH_HZ,
+        rate_hz: depth_hz,
     });
     if way_m.is_some() {
         circuit.look_for_tags(tags(goal), TagFormat::default());
@@ -585,6 +595,10 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
 /// What the robot's program tells about itself.
 #[derive(Component)]
 pub struct Doing(pub Arc<Shared>);
+
+/// What the program of an arm says that it sees.
+#[derive(Component)]
+pub struct Looking(pub Arc<Sight>);
 
 /// Marks the goal's visual.
 #[derive(Component)]
@@ -709,11 +723,12 @@ impl HeadlessSim {
     }
 }
 
-/// The robot alone on its floor, in MuJoCo's XML format.
-pub fn export(config: &EpisodeConfig) -> Result<(String, &Walker), String> {
-    let Machine::Legs(_, walker) = &config.machine else {
+/// A robot with joints, in MuJoCo's XML format: one with legs alone on its floor, an arm with its table
+/// and what lies on it.
+pub fn export(config: &EpisodeConfig) -> Result<String, String> {
+    if config.machine.wheel_base().is_some() {
         return Err("only robots with joints can be exported".into());
-    };
+    }
     let mut app = headless_app(0);
     app.finish();
     app.cleanup();
@@ -725,14 +740,29 @@ pub fn export(config: &EpisodeConfig) -> Result<(String, &Walker), String> {
     let layout = ArenaLayout::generate(0, &arena)?;
     layout.spawn_lit(&mut world.commands(), &arena, None);
     let mut commands = world.commands();
-    let robot = spawn_jointed(
-        &mut commands,
-        &walker.plain,
-        Transform::IDENTITY,
-        (**walker).clone(),
-    );
+    let (robot, thing) = match &config.machine {
+        Machine::Legs(_, walker) => {
+            let program = (**walker).clone();
+            let robot = spawn_jointed(&mut commands, &walker.plain, Transform::IDENTITY, program);
+            (robot, None)
+        }
+        machine => {
+            let mut rng = ChaCha8Rng::seed_from_u64(0);
+            let arm = machine.arm().expect("not on wheels");
+            let table = Table::sample(&config.world, config.thing.as_ref(), arm.rest_m(), &mut rng);
+            let wood = config.arena.obstacle_material.as_ref();
+            let thing = table.spawn(&mut commands, wood.expect("set in SimConfig"));
+            let computer = &config.layout.computer_name;
+            (
+                machine.spawn(&mut commands, table.base, None, computer),
+                thing,
+            )
+        }
+    };
     world.flush();
-    let text = export_mjcf(world)?;
-    let text = text.replace(&format!("{}/", robot.to_bits()), "");
-    Ok((text, walker))
+    let mut text = export_mjcf(world)?;
+    for tree in [Some(robot), thing].into_iter().flatten() {
+        text = text.replace(&format!("{}/", tree.to_bits()), "");
+    }
+    Ok(text)
 }

@@ -11,10 +11,10 @@ use pyo3::types::PyDict;
 
 use crate::arm::{Arm, Grip};
 use crate::course::ARENA_M;
-use crate::episode::{EpisodeConfig, Furnished, RobotLayout, export, load_robot};
+use crate::episode::{EpisodeConfig, Furnished, Machine, RobotLayout, export, load_robot};
 use crate::places::Place;
 use crate::signals;
-use crate::table::THINGS;
+use crate::table::{BLOCK, Thing};
 
 /// Read by name from Python's `WorldConfig`, which says what they mean.
 #[derive(Clone, FromPyObject)]
@@ -45,6 +45,7 @@ pub struct Settings {
     pub course: bool,
     pub fine_depth: bool,
     pub lighting: Option<Vec<String>>,
+    pub furnished: bool,
     pub room_size_m: (f32, f32),
     pub robot_radius_m: f32,
     pub things: (usize, usize),
@@ -102,12 +103,12 @@ pub struct SimConfig {
 
 #[pymethods]
 impl SimConfig {
-    /// `objects` is their folder, for a furnished room. `bodies` has the folders that
+    /// `objects` is their folder, for a furnished room or a real thing on an arm's table. `bodies` has the folders that
     /// `robots_gym.get` makes.
     #[new]
     fn new(
         robot_ron: &str,
-        world: Settings,
+        mut world: Settings,
         objects: Option<PathBuf>,
         bodies: PathBuf,
     ) -> PyResult<Self> {
@@ -121,6 +122,10 @@ impl SimConfig {
         world.check_weather().map_err(PyValueError::new_err)?;
         let machine =
             load_robot(&world.robot, robot_ron, &world, &bodies).map_err(PyValueError::new_err)?;
+        if machine.arm().is_some() {
+            // Its camera only measures distances, which takes no graphics card.
+            world.picture_px = None;
+        }
         let catalog = parts::catalog();
         let layout = RobotLayout::new(&machine).map_err(PyValueError::new_err)?;
         let layout = RobotLayout {
@@ -135,14 +140,10 @@ impl SimConfig {
         }
         if machine.arm().is_some() {
             let (near, far) = world.reach_m;
-            let unknown = |t: &String| !THINGS.contains(&t.as_str());
             let problem = if world.course || world.fallen || world.stairs_m.is_some() {
                 Some("`course`, `fallen` and `stairs_m` are for robots with legs".to_string())
-            } else if objects.is_some() {
+            } else if world.furnished {
                 Some("an arm stands on a table of its own, not in a furnished room".to_string())
-            } else if let Some(thing) = world.thing.as_ref().filter(|t| unknown(t)) {
-                let names = THINGS.join(", ");
-                Some(format!("unknown thing `{thing}`; there is {names}"))
             } else if !(0.1..=far).contains(&near) || far > 0.45 {
                 Some(format!(
                     "`reach_m` has to be two distances between 0.1 and 0.45 m, got {near} and {far}"
@@ -156,8 +157,21 @@ impl SimConfig {
         } else if world.thing.is_some() {
             return Err(PyValueError::new_err("`thing` is for robot arms"));
         }
+        let thing = match (&world.thing, &objects) {
+            (None, _) => None,
+            (Some(name), _) if name == BLOCK => Some(Thing::Block),
+            (Some(name), Some(folder)) => {
+                let objects = load_objects(folder.clone())?;
+                Some(Thing::object(objects, name).map_err(PyValueError::new_err)?)
+            }
+            (Some(name), None) => {
+                let message = format!("`{name}` is a real object: give their folder");
+                return Err(PyValueError::new_err(message));
+            }
+        };
+        let objects = objects.filter(|_| world.furnished);
         if world.course {
-            let problem = if matches!(machine, crate::episode::Machine::Wheels(..)) {
+            let problem = if matches!(machine, Machine::Wheels(..)) {
                 Some("`course` is for robots with legs".to_string())
             } else if world.stairs_m.is_some() || world.fallen {
                 Some("`course` goes neither with `stairs_m` nor with `fallen`".to_string())
@@ -242,6 +256,7 @@ impl SimConfig {
                 arena,
                 room,
                 place,
+                thing,
                 updates_per_action: (update_hz / control_hz) as usize,
                 world,
             },
@@ -335,11 +350,20 @@ impl SimConfig {
     }
 
     /// A robot with joints for practice elsewhere, as a dictionary: `mjcf`, the robot alone on its
-    /// floor in MuJoCo's XML format, `joints`, a list of what each drive does, and `walking`, the file
-    /// of the policy that walks.
+    /// floor, or an arm with its table and the block, in MuJoCo's XML format, and `joints`, a list of what
+    /// each drive does. With legs also `walking`, the file of the policy that walks. For an arm `hand`, as in
+    /// the robot's file, and `reach_m`.
     fn practice<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let (mjcf, walker) = export(&self.inner).map_err(PyValueError::new_err)?;
-        let build = &walker.plain;
+        if matches!(self.inner.thing, Some(Thing::Object(..))) {
+            let message = "only the block can be exported, not a real object";
+            return Err(PyValueError::new_err(message));
+        }
+        let mjcf = export(&self.inner).map_err(PyValueError::new_err)?;
+        let build = match &self.inner.machine {
+            Machine::Legs(_, walker) => &walker.plain,
+            Machine::Arm(build, _) => &**build,
+            Machine::Wheels(..) => unreachable!("not exported"),
+        };
         let mut joints = Vec::new();
         for joint in &build.design.joints {
             let (motor, gear_efficiency) = build.motor(joint);
@@ -366,7 +390,22 @@ impl SimConfig {
         let robot = PyDict::new(py);
         robot.set_item("mjcf", mjcf)?;
         robot.set_item("joints", joints)?;
-        robot.set_item("walking", walker.walking.to_string_lossy())?;
+        match &self.inner.machine {
+            Machine::Legs(_, walker) => {
+                robot.set_item("walking", walker.walking.to_string_lossy())?;
+            }
+            machine => {
+                let hand = machine.arm().expect("not on wheels").hand();
+                let row = PyDict::new(py);
+                row.set_item("link", &hand.link)?;
+                row.set_item("at_m", hand.at_m.to_array())?;
+                row.set_item("points", hand.points.to_array())?;
+                row.set_item("across", hand.across.to_array())?;
+                row.set_item("fingers", hand.fingers.to_vec())?;
+                robot.set_item("hand", row)?;
+                robot.set_item("reach_m", self.inner.world.reach_m)?;
+            }
+        }
         Ok(robot)
     }
 

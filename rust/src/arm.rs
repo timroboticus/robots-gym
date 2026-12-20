@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
 
+use crate::look::{Eye, Seen};
 use crate::walker::{joint_limits, load_meshes, without_looks};
 
 const RATE_HZ: f32 = 50.0;
@@ -45,6 +47,24 @@ pub struct Arm {
     /// The links of each finger, with what is welded to them.
     pub fingers: [Vec<String>; 2],
     setpoint: Vec<f32>,
+    /// Of the joints.
+    drives: Vec<String>,
+    eye: Option<Eye>,
+    seen: Arc<Sight>,
+}
+
+/// What the program on the arm's computer says about the thing on the table.
+#[derive(Default)]
+pub struct Sight(Mutex<Option<Seen>>);
+
+impl Sight {
+    pub fn get(&self) -> Option<Seen> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, seen: Option<Seen>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = seen;
+    }
 }
 
 /// Reads an arm whose body is in the folder `extras`. Its looks come from `bodies`, if they are there.
@@ -102,6 +122,13 @@ pub fn load(
         chain: chain.collect(),
         hand,
         fingers,
+        drives: design
+            .joints
+            .iter()
+            .map(|j| JointedBuild::drive(&j.name))
+            .collect(),
+        eye: Eye::new(design, &body, &build.netlist),
+        seen: Arc::default(),
     };
     Ok((build, arm))
 }
@@ -123,6 +150,20 @@ fn welded(link: &Link, names: &mut Vec<String>) {
 }
 
 impl Arm {
+    /// One that shares nothing with others.
+    pub fn launch(&self) -> (Self, Arc<Sight>) {
+        let seen = Arc::<Sight>::default();
+        let own = Self {
+            seen: seen.clone(),
+            ..self.clone()
+        };
+        (own, seen)
+    }
+
+    pub fn hand(&self) -> &Hand {
+        &self.hand
+    }
+
     pub fn action_size(&self) -> usize {
         self.joints.len()
     }
@@ -161,6 +202,12 @@ impl Arm {
     /// The action that keeps it as it starts.
     pub fn rest_action(&self) -> Vec<f32> {
         self.action(&self.joints.iter().map(|j| j.start).collect::<Vec<_>>())
+    }
+
+    /// Where its hand starts.
+    pub fn rest_m(&self) -> Vec3 {
+        let start: Vec<f32> = self.joints.iter().map(|j| j.start).collect();
+        self.grip(&start).at_m
     }
 
     pub fn grip(&self, angles_rad: &[f32]) -> Grip {
@@ -283,6 +330,10 @@ impl Program for Arm {
 
     fn reset(&mut self) {
         self.setpoint = self.joints.iter().map(|j| j.start).collect();
+        self.seen.set(None);
+        if let Some(eye) = &mut self.eye {
+            eye.reset();
+        }
     }
 
     fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
@@ -292,6 +343,13 @@ impl Program for Arm {
             let (low, high) = joint.ends;
             *setpoint += (io.operator[i].clamp(low, high) - *setpoint).clamp(-most, most);
             command[i] = *setpoint;
+        }
+        let angles = self.drives.iter().map(|d| Some(io.joint(d)?.angle_rad));
+        if let (Some(eye), Some(angles)) = (&mut self.eye, angles.collect()) {
+            let picture = io.depth(&eye.camera);
+            if let Some(seen) = eye.look(io.time_s, angles, picture) {
+                self.seen.set(Some(seen));
+            }
         }
         command
     }

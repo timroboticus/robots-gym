@@ -3,7 +3,9 @@
 python examples/arm.py play            # you move it
 python examples/arm.py watch 5         # a scripted rule picks up the block, on table 5
 python examples/arm.py eval            # the same rule on 50 tables, without a window
+python examples/arm.py eval --thing baseball   # a real thing, see $ROBOTS_OBJECTS
 python examples/arm.py play --thing none
+python examples/arm.py eval --policy policy.bin   # a trained network instead of the rule
 """
 
 import argparse
@@ -13,7 +15,7 @@ import numpy as np
 
 import robots_gym as gym
 
-EVAL_SEEDS = range(20_000, 20_050)
+EVAL_SEEDS = range(30_000, 30_050)
 
 
 class Play(gym.PickTask):
@@ -32,7 +34,7 @@ class Play(gym.PickTask):
     def reset(self, signals, mask):
         self.signals = signals
         if self.by_itself:
-            print("It brings the block to the green dot. Move it yourself with the keys.")
+            print("It brings the thing to the green dot. Move it yourself with the keys.")
         print("W/S ahead and back, A/D left and right, I/K up and down, up/down tilt the hand,")
         print("left/right roll it, E closes and Q opens the gripper.")
         print("Tab: keys turn joints instead (A/D, W/S, I/K, up/down, left/right), and back.")
@@ -50,19 +52,20 @@ class Play(gym.PickTask):
         return self.rule(self.signals, np.array([first])) if self.rule else self.rest
 
 
-def evaluate(world: gym.WorldConfig) -> None:
+def evaluate(world: gym.WorldConfig, seeds: range, policy_file: str | None) -> None:
     """One try on every table. Says how each ended and where the rule was then."""
-    count = len(EVAL_SEEDS)
+    count = len(seeds)
     env = gym.RobotVectorEnv(count, world, gym.PickTask())
-    _, info = env.reset(options={"episode_seeds": list(EVAL_SEEDS)})
+    observations, info = env.reset(options={"episode_seeds": list(seeds)})
     signals, first = info["signals"], np.ones(count, np.bool_)
     rule = gym.PickRule(env.sim_config)
+    policy = gym.ArmPolicy(env.sim_config, policy_file) if policy_file else None
     ended: dict[int, tuple[str, str, float]] = {}
     start_s = signals["time_s"][:, 0].copy()
     while len(ended) < count:
-        actions = rule(signals, first)
-        steps = rule.steps()
-        _, _, terminated, truncated, info = env.step(actions)
+        actions = policy(observations) if policy else rule(signals, first)
+        steps = [""] * count if policy else rule.steps()
+        observations, _, terminated, truncated, info = env.step(actions)
         signals, first = info["signals"], terminated | truncated
         for i in np.flatnonzero(first):
             how = next(name for name, mask in info["outcome"].items() if mask[i])
@@ -74,19 +77,24 @@ def evaluate(world: gym.WorldConfig) -> None:
         print(f"{np.median(took):.1f} s in the middle, {max(took):.1f} s at most")
     for i, (how, step, took_s) in sorted(ended.items()):
         if how != "success":
-            print(f"table {EVAL_SEEDS[i]}: {how} at '{step}' after {took_s:.1f} s")
+            print(f"table {seeds[i]}: {how} at '{step}' after {took_s:.1f} s")
 
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
 parser.add_argument("mode", choices=("play", "watch", "eval"))
 parser.add_argument("table", nargs="?", type=int, default=0, help="number of the first table")
-parser.add_argument("--thing", default="block", help="`none` for an empty table")
+parser.add_argument("--tables", type=int, help="for eval: another first table")
+parser.add_argument("--policy", help="for eval: a trained network")
+parser.add_argument(
+    "--thing", default="block", help="`block`, a real object, or `none` for an empty table"
+)
 args = parser.parse_args()
 if args.thing == "none" and args.mode != "play":
     parser.error("the rule needs a thing")
 world = gym.WorldConfig(robot=gym.SO101, thing=None if args.thing == "none" else args.thing)
 if args.mode == "eval":
-    evaluate(world)
+    first = EVAL_SEEDS.start if args.tables is None else args.tables
+    evaluate(world, range(first, first + len(EVAL_SEEDS)), args.policy)
 else:
     task = Play(by_itself=args.mode == "watch")
     gym.view(task, world, task, seeds=range(args.table, args.table + 1000))

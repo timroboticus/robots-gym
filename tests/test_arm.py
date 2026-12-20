@@ -1,9 +1,12 @@
+import os
+import struct
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from robots_gym import SO101, PickRule, PickTask, ReachTask, RobotVectorEnv, WorldConfig
+from robots_gym import SO101, ArmPolicy, PickRule, PickTask, ReachTask, RobotVectorEnv, WorldConfig
 from robots_gym._sim import SimConfig, VecSim
 
 REACH = WorldConfig(robot=SO101)
@@ -99,6 +102,73 @@ def test_the_goal_of_reaching_can_be_reached() -> None:
     assert set(outcome.values()) == {"success"}, outcome
 
 
+def test_sees_where_the_block_is(arm: SimConfig) -> None:
+    sim = VecSim(arm, list(range(12)))
+    start = sim.signals()["thing_seen_m"]
+    assert np.isnan(start).all(axis=1).any()
+    # Out of its camera's way.
+    aside = arm.arm_angles(arm.rest_action or [])
+    aside[0] = 1.8
+    for _ in range(50):
+        sim.step(actions(arm, [aside] * 12))
+    signals = sim.signals()
+    at, box = signals["thing_seen_m"], signals["thing_seen_box"]
+    seen = np.isfinite(at[:, 3]) & (at[:, 3] < 0.5)
+    assert seen.sum() >= 10
+    np.testing.assert_allclose(at[seen, :3], signals["true_thing_m"][seen], atol=0.01)
+    np.testing.assert_allclose(box[seen, 2:], 0.04, atol=0.012)
+
+
+def test_a_covered_block_keeps_its_place(arm: SimConfig) -> None:
+    """The hand above it hides it, so the robot goes by what it saw before."""
+    rule, sim = PickRule(arm, place=False), VecSim(arm, [1])
+    for step in range(20 * 10):
+        sim.step(rule(sim.signals(), np.array([step == 0])))
+    signals = sim.signals()
+    assert signals["true_held"][0, 0] == 1
+    assert signals["thing_seen_m"][0, 3] > 3 and signals["thing_seen_m"][0, 1] < 0.03
+
+
+def test_the_rule_never_reads_the_truth(arm: SimConfig) -> None:
+    sim = VecSim(arm, [1])
+    rule = PickRule(arm)
+    for step in range(60):
+        measured = {k: v for k, v in sim.signals().items() if not k.startswith("true_")}
+        sim.step(rule(measured, np.array([step == 0])))
+    assert rule.steps() != ["look"]
+
+
+@pytest.mark.skipif("ROBOTS_OBJECTS" not in os.environ, reason="needs the real objects")
+def test_picks_up_a_real_thing() -> None:
+    config = WorldConfig(robot=SO101, thing="baseball").build()
+    rule, sim = PickRule(config, place=False), VecSim(config, [3])
+    for step in range(20 * 10):
+        sim.step(rule(sim.signals(), np.array([step == 0])))
+    assert sim.signals()["true_held"][0, 0] == 1
+
+
+def test_a_policy_changes_its_last_target(arm: SimConfig, tmp_path: Path) -> None:
+    """One whose only layer always says 1 for the first joint and -1 for the second."""
+    weights, biases = np.zeros((6, 43), "<f4"), np.array([1, -1, 0, 0, 0, 0], "<f4")
+    file = tmp_path / "policy.bin"
+    file.write_bytes(struct.pack("<III", 1, 6, 43) + weights.tobytes() + biases.tobytes())
+    policy = ArmPolicy(arm, file)
+    env = RobotVectorEnv(1, PICK, PickTask())
+    observation, _ = env.reset(seed=0)
+    assert isinstance(observation, np.ndarray) and observation.shape == (1, 43)
+    action = policy(observation)
+    change = np.subtract(arm.arm_angles(action[0]), arm.arm_angles(arm.rest_action or []))
+    np.testing.assert_allclose(change, [0.08, -0.08, 0, 0, 0, 0], atol=1e-5)
+    assert policy.macs == 6 * 43
+
+
+def test_practice_gets_the_arm_its_table_and_the_block(arm: SimConfig) -> None:
+    robot = arm.practice()
+    assert [j["name"] for j in robot["joints"]][-1] == "moving_jaw"
+    for name in ('name="block"', 'name="gripper"', 'name="static/'):
+        assert name in robot["mjcf"]
+
+
 def test_lifts_the_block_and_holds_it(arm: SimConfig) -> None:
     rule = PickRule(arm, place=False)
     sim = VecSim(arm, [1, 2, 3])
@@ -144,8 +214,8 @@ def test_picks_and_places() -> None:
 
 
 def test_what_does_not_go_with_an_arm_is_an_error() -> None:
-    with pytest.raises(ValueError, match="unknown thing `cup`"):
-        WorldConfig(robot=SO101, thing="cup").build()
+    with pytest.raises(ValueError, match="not in a furnished room"):
+        SimConfig(SO101.read_text(), WorldConfig(robot=SO101, furnished=True), None, Path())
     with pytest.raises(ValueError, match="for robots with legs"):
         WorldConfig(robot=SO101, fallen=True).build()
     with pytest.raises(ValueError, match="for robot arms"):

@@ -1,7 +1,10 @@
 //! What an arm stands on and has to move: a table of ours, a wooden block and a place to bring it to.
 
 use bevy::prelude::*;
+use std::sync::Arc;
+
 use engine::prelude::*;
+use objects::Objects;
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
@@ -10,22 +13,103 @@ use crate::config::Settings;
 pub const TOP_M: f32 = 0.75;
 /// Side of the block.
 pub const BLOCK_M: f32 = 0.04;
-pub const THINGS: [&str; 1] = ["block"];
+pub const BLOCK: &str = "block";
+/// Between an object and the table when it is put there.
+const GAP_M: f32 = 0.001;
 
 const SIZE_M: Vec2 = Vec2::new(1.0, 0.7);
 const THICK_M: f32 = 0.025;
 const LEG_M: f32 = 0.05;
 /// From the back edge to the middle of the arm's base.
 const BASE_IN_M: f32 = 0.1;
+/// Things as high as this would stand in the arm's hand if they were anywhere near where it starts.
+const HIGH_M: f32 = 0.06;
+const HAND_M: f32 = 0.1;
 /// Furthest to either side.
 const ASIDE_RAD: f32 = std::f32::consts::FRAC_PI_3;
 const APART_M: f32 = 0.08;
+
+/// What lies on the table.
+#[derive(Clone)]
+pub enum Thing {
+    Block,
+    /// One of the real objects.
+    Object(Arc<Objects>, usize),
+}
+
+impl Thing {
+    /// By its id, or else its class.
+    pub fn object(objects: Arc<Objects>, name: &str) -> Result<Self, String> {
+        let mut all = objects.all.iter();
+        let found = all
+            .position(|o| o.spec.id == name)
+            .or_else(|| objects.all.iter().position(|o| o.spec.class == name));
+        match found {
+            Some(i) => Ok(Self::Object(objects, i)),
+            None => {
+                let ids: Vec<_> = objects.all.iter().map(|o| o.spec.id.as_str()).collect();
+                let ids = ids.join(", ");
+                Err(format!("unknown thing `{name}`; there is {BLOCK}, {ids}"))
+            }
+        }
+    }
+
+    /// Of the box around it, from its own origin.
+    pub fn middle(&self) -> Vec3 {
+        match self {
+            Thing::Block => Vec3::ZERO,
+            Thing::Object(objects, i) => {
+                let (low, high) = objects.all[*i].mesh.bounds();
+                (low + high) / 2.0
+            }
+        }
+    }
+
+    fn half_width(&self) -> f32 {
+        match self {
+            Thing::Block => BLOCK_M / 2.0,
+            Thing::Object(objects, i) => objects.all[*i].size().xz().max_element() / 2.0,
+        }
+    }
+
+    /// How high its middle is when it stands on the table.
+    fn half_height(&self) -> f32 {
+        match self {
+            Thing::Block => BLOCK_M / 2.0,
+            Thing::Object(objects, i) => objects.all[*i].size().y / 2.0,
+        }
+    }
+
+    fn body(&self, wood: &MaterialSpec) -> BodyDef {
+        let mut body = BodyDef::new(BLOCK, JointDef::Free);
+        body.geoms.push(match self {
+            Thing::Block => GeomDef::solid(BLOCK, Shape::Box(Vec3::splat(BLOCK_M)), wood.clone())
+                .colored(Color::srgb(0.2, 0.45, 0.8)),
+            Thing::Object(objects, i) => {
+                let object = &objects.all[*i];
+                body.name = object.spec.id.clone();
+                // As in furnished rooms.
+                let material = MaterialSpec {
+                    id: object.spec.id.clone(),
+                    density_kg_m3: 0.0,
+                    friction: 0.5,
+                    restitution: 0.0,
+                    roughness: None,
+                    source: "estimate".into(),
+                };
+                let shape = Shape::Mesh(object.mesh.clone());
+                GeomDef::new("object", shape, object.spec.mass_kg, material)
+            }
+        });
+        body
+    }
+}
 
 #[derive(Clone)]
 pub struct Table {
     /// Of the arm, whose front is −Z.
     pub base: Transform,
-    pub thing: Option<Transform>,
+    pub thing: Option<(Thing, Transform)>,
     /// Where the middle of the thing should get, or the hand if there is none, in the frame of the base.
     pub goal_m: Vec3,
 }
@@ -35,7 +119,12 @@ pub struct Table {
 pub struct Surface;
 
 impl Table {
-    pub fn sample(world: &Settings, rng: &mut ChaCha8Rng) -> Self {
+    pub fn sample(
+        world: &Settings,
+        thing: Option<&Thing>,
+        hand_m: Vec3,
+        rng: &mut ChaCha8Rng,
+    ) -> Self {
         let (near, far) = world.reach_m;
         let mut place = |height_m: f32| {
             let side = rng.random_range(-ASIDE_RAD..ASIDE_RAD);
@@ -47,7 +136,7 @@ impl Table {
             Vec3::new(out * side.sin(), height_m, -out * side.cos())
         };
         let base = Transform::from_xyz(0.0, TOP_M, 0.0);
-        if world.thing.is_none() {
+        let Some(thing) = thing else {
             let mut goal_m = place(0.0);
             goal_m.y = rng.random_range(0.05..0.2);
             return Self {
@@ -55,20 +144,38 @@ impl Table {
                 thing: None,
                 goal_m,
             };
+        };
+        let height_m = thing.half_height();
+        let free = |at: Vec3| {
+            height_m < HIGH_M / 2.0 || at.xz().distance(hand_m.xz()) > HAND_M + thing.half_width()
+        };
+        // A narrow `reach_m` may have no such place.
+        let mut at = place(height_m);
+        for _ in 0..1000 {
+            if free(at) {
+                break;
+            }
+            at = place(height_m);
         }
-        let at = place(BLOCK_M / 2.0);
         // Two places this close together are rare, as `reach_m` is checked to be wide enough.
         let goal_m = loop {
-            let goal = place(BLOCK_M / 2.0);
+            let goal = place(height_m);
             if goal.distance(at) >= APART_M {
                 break goal;
             }
         };
         let turned =
             Quat::from_rotation_y(rng.random_range(-std::f32::consts::PI..std::f32::consts::PI));
+        let gap_m = if matches!(thing, Thing::Block) {
+            0.0
+        } else {
+            GAP_M
+        };
+        let lies = Transform::from_translation(at - turned * thing.middle() + Vec3::Y * gap_m)
+            .with_rotation(turned);
         Self {
             base,
-            thing: Some(base * Transform::from_translation(at).with_rotation(turned)),
+            thing: Some((thing.clone(), base * lies)),
             goal_m,
         }
     }
@@ -97,12 +204,7 @@ impl Table {
                 Vec3::new(corner.x, under / 2.0, corner.y),
             );
         }
-        let pose = self.thing?;
-        let mut block = BodyDef::new("block", JointDef::Free).at(pose);
-        let shape = Shape::Box(Vec3::splat(BLOCK_M));
-        block.geoms.push(
-            GeomDef::solid("block", shape, wood.clone()).colored(Color::srgb(0.2, 0.45, 0.8)),
-        );
-        Some(commands.spawn(BodyTree(block)).id())
+        let (thing, pose) = self.thing.as_ref()?;
+        Some(commands.spawn(BodyTree(thing.body(wood).at(*pose))).id())
     }
 }

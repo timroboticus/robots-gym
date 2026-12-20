@@ -70,7 +70,7 @@ class WorldConfig:
     """Puts a red post at the goal, for a robot that has to see it."""
     picture_px: tuple[int, int] | None = (64, 36)
     """Width and height of the pictures that a camera delivers. `None` takes none, which is faster;
-    a depth camera still measures."""
+    a depth camera still measures. The camera of an arm never takes any."""
     fallen: bool = False
     """Drops a robot with legs, so that it starts lying somehow."""
     fallen_where: str = "open"
@@ -105,8 +105,9 @@ class WorldConfig:
     """Time that a vision model takes per picture on the onboard computer, if it runs one: sets how
     late its results come, and the computer's load and heat. See `signals["seen"]`."""
     thing: str | None = None
-    """What lies on the table of a robot arm, to move to `goal_m`: `block`, a wooden one of 4 cm.
-    Without one, the goal is in the air, for the hand."""
+    """What lies on the table of a robot arm, to move to `goal_m`: `block`, a wooden one of 4 cm, or
+    an object of the objects module in `$ROBOTS_OBJECTS`, such as `baseball`. Without one, the goal
+    is in the air, for the hand."""
     reach_m: tuple[float, float] = (0.15, 0.26)
     """How far from the first joint of an arm the thing and the goal are, up to 60 degrees to either
     side. `SO101` can point its hand straight down on the table from 0.08 to 0.28 m."""
@@ -114,7 +115,8 @@ class WorldConfig:
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
         and warns about what works but is risky."""
-        objects = objects_folder() if self.furnished else None
+        real = self.furnished or self.thing not in (None, "block")
+        objects = objects_folder() if real else None
         config = SimConfig(Path(self.robot).read_text(), self, objects, bodies_folder())
         if config.report:
             warnings.warn(f"{self.robot}:\n{config.report}", stacklevel=2)
