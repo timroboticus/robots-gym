@@ -167,7 +167,8 @@ SHUT_RAD = -0.17
 # The fingers only close this far without anything between them.
 EMPTY_RAD = -0.1
 # The gripper opens this far for things up to `SMALL_M` wide, and else as far as it can be of use.
-OPEN_RAD = (1.0, 1.5)
+OPEN_RAD = 1.0
+WIDE_OPEN_RAD = 1.5
 SMALL_M = 0.055
 # The fixed finger keeps this far from the thing on the way down.
 CLEAR_M = 0.008
@@ -230,7 +231,7 @@ class _Pick:
         self.angles = config.arm_angles(rest)
         self.aim = np.array(config.arm_hand(self.angles)[0])
         self.correction = np.zeros(3)
-        self.fingers = OPEN_RAD[0]
+        self.fingers = OPEN_RAD
         self.step = "look"
 
     def act(self, signals: Signals) -> list[float]:
@@ -254,7 +255,7 @@ class _Pick:
         self.thing = signals["thing_seen_m"][:3].astype(float)
         x, z, narrow, wide, high = signals["thing_seen_box"].astype(float)
         small = narrow < SMALL_M
-        self.open = OPEN_RAD[0] if small else OPEN_RAD[1]
+        self.open = OPEN_RAD if small else WIDE_OPEN_RAD
         # Higher up, the hand can't point down.
         self.carry_m = float(np.clip(0.15 - (high - DEEP_M), 0.03, self.lift_m))
         # The thing touches the fixed finger, so its middle is elsewhere in a hand that holds more.
