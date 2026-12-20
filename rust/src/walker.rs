@@ -435,7 +435,7 @@ pub fn load(
     Ok((build, walker))
 }
 
-fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
+pub(crate) fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
     if let Some(joint) = &link.joint {
         limits.insert(joint.name.clone(), joint.limits_rad);
     }
@@ -444,13 +444,13 @@ fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
     }
 }
 
-fn without_looks(mut link: Link) -> Link {
+pub(crate) fn without_looks(mut link: Link) -> Link {
     link.looks.clear();
     link.children = link.children.into_iter().map(without_looks).collect();
     link
 }
 
-fn load_meshes(
+pub(crate) fn load_meshes(
     link: &Link,
     read: &impl Fn(&str) -> Result<Vec<u8>, String>,
     meshes: &mut Meshes,

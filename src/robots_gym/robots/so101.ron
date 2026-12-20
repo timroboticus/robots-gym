@@ -1,0 +1,47 @@
+// SO-101 follower arm with 12 V servos (github.com/TheRobotStudio/SO-ARM100), on a table. Its body, so101/body.ron,
+// has the masses of the servos and printed parts. Also to buy, and not simulated: six 3-pin servo cables (5264-3P, 15 to
+// 20 cm, they come with the servos), a USB-C cable, about 50 M3x6 and 24 M2x6 screws, 2 table clamps that hold the
+// base, and 280 g of PLA+ for the 11 printed parts. Together about 70 g (estimated) that its model doesn't weigh.
+(
+    name: "so101",
+    body: "so101",
+    material: "pla",
+    bolted: true,
+    electronics: (
+        parts: [
+            // Everything here lies on the floor beside the table, so it has no weight or shape. The designers power it from a 12 V 5 A
+            // wall adapter, which the simulator doesn't know yet: a battery and a 12 V 10 A converter stand in for it.
+            (name: "battery", part: "spektrum-6s-4000mah-30c"),
+            (name: "supply", part: "dfrobot-fit0170-12v"),
+            (name: "pc", part: "beelink-mini-s12-n95"),
+            (name: "servo_bus", part: "waveshare-bus-servo-adapter-a"),
+        ],
+        wires: [
+            ("battery.+", "supply.VIN"),
+            ("supply.OUT", "pc.12V"),
+            ("pc.USB1", "servo_bus.USB"),
+        ],
+    ),
+    actuators: {},
+    servos: { "sts3215": (part: "feetech-sts3215-12v", wires: [("supply.OUT", "VIN")]) },
+    // Stiffness of a servo with LeRobot's setting P = 16 at 12 V, as measured (github.com/Rhoban/bam), and the
+    // damping of its own motor. The speed is a setting of ours: the servos could do 4.7 rad/s.
+    joints: [
+        (name: "shoulder_pan", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 1, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0),
+        (name: "shoulder_lift", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 2, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0, start_rad: -0.6),
+        (name: "elbow_flex", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 3, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0, start_rad: 0.4),
+        (name: "wrist_flex", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 4, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0, start_rad: 1.5),
+        (name: "wrist_roll", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 5, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 3.0),
+        // LeRobot limits it to half its torque.
+        (name: "gripper", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 6, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.47, max_speed_rad_s: 3.0, start_rad: 0.6),
+    ],
+    mounts: [],
+    hand: (joint: "gripper", link: "gripper", at_m: (0.012, -0.098, 0.0002), points: (0, -1, 0), across: (1, 0, 0),
+        fingers: ("gripper", "moving_jaw")),
+)

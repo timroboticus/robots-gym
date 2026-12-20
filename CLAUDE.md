@@ -24,3 +24,4 @@ This module follows the root `CLAUDE.md` (outside-in rule, conventions). Rules h
 - A new setting = a field of `WorldConfig` + one of the same name in `Settings` in
   `rust/src/config.rs` + the README.
 - Keep the `engine`, `framework`, `objects` and `parts` tags in `rust/Cargo.toml` matching each other.
+- What only one kind of robot does is in its own file: `wheeled.rs`, `walker.rs`, `arm.rs` (with `table.rs`).

@@ -1,0 +1,298 @@
+//! An arm with a hand, bolted to its place: a policy or person says which angles its joints should
+//! have, and the program on its computer turns them there at a speed that the servos can keep.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use bevy::prelude::*;
+use engine::prelude::*;
+use framework::prelude::*;
+
+use crate::walker::{joint_limits, load_meshes, without_looks};
+
+const RATE_HZ: f32 = 50.0;
+
+#[derive(Clone)]
+struct ArmJoint {
+    start: f32,
+    ends: (f32, f32),
+    speed_rad_s: f32,
+}
+
+/// A link between the base and the hand.
+#[derive(Clone)]
+struct ChainLink {
+    /// On the link before it, with the joint at 0.
+    pose: Transform,
+    /// Place in the design, and axis.
+    joint: Option<(usize, Vec3)>,
+}
+
+/// Where a hand is and how it is turned, in the frame of the base.
+#[derive(Clone, Copy, Debug)]
+pub struct Grip {
+    pub at_m: Vec3,
+    pub points: Vec3,
+    /// From one finger to the other. `None` leaves joints alone that only roll the hand.
+    pub across: Option<Vec3>,
+}
+
+#[derive(Clone)]
+pub struct Arm {
+    joints: Vec<ArmJoint>,
+    chain: Vec<ChainLink>,
+    hand: Hand,
+    /// The links of each finger, with what is welded to them.
+    pub fingers: [Vec<String>; 2],
+    setpoint: Vec<f32>,
+}
+
+/// Reads an arm whose body is in the folder `extras`. Its looks come from `bodies`, if they are there.
+pub fn load(
+    design: &JointedDesign,
+    bodies: &Path,
+    catalog: &PartCatalog,
+    extras: &Path,
+) -> Result<(JointedBuild, Arm), String> {
+    let file = extras.join("body.ron");
+    let wrong = |e: String| format!("{}: {e}", file.display());
+    let body = std::fs::read_to_string(&file).map_err(|e| wrong(e.to_string()))?;
+    let mut body = Link::from_ron(&body).map_err(wrong)?;
+    let folder = bodies.join(&design.body);
+    let read = |name: &str| std::fs::read(folder.join(name)).map_err(|e| e.to_string());
+    let mut meshes = Meshes::new();
+    if load_meshes(&body, &read, &mut meshes).is_err() {
+        body = without_looks(body);
+    }
+    let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
+    let hand = design.hand.clone().ok_or("an arm needs a `hand`")?;
+
+    let mut limits = BTreeMap::new();
+    joint_limits(&body, &mut limits);
+    let joints = design.joints.iter().map(|j| ArmJoint {
+        start: j.start_rad,
+        ends: limits[&j.name],
+        speed_rad_s: j.max_speed_rad_s.unwrap_or(f32::INFINITY),
+    });
+    let place = |name: &str| design.joints.iter().position(|j| j.name == name);
+    let mut path = Vec::new();
+    path_to(&body, &hand.link, &mut path);
+    let chain = path.iter().enumerate().map(|(i, link)| ChainLink {
+        // The base is the frame of everything else.
+        pose: if i == 0 {
+            Transform::IDENTITY
+        } else {
+            Transform::from_translation(link.position_m).with_rotation(link.rotation.normalize())
+        },
+        joint: link
+            .joint
+            .as_ref()
+            .and_then(|j| Some((place(&j.name)?, j.axis.normalize()))),
+    });
+    let fingers = hand.fingers.clone().map(|name| {
+        let mut path = Vec::new();
+        path_to(&body, &name, &mut path);
+        let mut names = Vec::new();
+        welded(path.last().expect("validated"), &mut names);
+        names
+    });
+    let arm = Arm {
+        setpoint: design.joints.iter().map(|j| j.start_rad).collect(),
+        joints: joints.collect(),
+        chain: chain.collect(),
+        hand,
+        fingers,
+    };
+    Ok((build, arm))
+}
+
+fn path_to<'a>(link: &'a Link, name: &str, path: &mut Vec<&'a Link>) -> bool {
+    path.push(link);
+    if link.name == name || link.children.iter().any(|c| path_to(c, name, path)) {
+        return true;
+    }
+    path.pop();
+    false
+}
+
+fn welded(link: &Link, names: &mut Vec<String>) {
+    names.push(link.name.clone());
+    for child in link.children.iter().filter(|c| c.joint.is_none()) {
+        welded(child, names);
+    }
+}
+
+impl Arm {
+    pub fn action_size(&self) -> usize {
+        self.joints.len()
+    }
+
+    /// Lowest and highest angle of every joint.
+    pub fn limits_rad(&self) -> Vec<(f32, f32)> {
+        self.joints.iter().map(|j| j.ends).collect()
+    }
+
+    /// From -1..1 to the angles that the joints should have.
+    pub fn command(&self, action: &[f32]) -> PolicyCommand {
+        let mut command = PolicyCommand::default();
+        for ((out, joint), action) in command.iter_mut().zip(&self.joints).zip(action) {
+            let (low, high) = joint.ends;
+            *out = low + (high - low) * (action.clamp(-1.0, 1.0) + 1.0) / 2.0;
+        }
+        command
+    }
+
+    pub fn action(&self, angles_rad: &[f32]) -> Vec<f32> {
+        let joints = self.joints.iter().zip(angles_rad);
+        joints
+            .map(|(j, angle)| {
+                let (low, high) = j.ends;
+                ((angle - low) / (high - low) * 2.0 - 1.0).clamp(-1.0, 1.0)
+            })
+            .collect()
+    }
+
+    pub fn keep_to_limits(&self, angles_rad: &mut [f32]) {
+        for (angle, joint) in angles_rad.iter_mut().zip(&self.joints) {
+            *angle = angle.clamp(joint.ends.0, joint.ends.1);
+        }
+    }
+
+    /// The action that keeps it as it starts.
+    pub fn rest_action(&self) -> Vec<f32> {
+        self.action(&self.joints.iter().map(|j| j.start).collect::<Vec<_>>())
+    }
+
+    pub fn grip(&self, angles_rad: &[f32]) -> Grip {
+        let (hand, _) = self.trace(angles_rad);
+        Grip {
+            at_m: hand.transform_point(self.hand.at_m),
+            points: hand.rotation * self.hand.points.normalize(),
+            across: Some(hand.rotation * self.hand.across.normalize()),
+        }
+    }
+
+    /// The hand's link, and where every joint before it is and its axis.
+    fn trace(&self, angles_rad: &[f32]) -> (Transform, Vec<(usize, Vec3, Vec3)>) {
+        let mut at = Transform::IDENTITY;
+        let mut axes = Vec::new();
+        for link in &self.chain {
+            at = at * link.pose;
+            if let Some((joint, axis)) = link.joint {
+                axes.push((joint, at.translation, at.rotation * axis));
+                at.rotate_local(Quat::from_axis_angle(axis, angles_rad[joint]));
+            }
+        }
+        (at, axes)
+    }
+
+    /// Angles that bring the hand to `goal`, starting the search from `angles_rad`. Where it can't have
+    /// both, its place counts and its direction comes as close as it can.
+    pub fn reach(&self, angles_rad: &[f32], goal: Grip) -> Vec<f32> {
+        const DAMPING: f32 = 1e-4;
+        let mut angles = angles_rad.to_vec();
+        // Where direction and joint ends pull against each other, the last ones settle the place.
+        for left in (0..200).rev() {
+            let now = self.grip(&angles);
+            let (_, axes) = self.trace(&angles);
+            let off = (goal.at_m - now.at_m).clamp_length_max(0.05);
+            let mut turn = now.points.cross(goal.points.normalize());
+            if let (Some(wanted), Some(is)) = (goal.across, now.across) {
+                turn += is.cross(wanted.normalize());
+            }
+            turn = if left < 40 {
+                Vec3::ZERO
+            } else {
+                turn.clamp_length_max(0.3)
+            };
+            if off.length() < 1e-5 && turn.length() < 1e-4 {
+                break;
+            }
+            let only_rolls = |axis: Vec3, lever: Vec3| {
+                axis.dot(now.points).abs() > 0.95 && axis.cross(lever).length() < 0.03
+            };
+            let mut columns: Vec<(usize, Vec3, Vec3)> = axes
+                .into_iter()
+                .map(|(joint, at, axis)| (joint, now.at_m - at, axis))
+                .filter(|&(_, lever, axis)| goal.across.is_some() || !only_rolls(axis, lever))
+                .map(|(joint, lever, axis)| (joint, axis.cross(lever), axis))
+                .collect();
+            // Joints that would have to pass their ends don't take part, so that the others make up for
+            // them.
+            let step = loop {
+                let step = prioritised(&columns, off, turn, DAMPING);
+                let stuck = columns.iter().zip(&step).position(|((joint, ..), by)| {
+                    let (low, high) = self.joints[*joint].ends;
+                    let angle = angles[*joint];
+                    (angle <= low && *by < -1e-7) || (angle >= high && *by > 1e-7)
+                });
+                match stuck {
+                    Some(i) => columns.remove(i),
+                    None => break step,
+                };
+            };
+            // Shortened as a whole, or the joints would no longer make up for each other.
+            let most = step.iter().fold(0.2f32, |most, by| most.max(by.abs()));
+            for ((joint, ..), by) in columns.iter().zip(step) {
+                angles[*joint] += by * 0.2 / most;
+            }
+            self.keep_to_limits(&mut angles);
+        }
+        angles
+    }
+}
+
+/// Small turns of the joints that move the hand by `off`, and turn it by `turn` as far as that doesn't
+/// move it. A column is a joint with what one radian of it does to the hand's place and direction.
+fn prioritised(columns: &[(usize, Vec3, Vec3)], off: Vec3, turn: Vec3, damping: f32) -> Vec<f32> {
+    let places: Vec<Vec3> = columns.iter().map(|c| c.1).collect();
+    let turns: Vec<Vec3> = columns.iter().map(|c| c.2).collect();
+    let solve = |rows: &[Vec3], error: Vec3, damping: f32| -> Vec<f32> {
+        let mut square = Mat3::from_diagonal(Vec3::splat(damping));
+        for row in rows {
+            square += Mat3::from_cols(*row * row.x, *row * row.y, *row * row.z);
+        }
+        let error = square.inverse() * error;
+        rows.iter().map(|row| row.dot(error)).collect()
+    };
+    let first = solve(&places, off, damping * 0.01);
+    // What each joint can still turn once the others have undone how it moves the hand.
+    let free: Vec<Vec<f32>> = (0..columns.len())
+        .map(|i| {
+            let mut free: Vec<f32> = solve(&places, places[i], damping * 0.01)
+                .iter()
+                .map(|x| -x)
+                .collect();
+            free[i] += 1.0;
+            free
+        })
+        .collect();
+    let left: Vec<Vec3> = free
+        .iter()
+        .map(|row| turns.iter().zip(row).map(|(t, x)| *t * *x).sum())
+        .collect();
+    let already: Vec3 = turns.iter().zip(&first).map(|(t, x)| *t * *x).sum();
+    let second = solve(&left, turn - already, damping * 10.0);
+    first.iter().zip(second).map(|(a, b)| a + b).collect()
+}
+
+impl Program for Arm {
+    fn rate_hz(&self) -> f32 {
+        RATE_HZ
+    }
+
+    fn reset(&mut self) {
+        self.setpoint = self.joints.iter().map(|j| j.start).collect();
+    }
+
+    fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
+        let mut command = PolicyCommand::default();
+        for (i, (setpoint, joint)) in self.setpoint.iter_mut().zip(&self.joints).enumerate() {
+            let most = joint.speed_rad_s / RATE_HZ;
+            let (low, high) = joint.ends;
+            *setpoint += (io.operator[i].clamp(low, high) - *setpoint).clamp(-most, most);
+            command[i] = *setpoint;
+        }
+        command
+    }
+}

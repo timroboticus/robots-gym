@@ -18,6 +18,10 @@ HUMANOID = ROBOTS / "humanoid.ron"
 """Berkeley Humanoid Lite, which walks with its designers' policy. Needs `python -m robots_gym.get
 humanoid` once. Its actions are walking ahead, turning right and stepping to the right."""
 
+SO101 = ROBOTS / "so101.ron"
+"""An arm with a gripper on a table, made of 12 V servos and printed parts. An action is one angle
+per joint, where -1 to 1 spans what the joint can do, and the last one opens the gripper."""
+
 
 def bodies_folder() -> Path:
     """Where `robots_gym.get` puts its robots, unless `$ROBOTS_BODIES` says otherwise."""
@@ -86,6 +90,12 @@ class WorldConfig:
     vision_s: float | None = None
     """Time that a vision model takes per picture on the onboard computer, if it runs one: sets how
     late its results come, and the computer's load and heat. See `signals["seen"]`."""
+    thing: str | None = None
+    """What lies on the table of a robot arm, to move to `goal_m`: `block`, a wooden one of 4 cm.
+    Without one, the goal is in the air, for the hand."""
+    reach_m: tuple[float, float] = (0.15, 0.26)
+    """How far from the first joint of an arm the thing and the goal are, up to 60 degrees to either
+    side. `SO101` can point its hand straight down on the table from 0.08 to 0.28 m."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,

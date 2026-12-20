@@ -9,6 +9,7 @@ use numpy::{PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use crate::arm::{Arm, Grip};
 use crate::episode::{Episode, EpisodeConfig, Machine, act, observe_update, start};
 use crate::signals;
 
@@ -24,6 +25,7 @@ struct Session {
     key_down: bool,
     shove_down: bool,
     shoves: u32,
+    by_hand: ByHand,
 }
 
 enum Next {
@@ -48,6 +50,7 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
             key_down: false,
             shove_down: false,
             shoves: 0,
+            by_hand: ByHand::default(),
         })
         .insert_resource(LastError::default())
         .add_systems(Startup, |world: &mut World| next_episode(world))
@@ -83,6 +86,7 @@ fn next_episode(world: &mut World) {
 fn begin(world: &mut World) {
     world.resource_scope(|world, mut session: Mut<Session>| {
         session.updates = 0;
+        session.by_hand.aim = None;
         let seed = session.seed;
         if let Err(error) = start(world, &session.config, seed) {
             fail(world, PyValueError::new_err(error));
@@ -92,6 +96,7 @@ fn begin(world: &mut World) {
         let (distance_m, height_m) = match session.config.machine {
             Machine::Wheels(..) => (0.9, 0.6),
             Machine::Legs(..) => (1.6, 0.7),
+            Machine::Arm(..) => (0.75, 0.55),
         };
         let camera = ChaseCamera {
             distance_m,
@@ -133,6 +138,77 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
     {
         *light = 1.0;
     }
+}
+
+/// What a person makes an arm do.
+#[derive(Default)]
+struct ByHand {
+    /// Keys turn joints instead of moving the hand.
+    joints: bool,
+    tab_down: bool,
+    /// Angles and where the hand points, once a person has taken over.
+    aim: Option<(Vec<f32>, Vec3)>,
+}
+
+const HAND_MPS: f32 = 0.15;
+const HAND_RAD_S: f32 = 1.0;
+const FINGERS_RAD_S: f32 = 1.5;
+
+/// The first key takes an arm over from the policy, until the episode restarts. It stays where it is
+/// while no key is held.
+fn move_by_hand(
+    arm: &Arm,
+    by_hand: &mut ByHand,
+    keys: &ButtonInput<KeyCode>,
+    dt: f32,
+    action: &mut [f32],
+) {
+    use KeyCode::*;
+    let axis = |plus: KeyCode, minus: KeyCode| {
+        (f32::from(keys.pressed(plus)) - f32::from(keys.pressed(minus))) * dt
+    };
+    let [right, ahead, up] = [axis(KeyD, KeyA), axis(KeyW, KeyS), axis(KeyI, KeyK)];
+    let [tilt, roll] = [axis(ArrowUp, ArrowDown), axis(ArrowRight, ArrowLeft)];
+    let (side, open) = (axis(KeyL, KeyJ), axis(KeyQ, KeyE));
+    if by_hand.aim.is_none() {
+        if [right, ahead, up, tilt, roll, side, open] == [0.0; 7] {
+            return;
+        }
+        let angles = arm.command(action)[..action.len()].to_vec();
+        let points = arm.grip(&angles).points;
+        by_hand.aim = Some((angles, points));
+    }
+    let Some((angles, points)) = &mut by_hand.aim else {
+        return;
+    };
+    let fingers = angles.len() - 1;
+    angles[fingers] += open * FINGERS_RAD_S;
+    if by_hand.joints {
+        let turns = [right, ahead, up, tilt, roll, side];
+        for (angle, turn) in angles[..fingers].iter_mut().zip(turns) {
+            *angle += turn * HAND_RAD_S;
+        }
+        arm.keep_to_limits(angles);
+        *points = arm.grip(angles).points;
+    } else if [right, ahead, up, tilt, roll] != [0.0; 5] {
+        let from = arm.grip(angles).at_m;
+        let to = from + Vec3::new(right, up, -ahead) * HAND_MPS;
+        let side_of = |at: Vec3| (-at.x).atan2(-at.z);
+        // The whole arm turns to the side, so the hand can't keep pointing the same way.
+        *points = Quat::from_rotation_y(side_of(to) - side_of(from)) * *points;
+        let level = Quat::from_rotation_y(side_of(to)) * Vec3::X;
+        *points = Quat::from_axis_angle(level, tilt * HAND_RAD_S) * *points;
+        angles[fingers - 1] += roll * HAND_RAD_S;
+        arm.keep_to_limits(angles);
+        let goal = Grip {
+            at_m: to,
+            points: *points,
+            across: None,
+        };
+        *angles = arm.reach(angles, goal);
+    }
+    arm.keep_to_limits(angles);
+    action.copy_from_slice(&arm.action(angles));
 }
 
 /// P pushes the robot over, from another side each time.
@@ -190,6 +266,12 @@ fn update(world: &mut World) {
             return Ok(Next::Another);
         }
         shove(world, &mut session);
+        let keys = world.resource::<ButtonInput<KeyCode>>();
+        let tab = keys.pressed(KeyCode::Tab);
+        if tab && !std::mem::replace(&mut session.by_hand.tab_down, tab) {
+            session.by_hand.joints ^= true;
+        }
+        session.by_hand.tab_down = tab;
         observe_update(world, &session.config);
         session.updates += 1;
         // Same settling time as a headless episode, then one decision per action period.
@@ -218,7 +300,16 @@ fn update(world: &mut World) {
                     .extract()?;
             let mut action = action.as_slice()?.to_vec();
             let keys = world.resource::<ButtonInput<KeyCode>>();
-            steer_by_hand(&session.config.machine, keys, &mut action);
+            let Session {
+                config, by_hand, ..
+            } = &mut *session;
+            match config.machine.arm() {
+                Some(arm) => {
+                    let dt = config.updates_per_action as f32 / TIMESTEP_HZ as f32;
+                    move_by_hand(arm, by_hand, keys, dt, &mut action);
+                }
+                None => steer_by_hand(&config.machine, keys, &mut action),
+            }
             act(world, &session.config, &action);
             if let Some(panels) = panels {
                 let panels = panels.iter().map(panel).collect::<PyResult<_>>()?;

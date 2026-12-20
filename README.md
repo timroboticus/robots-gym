@@ -23,12 +23,12 @@ Everything other modules and users may rely on. If it's not listed here, it's in
 - `view(policy, world, task, seeds)`: opens a window and runs one episode per seed.
   `policy(observations, is_first_step)` gets and returns a batch of one. Arrow keys or WASD take over
   while held (on legs also `Q` and `E`, to step sideways), `H` lights the headlight, `R` restarts the
-  episode, `N` goes to the next one and `V` hides the pictures.
+  episode, `N` goes to the next one and `V` hides the pictures. An arm has keys of its own, see below.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture.
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
-  headlight a third one that switches it on above 0. `HUMANOID` has its own, see below. Take their number from
+  headlight a third one that switches it on above 0. `HUMANOID` and `SO101` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
 ### `WorldConfig`
@@ -164,12 +164,39 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
 
+### An arm on a table
+`SO101` is the [SO-101](https://github.com/TheRobotStudio/SO-ARM100) follower arm with 12 V servos: five joints and a gripper,
+0.63 kg, bolted to a table. Nothing has to be downloaded. `robots/so101.ron` lists its parts, and `robots/so101/body.ron` its
+links (Apache-2.0, see its first lines); their shapes are boxes of ours.
+
+- `WorldConfig(robot=SO101, thing="block")` puts a 4 cm wooden block on the table and a goal elsewhere on it, both `reach_m`
+  (0.15 to 0.26 m) from the first joint and up to 60° to either side. Without a `thing`, the goal is in the air.
+  `course`, `fallen`, `stairs_m` and `furnished` don't go with an arm.
+- An action is one angle per joint, in the order of the robot file: -1 to 1 spans what the joint can do, and the last one opens the gripper.
+  A program on the computer turns the joints there no faster than their `max_speed_rad_s`. Zeros are therefore the middle of
+  every range; `SimConfig.rest_action` keeps the arm as it starts.
+- `SimConfig.arm_reach(angles_rad, at_m, points, across=None)`: angles that bring the hand to a place, pointing some way and with the
+  fingers closing along `across`. The place counts most. `arm_hand(angles_rad)` is the other way round, and
+  `arm_action(angles_rad)` and `arm_angles(action)` convert between angles and actions.
+- `ReachTask`: bring the hand within 1.5 cm of `goal_m` for 0.5 s without touching the table. Ends with `success`, `collision`,
+  `power_lost` or `timeout`.
+- `PickTask`: bring the thing within 3 cm of `goal_m`, on the table and let go. Ends with `success`, `dropped` (off the table),
+  `power_lost` or `timeout`. The arm has no camera yet, so nothing in its observations says where the thing is.
+- `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it, or with `place=False` only lifts. It reads `true_*` signals, as if it had a perfect
+  camera: something to compare with, not a controller for a real arm.
+- In the window, W/S, A/D and I/K move the hand, the arrow keys tilt and roll it, and E and Q close and open the gripper. Tab switches
+  to turning joints one by one. The first key takes over from the policy until `R`.
+- `examples/arm.py` has `play`, `watch` and `eval`.
+- Not modelled: 0.5 to 0.9° of play in the gears, the servos' own protection against overload, and time on their bus.
+
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
-order (NaN while its drive is off). `depth_m` has 32 × 18 distances along the depth camera's axis, row by row from
-the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and so is `tag` without a course (NaN: not seen yet). `mode` is there only with joints. `images` is N × height × width × 3 (uint8). The others are 1 wide.
+order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `depth_m` has 32 × 18 distances along the depth camera's axis, row by row from
+the top left (NaN: nothing in range). Without joints, wheels or depth, their signals are 0 wide, and so is `tag` without a course (NaN: not seen yet). `mode` is there only on legs.
+Signals of an arm are 0 wide on other robots. Positions are in the frame of its base: x to the right, y up from the table, z back. `hand_m`,
+`hand_points`, `goal_m` and `true_thing_m` are 3 wide, `true_thing_turn` 4 (a quaternion: x, y, z, w) and `true_held` 1; the last three of them need a `thing`. `images` is N × height × width × 3 (uint8). The others are 1 wide.
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
@@ -178,6 +205,7 @@ the top left (NaN: nothing in range). Without joints, wheels or depth, their sig
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc`, `time_s` |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
+| `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
 | `images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot
