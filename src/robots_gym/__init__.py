@@ -3,6 +3,7 @@
 import gymnasium
 
 from robots_gym._sim import LIGHTING
+from robots_gym.capacity import keep_to_share
 from robots_gym.config import HUMANOID, ROVER_CAM, ROVER_PI, ROVER_VISION, WorldConfig
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
 from robots_gym.task import (
@@ -17,6 +18,7 @@ from robots_gym.task import (
 )
 
 __version__ = "0.5.0"
+keep_to_share()
 __all__ = [
     "HUMANOID",
     "LIGHTING",

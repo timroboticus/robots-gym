@@ -9,6 +9,7 @@ from gymnasium.vector import AutoresetMode, VectorEnv
 from gymnasium.vector.utils import batch_space
 
 from robots_gym import _sim
+from robots_gym.capacity import cpu_share, cpu_threads
 from robots_gym.config import WorldConfig
 from robots_gym.task import Array, GoalTask, Observation, Signals, Task, judge
 
@@ -64,7 +65,7 @@ class RobotVectorEnv(VectorEnv):
         self.single_action_space = _action_space(self.sim_config)
         self.observation_space = batch_space(self.single_observation_space, num_envs)
         self.action_space = batch_space(self.single_action_space, num_envs)
-        self._threads = threads
+        self._threads = threads or (cpu_threads() if cpu_share() < 1 else 0)
         self._sim: _sim.VecSim | None = None
         self._seeds = [np.random.default_rng(i) for i in range(num_envs)]
 

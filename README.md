@@ -14,8 +14,11 @@ needs for one inference.
 Everything other modules and users may rely on. If it's not listed here, it's internal.
 
 ### Environments
+- `$ROBOTS_CPU=70` keeps a process that imports `robots_gym`, with all it starts, to 70% of the processor's
+  threads, the same ones for every such process (on Linux; elsewhere only the simulation keeps to it).
+  `robots_gym.capacity` has `cpu_share()`, `cpu_threads()` and `gpu_share()` (`$ROBOTS_GPU`) for your own code.
 - `RobotVectorEnv(num_envs, world=WorldConfig(), task=GoalTask(), threads=0)`: a Gymnasium
-  `VectorEnv`. `threads=0` uses every core; the result doesn't depend on it. Finished
+  `VectorEnv`. `threads=0` uses every core, or the share in `$ROBOTS_CPU`; the result doesn't depend on it. Finished
   environments restart within the same step (`AutoresetMode.SAME_STEP`): `info["final_obs"]` has
   their last observation, `info["outcome"]` why they ended, `info["signals"]` all signals.
   `reset(options={"episode_seeds": [...]})` picks exact arenas.
