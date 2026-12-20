@@ -10,7 +10,7 @@ use framework::prelude::*;
 
 use crate::walker::{joint_limits, load_meshes, without_looks};
 
-const RATE_HZ: f32 = 50.0;
+pub const RATE_HZ: f32 = 50.0;
 
 #[derive(Clone)]
 struct ArmJoint {
@@ -54,21 +54,37 @@ pub fn load(
     catalog: &PartCatalog,
     extras: &Path,
 ) -> Result<(JointedBuild, Arm), String> {
-    let file = extras.join("body.ron");
+    let (body, meshes) = with_meshes(read_body(extras)?, &bodies.join(&design.body));
+    let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
+    let arm = describe(design, &body)?;
+    Ok((build, arm))
+}
+
+pub fn read_body(folder: &Path) -> Result<Link, String> {
+    let file = folder.join("body.ron");
     let wrong = |e: String| format!("{}: {e}", file.display());
     let body = std::fs::read_to_string(&file).map_err(|e| wrong(e.to_string()))?;
-    let mut body = Link::from_ron(&body).map_err(wrong)?;
-    let folder = bodies.join(&design.body);
+    Link::from_ron(&body).map_err(wrong)
+}
+
+/// Without its looks, if they aren't all there.
+pub fn with_meshes(body: Link, folder: &Path) -> (Link, Meshes) {
     let read = |name: &str| std::fs::read(folder.join(name)).map_err(|e| e.to_string());
     let mut meshes = Meshes::new();
     if load_meshes(&body, &read, &mut meshes).is_err() {
-        body = without_looks(body);
+        return (without_looks(body), meshes);
     }
-    let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
-    let hand = design.hand.clone().ok_or("an arm needs a `hand`")?;
+    (body, meshes)
+}
 
+/// `body` starts with the link whose frame the arm works in.
+pub fn describe(design: &JointedDesign, body: &Link) -> Result<Arm, String> {
+    let hand = design.hand.clone().ok_or("an arm needs a `hand`")?;
     let mut limits = BTreeMap::new();
-    joint_limits(&body, &mut limits);
+    joint_limits(body, &mut limits);
+    if let Some(joint) = design.joints.iter().find(|j| !limits.contains_key(&j.name)) {
+        return Err(format!("joint `{}` of an arm needs limits", joint.name));
+    }
     let joints = design.joints.iter().map(|j| ArmJoint {
         start: j.start_rad,
         ends: limits[&j.name],
@@ -76,7 +92,7 @@ pub fn load(
     });
     let place = |name: &str| design.joints.iter().position(|j| j.name == name);
     let mut path = Vec::new();
-    path_to(&body, &hand.link, &mut path);
+    path_to(body, &hand.link, &mut path);
     let chain = path.iter().enumerate().map(|(i, link)| ChainLink {
         // The base is the frame of everything else.
         pose: if i == 0 {
@@ -91,19 +107,18 @@ pub fn load(
     });
     let fingers = hand.fingers.clone().map(|name| {
         let mut path = Vec::new();
-        path_to(&body, &name, &mut path);
+        path_to(body, &name, &mut path);
         let mut names = Vec::new();
         welded(path.last().expect("validated"), &mut names);
         names
     });
-    let arm = Arm {
+    Ok(Arm {
         setpoint: design.joints.iter().map(|j| j.start_rad).collect(),
         joints: joints.collect(),
         chain: chain.collect(),
         hand,
         fingers,
-    };
-    Ok((build, arm))
+    })
 }
 
 fn path_to<'a>(link: &'a Link, name: &str, path: &mut Vec<&'a Link>) -> bool {
@@ -123,6 +138,16 @@ fn welded(link: &Link, names: &mut Vec<String>) {
 }
 
 impl Arm {
+    /// One tick closer to the `wanted` angles, no faster than the servos can.
+    pub fn follow(&mut self, wanted: &[f32], command: &mut [f32]) {
+        for (i, (setpoint, joint)) in self.setpoint.iter_mut().zip(&self.joints).enumerate() {
+            let most = joint.speed_rad_s / RATE_HZ;
+            let (low, high) = joint.ends;
+            *setpoint += (wanted[i].clamp(low, high) - *setpoint).clamp(-most, most);
+            command[i] = *setpoint;
+        }
+    }
+
     pub fn action_size(&self) -> usize {
         self.joints.len()
     }
@@ -287,12 +312,7 @@ impl Program for Arm {
 
     fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
         let mut command = PolicyCommand::default();
-        for (i, (setpoint, joint)) in self.setpoint.iter_mut().zip(&self.joints).enumerate() {
-            let most = joint.speed_rad_s / RATE_HZ;
-            let (low, high) = joint.ends;
-            *setpoint += (io.operator[i].clamp(low, high) - *setpoint).clamp(-most, most);
-            command[i] = *setpoint;
-        }
+        self.follow(&io.operator, &mut command);
         command
     }
 }

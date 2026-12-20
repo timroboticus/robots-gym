@@ -51,10 +51,16 @@ impl Robot<'_> {
         }
     }
 
-    /// Where the thing on the table is, in the frame of the base.
+    /// Where the thing is, in the frame of the arm's base.
     fn thing(&self) -> Option<Transform> {
         let thing = *self.world.get::<Transform>(self.episode.thing?)?;
-        let base = self.episode.table.as_ref()?.base;
+        let base = match self.config.machine.kiwi() {
+            Some(kiwi) => {
+                let bodies = &self.world.get::<TreeBodies>(self.episode.robot)?.0;
+                *self.world.get::<Transform>(*bodies.get(&kiwi.arm_base)?)?
+            }
+            None => self.episode.table.as_ref()?.base,
+        };
         Some(Transform::from_matrix(
             base.to_matrix().inverse() * thing.to_matrix(),
         ))
@@ -95,6 +101,18 @@ fn arm_only(config: &EpisodeConfig, width: usize) -> usize {
     config.machine.arm().map_or(0, |_| width)
 }
 
+fn table_only(config: &EpisodeConfig, width: usize) -> usize {
+    if config.machine.at_table() { width } else { 0 }
+}
+
+/// How many wheels tell how far they have turned.
+fn wheels(config: &EpisodeConfig) -> usize {
+    match config.machine.wheel_base() {
+        Some(_) => 2,
+        None => config.layout.wheel_drives.len(),
+    }
+}
+
 fn thing_only(config: &EpisodeConfig, width: usize) -> usize {
     arm_only(config, config.world.thing.as_ref().map_or(0, |_| width))
 }
@@ -127,19 +145,17 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |_| 3,
         |r, out| r.imu().accel_mps2.write_to_slice(out),
     ),
-    (
-        "wheel_counts",
-        |config| config.machine.wheel_base().map_or(0, |_| 2),
-        |r, out| {
-            let encoders = r.config.machine.wheel_base().map(|b| b.encoders);
-            for (out, encoder) in out.iter_mut().zip(encoders.into_iter().flatten()) {
-                *out = r.state.encoder_counts.get(&encoder).copied().unwrap_or(0) as f32;
-            }
-        },
-    ),
+    ("wheel_counts", wheels, |r, out| {
+        let encoders = r.config.machine.wheel_base().map(|b| b.encoders);
+        let omni = r.config.layout.wheel_drives.iter().copied();
+        let encoders = encoders.into_iter().flatten().chain(omni);
+        for (out, encoder) in out.iter_mut().zip(encoders) {
+            *out = r.state.encoder_counts.get(&encoder).copied().unwrap_or(0) as f32;
+        }
+    }),
     (
         "odometry",
-        |config| config.machine.wheel_base().map_or(0, |_| 3),
+        |config| if wheels(config) > 0 { 3 } else { 0 },
         |r, out| {
             if out.is_empty() {
                 return;
@@ -190,7 +206,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     // Told to the robot.
     (
         "goal_m",
-        |config| arm_only(config, 3),
+        |config| table_only(config, 3),
         |r, out| {
             if let Some(table) = &r.episode.table {
                 put(table.goal_m, out);
@@ -344,7 +360,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |_| 1,
         |r, out| out[0] = r.episode.way_m.unwrap_or(0.0),
     ),
-    // The middle of the thing on an arm's table, in the frame of the base.
+    // The middle of the thing on an arm's table or on the floor, in the frame of the arm's base.
     (
         "true_thing_m",
         |config| thing_only(config, 3),
@@ -441,36 +457,42 @@ pub fn write(world: &World, config: &EpisodeConfig, mut out: &mut [f32]) {
     }
 }
 
-/// The newest picture that each robot's computer has received, as `images`: one row, height, width,
+/// The newest picture that each robot's computer has received, as `images`, and `wrist_images` if there is a
+/// second camera: one row, height, width,
 /// colour. Black before the first one and after the camera lost power.
 pub fn add_images<'a>(
     dict: &Bound<'_, PyDict>,
     config: &EpisodeConfig,
-    worlds: impl IntoIterator<Item = &'a World>,
+    worlds: impl IntoIterator<Item = &'a World> + Clone,
 ) -> PyResult<()> {
-    let Some(camera) = config.layout.camera else {
-        return Ok(());
-    };
     let Some((width, height)) = config.world.picture_px else {
         return Ok(());
     };
     let (width, height) = (width as usize, height as usize);
     let size = width * height * 3;
-    let mut pixels = Vec::new();
-    let mut count = 0;
-    for world in worlds {
-        count += 1;
-        let robot = world.resource::<Episode>().robot;
-        let state = &world.get::<Circuit>(robot).expect("has a circuit").state;
-        let seen = state.cameras.get(&camera).and_then(|c| c.picture.as_ref());
-        match seen.filter(|_| state.powered[camera]) {
-            Some(picture) => pixels.extend_from_slice(&picture.rgb),
-            None => pixels.resize(pixels.len() + size, 0),
+    let cameras = [
+        ("images", config.layout.camera),
+        ("wrist_images", config.layout.wrist_camera),
+    ];
+    for (name, camera) in cameras {
+        let Some(camera) = camera else { continue };
+        let mut pixels = Vec::new();
+        let mut count = 0;
+        for world in worlds.clone() {
+            count += 1;
+            let robot = world.resource::<Episode>().robot;
+            let state = &world.get::<Circuit>(robot).expect("has a circuit").state;
+            let seen = state.cameras.get(&camera).and_then(|c| c.picture.as_ref());
+            match seen.filter(|_| state.powered[camera]) {
+                Some(picture) => pixels.extend_from_slice(&picture.rgb),
+                None => pixels.resize(pixels.len() + size, 0),
+            }
         }
+        let images = Array4::from_shape_vec((count, height, width, 3), pixels)
+            .expect("one picture of this size per world");
+        dict.set_item(name, images.into_pyarray(dict.py()))?;
     }
-    let images = Array4::from_shape_vec((count, height, width, 3), pixels)
-        .expect("one picture of this size per world");
-    dict.set_item("images", images.into_pyarray(dict.py()))
+    Ok(())
 }
 
 pub fn to_dict<'py>(

@@ -5,8 +5,17 @@ import gymnasium
 from robots_gym._sim import LIGHTING
 from robots_gym.arm import PickRule, PickTask, ReachTask
 from robots_gym.capacity import keep_to_share
-from robots_gym.config import HUMANOID, ROVER_CAM, ROVER_PI, ROVER_VISION, SO101, WorldConfig
+from robots_gym.config import (
+    HUMANOID,
+    LEKIWI,
+    ROVER_CAM,
+    ROVER_PI,
+    ROVER_VISION,
+    SO101,
+    WorldConfig,
+)
 from robots_gym.env import RobotEnv, RobotVectorEnv, view
+from robots_gym.lekiwi import FetchRule, FetchTask
 from robots_gym.task import (
     FindTask,
     GoalTask,
@@ -22,11 +31,14 @@ __version__ = "0.5.0"
 keep_to_share()
 __all__ = [
     "HUMANOID",
+    "LEKIWI",
     "LIGHTING",
     "ROVER_CAM",
     "ROVER_PI",
     "ROVER_VISION",
     "SO101",
+    "FetchRule",
+    "FetchTask",
     "FindTask",
     "GoalTask",
     "ObjectTask",

@@ -55,7 +55,8 @@ impl Wheeled {
 pub struct Odometry {
     pub position: Vec2,
     pub heading: f32,
-    counts: [i64; 2],
+    /// Of its wheels, the first two or all three.
+    pub counts: [i64; 3],
 }
 
 impl Odometry {
@@ -66,6 +67,11 @@ impl Odometry {
         }
     }
 
+    /// Positive turns left.
+    pub fn turn(&mut self, by: f32) {
+        self.heading = wrap(self.heading + by);
+    }
+
     pub fn update(&mut self, circuit: &Circuit, base: &WheelBase, imu: Option<usize>, dt: f32) {
         let state = &circuit.state;
         let counts = base
@@ -74,7 +80,7 @@ impl Odometry {
         let turned =
             |side: usize| (counts[side] - self.counts[side]) as f32 / base.counts_per_rad[side];
         let distance = (turned(0) + turned(1)) / 2.0 * base.wheel_radius_m;
-        self.counts = counts;
+        self.counts[..2].copy_from_slice(&counts);
         if let Some(imu) = imu.filter(|&i| state.powered[i])
             && let Some(reading) = state.imus.get(&imu)
         {
@@ -85,7 +91,7 @@ impl Odometry {
 }
 
 /// Heading 0 looks along −Z; positive turns left. Positions are (x, z).
-fn forward(heading: f32) -> Vec2 {
+pub fn forward(heading: f32) -> Vec2 {
     Vec2::new(-heading.sin(), -heading.cos())
 }
 

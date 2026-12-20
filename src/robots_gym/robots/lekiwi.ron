@@ -1,0 +1,75 @@
+// LeKiwi (github.com/SIGRobotics-UIUC/LeKiwi, Apache-2.0), the 12 V version: a base on three omni wheels with an SO-101 arm.
+// Its body is lekiwi/body.ron with the arm of so101/body.ron on top. Also to buy, and only simulated as 120 g between its
+// plates: two USB-C cables, 12 servo cables, plug and lever connectors, M2 to M4 screws. Printed parts: about 400 g of PLA
+// for the base and 300 g for the arm.
+(
+    name: "lekiwi",
+    body: "lekiwi",
+    material: "pla",
+    electronics: (
+        parts: [
+            (name: "battery", part: "keeppower-3s2p-5200mah"),
+            // LeKiwi's list has a 12 V to 5 V 5 A converter without a data sheet. This one does the same.
+            (name: "regulator", part: "pololu-d24v50f5"),
+            (name: "pi", part: "raspberry-pi-5"),
+            (name: "servo_bus", part: "waveshare-bus-servo-adapter-a"),
+            (name: "front_camera", part: "arducam-b0454-wide-usb"),
+            (name: "wrist_camera", part: "arducam-b0454-wide-usb"),
+        ],
+        wires: [
+            ("battery.+", "regulator.VIN"),
+            ("regulator.OUT", "pi.5V"),
+            ("pi.USB1", "servo_bus.USB"),
+            ("pi.USB2", "front_camera.USB"),
+            ("pi.USB3", "wrist_camera.USB"),
+        ],
+    ),
+    actuators: {},
+    servos: { "sts3215": (part: "feetech-sts3215-12v", wires: [("battery.+", "VIN")]) },
+    // Numbers on the bus as in LeRobot. The arm's settings are those of so101.ron, and it
+    // starts folded, with the wrist camera on the upper side of the hand. The wheels' servos run in their wheel mode,
+    // whose gains aren't published: the arm's are used for them too.
+    joints: [
+        (name: "left_wheel", actuator: "sts3215", by_speed: true, bus: "servo_bus.BUS", can_id: 7, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94),
+        (name: "back_wheel", actuator: "sts3215", by_speed: true, bus: "servo_bus.BUS", can_id: 8, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94),
+        (name: "right_wheel", actuator: "sts3215", by_speed: true, bus: "servo_bus.BUS", can_id: 9, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94),
+        (name: "shoulder_pan", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 1, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0),
+        (name: "shoulder_lift", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 2, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0, start_rad: -1.7),
+        (name: "elbow_flex", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 3, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0, start_rad: 1.5),
+        (name: "wrist_flex", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 4, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 2.0, start_rad: 0.6),
+        (name: "wrist_roll", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 5, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 2.94, max_speed_rad_s: 3.0, start_rad: 1.57),
+        // LeRobot limits it to half its torque.
+        (name: "gripper", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 6, stiffness_nm_per_rad: 18.0,
+            damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.47, max_speed_rad_s: 3.0, start_rad: 0.6),
+    ],
+    // The bracket of the wrist camera, 18 g, and the cameras where LeKiwi's CAD model has them: the front one looks 10 degrees
+    // up, the other one at the fingers.
+    additions: [(on: "gripper", link: (name: "wrist_bracket", position_m: (0, -0.03, 0.043), rotation: (0, 0, 0, 1), shapes: [
+        (position_m: (0, 0, 0), shape: Box((0.045, 0.009, 0.036)), made_of: "pla"),
+    ]))],
+    mounts: [
+        (part: "front_camera", link: "base", outside: (position_m: (0, 0.025, -0.113), pitch_deg: 10.0)),
+        (part: "wrist_camera", link: "gripper", outside: (position_m: (0, -0.042, 0.065), pitch_deg: -55.0)),
+    ],
+    hand: (joint: "gripper", link: "gripper", at_m: (0.012, -0.098, 0.0002), points: (0, -1, 0), across: (1, 0, 0),
+        fingers: ("gripper", "moving_jaw")),
+    omni: (
+        // LeRobot's middle speed. At its fast one, 0.3 m/s, the wheels would have to turn faster than their servos can.
+        fastest_mps: 0.2,
+        fastest_rad_s: 1.05,
+        // Of a wheel. The servos manage 4.7 rad/s at 12 V and without a load.
+        wheel_rad_s: 4.0,
+        // From standing to full speed, a setting of ours.
+        ramp_s: 0.3,
+        // Underside of the arm on the upper plate, with its first axis ahead of the middle.
+        arm: (body: "so101", at_m: (0, 0.057, -0.067)),
+    ),
+)

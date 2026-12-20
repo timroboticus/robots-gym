@@ -124,6 +124,7 @@ impl SimConfig {
         let catalog = parts::catalog();
         let layout = RobotLayout::new(&machine).map_err(PyValueError::new_err)?;
         let layout = RobotLayout {
+            wrist_camera: layout.wrist_camera.filter(|_| world.picture_px.is_some()),
             camera: layout.camera.filter(|_| world.picture_px.is_some()),
             ..layout
         };
@@ -133,9 +134,23 @@ impl SimConfig {
         {
             return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
         }
-        if machine.arm().is_some() {
+        let unknown = |t: &String| !THINGS.contains(&t.as_str());
+        if machine.kiwi().is_some() {
+            let problem = if world.course || world.fallen || world.stairs_m.is_some() {
+                Some("`course`, `fallen` and `stairs_m` are for robots with legs".to_string())
+            } else if let Some(thing) = world.thing.as_ref().filter(|t| unknown(t)) {
+                let names = THINGS.join(", ");
+                Some(format!("unknown thing `{thing}`; there is {names}"))
+            } else if world.thing.is_some() && objects.is_none() {
+                Some("a robot that drives gets its `thing` in a furnished room".to_string())
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(PyValueError::new_err(problem));
+            }
+        } else if machine.at_table() {
             let (near, far) = world.reach_m;
-            let unknown = |t: &String| !THINGS.contains(&t.as_str());
             let problem = if world.course || world.fallen || world.stairs_m.is_some() {
                 Some("`course`, `fallen` and `stairs_m` are for robots with legs".to_string())
             } else if objects.is_some() {
@@ -291,13 +306,20 @@ impl SimConfig {
         self.inner.machine.wheel_base().map(|b| b.counts_per_rad)
     }
 
-    /// Of an arm: the action that keeps it as it starts. `None` for other robots.
+    /// Of a robot with an arm: the action that keeps it as it starts. `None` for other robots.
     #[getter]
     fn rest_action(&self) -> Option<Vec<f32>> {
-        self.inner.machine.arm().map(Arm::rest_action)
+        self.inner.machine.rest_action()
     }
 
-    /// Of an arm: the action that turns its joints to these angles.
+    /// Where the base of an arm is on the robot that carries it. `None` for other robots.
+    #[getter]
+    fn arm_base_m(&self) -> Option<[f32; 3]> {
+        let kiwi = self.inner.machine.kiwi();
+        kiwi.map(|k| k.arm_base_m().to_array())
+    }
+
+    /// Of an arm, also one that a robot carries: the action that turns its joints to these angles.
     fn arm_action(&self, angles_rad: Vec<f32>) -> PyResult<Vec<f32>> {
         Ok(self.arm(&angles_rad)?.action(&angles_rad))
     }

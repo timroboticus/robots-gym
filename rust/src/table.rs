@@ -98,11 +98,15 @@ impl Table {
             );
         }
         let pose = self.thing?;
-        let mut block = BodyDef::new("block", JointDef::Free).at(pose);
-        let shape = Shape::Box(Vec3::splat(BLOCK_M));
-        block.geoms.push(
-            GeomDef::solid("block", shape, wood.clone()).colored(Color::srgb(0.2, 0.45, 0.8)),
-        );
-        Some(commands.spawn(BodyTree(block)).id())
+        Some(commands.spawn(BodyTree(block(pose, wood))).id())
     }
+}
+
+pub fn block(pose: Transform, wood: &MaterialSpec) -> BodyDef {
+    let mut block = BodyDef::new("block", JointDef::Free).at(pose);
+    let shape = Shape::Box(Vec3::splat(BLOCK_M));
+    block
+        .geoms
+        .push(GeomDef::solid("block", shape, wood.clone()).colored(Color::srgb(0.2, 0.45, 0.8)));
+    block
 }
