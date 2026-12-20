@@ -205,7 +205,7 @@ stretched, printed and moved by 14 servos. Nothing has to be downloaded. `robots
 - Actions are walking ahead, turning right and stepping to the right, where 1 is 0.25 m/s, 1 rad/s and 0.15 m/s. `gait` in its file sets that.
 - A network of ours (`walk.bin` in the folder named like the robot's file) turns them into angles of its ten leg joints, 50 times per second of
   simulated time. It gets what the robot measures: its gyro, which way is up, angles and speeds of those joints, the switches under its
-  feet, its last answer and a rhythm, of the last 0.1 s. **Without that file, as now, it stands still.** It also does when it has fallen: it can't get up.
+  feet, its last answer and a rhythm, of the last 0.1 s. Without that file it stands still. It also does when it has fallen: it can't get up.
 - `foot_switches` is 1 for the left and the right foot while something presses on it.
 - Neck and head stay where they start. It has no camera, speaker or lights, and its antennas don't move.
 - `course` and `fallen` don't go with it. `python -m robots_gym.practice OUT.json --robot open-duck-mini` writes it for another simulator.
