@@ -17,6 +17,59 @@ import numpy as np
 import robots_gym as gym
 
 EVAL_SEEDS = range(30_000, 30_050)
+# The depth camera on its post, as in so101.ron: where its lens is, from the base, and half its
+# angles of view as tangents.
+CAMERA_M = np.array([0.0, 0.5, -0.55]) + 0.0125 * np.array(
+    [0.0, -np.sin(np.radians(52)), -np.cos(np.radians(52))]
+)
+PITCH = np.radians(-52)
+SPAN = np.tan(np.radians([87.0 / 2, 58.0 / 2]))
+PX = (160, 90)
+
+
+def in_picture(points: np.ndarray) -> np.ndarray:
+    """Places in the frame of the base, as shares of the camera's picture from its top left."""
+    x, y, z = _turned(points - CAMERA_M, back=True).T
+    return np.stack([(x / -z / SPAN[0] + 1) / 2, (1 - y / -z / SPAN[1]) / 2], 1)
+
+
+def _turned(v: np.ndarray, back: bool = False) -> np.ndarray:
+    """From the camera's frame to the base's: tilted down, then turned by 180 degrees about the
+    vertical. Or `back`."""
+    cos, sin = np.cos(PITCH), np.sin(PITCH) * (-1 if back else 1)
+    if back:
+        v = v * [-1, 1, -1]
+    x, y, z = v.T
+    v = np.stack([x, cos * y - sin * z, sin * y + cos * z], 1)
+    return v if back else v * [-1, 1, -1]
+
+
+def camera_panel(signals: dict) -> list:
+    """What the camera sees, brighter where higher, with a box where it last saw the whole thing."""
+    w, h = PX
+    across = lambda n: (2 * np.arange(n) + 1) / n - 1  # noqa: E731
+    rays = np.stack(
+        np.broadcast_arrays(across(w) * SPAN[0], -across(h)[:, None] * SPAN[1], -1.0), -1
+    )
+    points = CAMERA_M + _turned(rays.reshape(-1, 3)) * signals["depth_m"][0][:, None]
+    # Brighter is higher above the table, on which the arm stands.
+    high = np.clip(np.nan_to_num(points[:, 1], nan=-1) / 0.06, -0.2, 1).reshape(h, w)
+    picture = np.stack([90 + 160 * high, 95 + 140 * high, 110 + 60 * high], -1)
+    picture = np.where(np.isnan(signals["depth_m"][0]).reshape(h, w, 1), 30, picture)
+    picture = picture.clip(0, 255).astype(np.uint8).repeat(3, 0).repeat(3, 1)
+    seen, box = signals["thing_seen_m"][0], signals["thing_seen_box"][0]
+    if not np.isfinite(seen).all():
+        return [("Camera: hasn't seen the whole thing yet", picture, [])]
+    side = np.array([box[0], 0, box[1]])
+    along = np.array([-box[1], 0, box[0]])
+    corners = [seen[:3] + a * side * box[2] / 2 + b * along * box[3] / 2 + [0, c * box[4] / 2, 0]
+               for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)]  # fmt: skip
+    (left, top), (right, bottom) = (f(in_picture(np.array(corners)), 0) for f in (np.min, np.max))
+    age = seen[3]
+    fresh = age < 0.5
+    label = "the thing, now" if fresh else f"where it last saw it, {age:.1f} s ago"
+    title = "Camera" if fresh else "Camera: the arm is in the way, or it moved"
+    return [(title, picture, [(left, top, right, bottom, label, fresh)])]
 
 
 class Play(gym.PickTask):
@@ -53,6 +106,9 @@ class Play(gym.PickTask):
         self._last_action = actions.copy()
         never = np.zeros(1, np.bool_)
         return gym.StepResult(np.zeros(1, np.float32), never, never, {})
+
+    def panels(self):
+        return camera_panel(self.signals)
 
     def __call__(self, observation, first):
         if self.policy:
