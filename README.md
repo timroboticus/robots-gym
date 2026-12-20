@@ -246,7 +246,8 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
   simulator. `SimConfig.practice()` returns the same, with `hand` and `reach_m`.
 - In the window, W/S, A/D and I/K move the hand, the arrow keys tilt and roll it, and E and Q close and open the gripper. Tab switches
   to turning joints one by one. The first key takes over from the policy until `R`.
-- `examples/arm.py` has `play`, `watch` and `eval`, which also takes `--policy FILE`.
+- `examples/arm.py` has `play`, `watch` and `eval`, which also takes `--policy FILE`. Its window shows what the camera sees, brighter
+  where higher, and where it last saw the whole thing.
 - Not modelled: errors in where the camera is mounted, depth errors that neighbouring pixels share, 0.5 to 0.9° of play in the gears, the servos' own protection against overload, and time on their bus.
 
 ### An arm that drives
