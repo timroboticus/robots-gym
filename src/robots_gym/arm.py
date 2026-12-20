@@ -12,6 +12,9 @@ from robots_gym.task import Array, Mask, Observation, Signals, StepResult, Task
 class ReachTask(Task):
     """Bring the hand to `goal_m` and keep it there, without touching the table.
 
+    `progress_reward` is for coming 2.7 times nearer, counted from 1 cm off the goal, so that the
+    last centimetres pay as much as the first decimetres.
+
     `damage_penalty` is the price of one whole part or link, of which a step costs `failure_penalty`
     at most. With `end_on_collision=False` an episode goes on after touching something.
     """
@@ -21,9 +24,9 @@ class ReachTask(Task):
         goal_radius_m: float = 0.015,
         hold_s: float = 0.5,
         time_limit_s: float = 8.0,
-        progress_reward: float = 10.0,
+        progress_reward: float = 5.0,
         near_reward: float = 0.1,
-        success_reward: float = 10.0,
+        success_reward: float = 20.0,
         failure_penalty: float = 5.0,
         jerk_penalty: float = 0.02,
         damage_penalty: float = 0.0,
@@ -73,7 +76,8 @@ class ReachTask(Task):
         failed = collision | power_lost | broken
         timeout = (time_s - self._start_s >= self.time_limit_s) & ~failed & ~success
         reward = (
-            self.progress_reward * np.nan_to_num(self._distance - distance)
+            self.progress_reward
+            * np.nan_to_num(np.log((self._distance + 0.01) / (distance + 0.01)))
             + self.near_reward * near
             + self.success_reward * success
             - self.failure_penalty * failed
