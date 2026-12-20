@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::arm::{self, Arm, Sight};
 use crate::config::Settings;
 use crate::course::{Course, spawn_post, tags};
+use crate::duck::{self, Duck, Gait};
 use crate::explored::Explored;
 use crate::kiwi::{self, Kiwi, Omni, lies_on_floor};
 use crate::look;
@@ -32,6 +33,7 @@ pub const SETTLE_UPDATES: usize = 12;
 pub enum Machine {
     Wheels(Box<RobotBuild>, Box<Wheeled>),
     Legs(Box<JointedBuild>, Box<Walker>),
+    Duck(Box<JointedBuild>, Box<Duck>),
     Arm(Box<JointedBuild>, Box<Arm>),
     Kiwi(Box<JointedBuild>, Box<Kiwi>),
 }
@@ -40,18 +42,20 @@ impl Machine {
     pub fn netlist(&self) -> &Netlist {
         match self {
             Machine::Wheels(build, _) => &build.netlist,
-            Machine::Legs(build, _) | Machine::Arm(build, _) | Machine::Kiwi(build, _) => {
-                &build.netlist
-            }
+            Machine::Legs(build, _)
+            | Machine::Duck(build, _)
+            | Machine::Arm(build, _)
+            | Machine::Kiwi(build, _) => &build.netlist,
         }
     }
 
     pub fn report(&self) -> &Report {
         match self {
             Machine::Wheels(build, _) => &build.report,
-            Machine::Legs(build, _) | Machine::Arm(build, _) | Machine::Kiwi(build, _) => {
-                &build.report
-            }
+            Machine::Legs(build, _)
+            | Machine::Duck(build, _)
+            | Machine::Arm(build, _)
+            | Machine::Kiwi(build, _) => &build.report,
         }
     }
 
@@ -75,7 +79,10 @@ impl Machine {
     fn drives_where(&self, want: impl Fn(&DrivenJoint) -> bool) -> Vec<usize> {
         let build = match self {
             Machine::Wheels(..) => return Vec::new(),
-            Machine::Legs(build, _) | Machine::Arm(build, _) | Machine::Kiwi(build, _) => build,
+            Machine::Legs(build, _)
+            | Machine::Duck(build, _)
+            | Machine::Arm(build, _)
+            | Machine::Kiwi(build, _) => build,
         };
         let joints = build.design.joints.iter().filter(|j| want(j));
         let drive = |name: &str| build.netlist.part(&JointedBuild::drive(name));
@@ -116,6 +123,7 @@ impl Machine {
         match self {
             Machine::Wheels(_, wheeled) => wheeled.actions().len(),
             Machine::Legs(..) => Walker::ACTIONS,
+            Machine::Duck(..) => Duck::ACTIONS,
             Machine::Arm(_, arm) => arm.action_size(),
             Machine::Kiwi(_, kiwi) => kiwi.action_size(),
         }
@@ -129,7 +137,9 @@ impl Machine {
                     command[channel] = *value;
                 }
             }
-            Machine::Legs(..) => command[..action.len()].copy_from_slice(action),
+            Machine::Legs(..) | Machine::Duck(..) => {
+                command[..action.len()].copy_from_slice(action)
+            }
             Machine::Arm(_, arm) => return arm.command(action),
             Machine::Kiwi(_, kiwi) => return kiwi.command(action),
         }
@@ -157,6 +167,7 @@ impl Machine {
                 commands.entity(robot).insert(Doing(doing));
                 robot
             }
+            Machine::Duck(build, duck) => spawn_jointed(commands, build, at, (**duck).clone()),
             Machine::Arm(build, arm) => {
                 let (arm, sight) = arm.launch();
                 let robot = spawn_jointed(commands, build, at, arm);
@@ -211,6 +222,7 @@ pub struct RobotLayout {
     pub wrist_camera: Option<usize>,
     /// A camera that measures distances.
     pub depth: Option<usize>,
+    pub switches: Vec<usize>,
     pub drives: Vec<usize>,
     /// Of omni wheels.
     pub wheel_drives: Vec<usize>,
@@ -248,6 +260,12 @@ impl RobotLayout {
                 .nth(1)
                 .map(|(i, _)| i),
             depth: find(|m| matches!(m, Model::Camera(c) if c.depth.is_some())),
+            switches: parts
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, s))| matches!(s.model, Model::Switch { .. }))
+                .map(|(i, _)| i)
+                .collect(),
             drives: machine.drives(),
             wheel_drives: machine.wheel_drives(),
         })
@@ -260,6 +278,8 @@ struct Kind {
     body: Option<String>,
     #[serde(default)]
     omni: Option<Omni>,
+    #[serde(default)]
+    gait: Option<Gait>,
 }
 
 /// `design` is the contents of `file`, whose folder may have one with the same name that holds
@@ -286,6 +306,10 @@ pub fn load_robot(
         if let Some(omni) = kind.omni {
             let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras)?;
             return Ok(Machine::Kiwi(Box::new(build), Box::new(kiwi)));
+        }
+        if let Some(gait) = kind.gait {
+            let (build, duck) = duck::load(&design, &gait, bodies, &catalog, &extras)?;
+            return Ok(Machine::Duck(Box::new(build), Box::new(duck)));
         }
         if design.bolted {
             let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
@@ -630,6 +654,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     let macs = match &config.machine {
         Machine::Wheels(..) | Machine::Arm(..) | Machine::Kiwi(..) => config.world.macs,
         Machine::Legs(_, walker) => walker.macs(),
+        Machine::Duck(_, duck) => duck.macs(),
     };
     circuit.set_workload(Workload::macs(macs));
     circuit.set_vision(config.world.vision_s.map(|seconds| Vision {
@@ -833,7 +858,7 @@ impl HeadlessSim {
 /// and what lies on it.
 pub fn export(config: &EpisodeConfig) -> Result<String, String> {
     let robot = &config.machine;
-    if !robot.at_table() && !matches!(robot, Machine::Legs(..)) {
+    if matches!(robot, Machine::Wheels(..) | Machine::Kiwi(..)) {
         return Err("only robots with legs and arms on a table can be exported".into());
     }
     let mut app = headless_app(0);
@@ -851,6 +876,11 @@ pub fn export(config: &EpisodeConfig) -> Result<String, String> {
         Machine::Legs(_, walker) => {
             let program = (**walker).clone();
             let robot = spawn_jointed(&mut commands, &walker.plain, Transform::IDENTITY, program);
+            (robot, None)
+        }
+        Machine::Duck(_, duck) => {
+            let program = (**duck).clone();
+            let robot = spawn_jointed(&mut commands, &duck.plain, Transform::IDENTITY, program);
             (robot, None)
         }
         machine => {

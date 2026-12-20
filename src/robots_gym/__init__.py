@@ -8,6 +8,7 @@ from robots_gym.capacity import keep_to_share
 from robots_gym.config import (
     HUMANOID,
     LEKIWI,
+    OPEN_DUCK_MINI,
     ROVER_CAM,
     ROVER_PI,
     ROVER_VISION,
@@ -33,6 +34,7 @@ __all__ = [
     "HUMANOID",
     "LEKIWI",
     "LIGHTING",
+    "OPEN_DUCK_MINI",
     "ROVER_CAM",
     "ROVER_PI",
     "ROVER_VISION",

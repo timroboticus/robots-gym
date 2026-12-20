@@ -193,6 +193,16 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |config| config.layout.drives.len(),
         |r, out| r.joints(out, |j| j.velocity_rad_s),
     ),
+    // Under the left and the right foot: 1 while something presses on it.
+    (
+        "foot_switches",
+        |config| config.layout.switches.len(),
+        |r, out| {
+            for (out, switch) in out.iter_mut().zip(&r.config.layout.switches) {
+                *out = f32::from(r.state.switches.get(switch) == Some(&true));
+            }
+        },
+    ),
     // What its motor draws, which rises with the load.
     (
         "joint_currents_a",

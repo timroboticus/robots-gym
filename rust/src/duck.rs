@@ -1,0 +1,195 @@
+//! A small robot with two legs that walks with a network of ours and nothing else.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::f32::consts::TAU;
+use std::path::Path;
+use std::sync::Arc;
+
+use engine::prelude::*;
+use framework::prelude::*;
+use serde::Deserialize;
+
+use crate::arm::{read_body, with_meshes};
+use crate::walker::{Network, ahead_left_up, joint_limits, remember, without_looks};
+
+/// How the network was trained: `duck.py` in the training module.
+pub const RATE_HZ: f32 = 50.0;
+const FRAMES: usize = 5;
+const ACTION_RAD: f32 = 0.25;
+const MOST: f32 = 4.0;
+/// Below this, it leans so far that walking is over.
+const FALLEN_UP: f32 = 0.5;
+/// It steps while asked for more than this share of what it can.
+const STILL: f32 = 0.05;
+
+/// The part of a robot's design that only this kind has.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Gait {
+    pub fastest_mps: f32,
+    pub fastest_aside_mps: f32,
+    pub fastest_rad_s: f32,
+    /// Of a step with both feet.
+    pub rhythm_hz: f32,
+    /// How many joints the network moves. They come first in the design.
+    pub legs: usize,
+}
+
+#[derive(Clone)]
+struct Leg {
+    drive: String,
+    start: f32,
+    ends: (f32, f32),
+}
+
+#[derive(Clone)]
+pub struct Duck {
+    pub gait: Gait,
+    network: Option<Network>,
+    legs: Vec<Leg>,
+    /// Angles of all joints when it stands.
+    stand: PolicyCommand,
+    imu: String,
+    /// Under the left and the right foot.
+    switches: [String; 2],
+    frames: VecDeque<Vec<f32>>,
+    last: Vec<f32>,
+    /// From 0 to 1 while it steps.
+    phase: Option<f32>,
+    /// The robot without looks, so that it collides as plain boxes.
+    pub plain: Arc<JointedBuild>,
+}
+
+/// Reads a robot whose body is in the folder `extras`, beside its network `walk.bin`. Without that, it only stands.
+pub fn load(
+    design: &JointedDesign,
+    gait: &Gait,
+    bodies: &Path,
+    catalog: &PartCatalog,
+    extras: &Path,
+) -> Result<(JointedBuild, Duck), String> {
+    let (body, meshes) = with_meshes(read_body(extras)?, &bodies.join(&design.body));
+    let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
+    let plain = build_jointed(design, &without_looks(body.clone()), &meshes, catalog);
+    let plain = Arc::new(plain.map_err(|r| r.to_string())?);
+
+    let mut limits = BTreeMap::new();
+    joint_limits(&body, &mut limits);
+    let legs = design.joints.iter().take(gait.legs).map(|j| {
+        let ends = limits.get(&j.name).copied();
+        Ok(Leg {
+            drive: JointedBuild::drive(&j.name),
+            start: j.start_rad,
+            ends: ends.ok_or_else(|| format!("joint `{}` needs limits", j.name))?,
+        })
+    });
+    let legs: Vec<Leg> = legs.collect::<Result<_, String>>()?;
+    let mut stand = PolicyCommand::default();
+    for (angle, joint) in stand.iter_mut().zip(&design.joints) {
+        *angle = joint.start_rad;
+    }
+    let named = |want: fn(&Model) -> bool| {
+        let parts = build.netlist.parts.iter();
+        let found = parts.filter(move |(_, s)| want(&s.model));
+        found.map(|(name, _)| name.clone())
+    };
+    let imu = named(|m| matches!(m, Model::Imu { .. })).next();
+    let switches: Vec<String> = named(|m| matches!(m, Model::Switch { .. })).collect();
+    let file = extras.join("walk.bin");
+    let network = match std::fs::read(&file) {
+        Ok(bytes) => {
+            let network = Network::load(&bytes, FRAMES * (13 + 3 * legs.len()), legs.len());
+            Some(network.map_err(|e| format!("{}: {e}", file.display()))?)
+        }
+        Err(_) => None,
+    };
+    let duck = Duck {
+        gait: gait.clone(),
+        network,
+        last: vec![0.0; legs.len()],
+        legs,
+        stand,
+        imu: imu.ok_or("a robot that walks needs an IMU")?,
+        switches: switches
+            .try_into()
+            .map_err(|_| "a robot with a `gait` needs a switch under each of its two feet")?,
+        frames: VecDeque::new(),
+        phase: None,
+        plain,
+    };
+    Ok((build, duck))
+}
+
+impl Duck {
+    /// Ahead, turning right, and to the right.
+    pub const ACTIONS: usize = 3;
+
+    pub fn macs(&self) -> f64 {
+        self.network.as_ref().map_or(0.0, Network::macs)
+    }
+
+    fn forget(&mut self) {
+        self.frames.clear();
+        self.last.fill(0.0);
+        self.phase = None;
+    }
+
+    /// Everything it measures, or `None` if something is off.
+    fn senses(&self, io: &ProgramIo, wish: [f32; 3]) -> Option<Vec<f32>> {
+        let imu = io.imu(&self.imu)?;
+        let joints = self.legs.iter().map(|leg| io.joint(&leg.drive));
+        let joints: Vec<_> = joints.collect::<Option<_>>()?;
+        let mut row = wish.to_vec();
+        row.extend(ahead_left_up(imu.gyro_rad_s));
+        row.extend(ahead_left_up(imu.up?));
+        let angles = joints.iter().zip(&self.legs);
+        row.extend(angles.map(|(joint, leg)| joint.angle_rad - leg.start));
+        row.extend(joints.iter().map(|j| 0.05 * j.velocity_rad_s));
+        row.extend(&self.last);
+        for switch in &self.switches {
+            row.push(f32::from(io.switch(switch)?));
+        }
+        let rhythm = self.phase.map_or([0.0; 2], |phase| {
+            let (sin, cos) = (TAU * phase).sin_cos();
+            [sin, cos]
+        });
+        row.extend(rhythm);
+        Some(row)
+    }
+}
+
+impl Program for Duck {
+    fn rate_hz(&self) -> f32 {
+        RATE_HZ
+    }
+
+    fn reset(&mut self) {
+        self.forget();
+    }
+
+    fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
+        let asked: [f32; 3] = std::array::from_fn(|i| io.operator[i].clamp(-1.0, 1.0));
+        self.phase = asked.iter().any(|a| a.abs() > STILL).then(|| {
+            let next = |phase: f32| (phase + self.gait.rhythm_hz / RATE_HZ).fract();
+            self.phase.map_or(0.0, next)
+        });
+        let [ahead, right_turn, right] = asked;
+        let wish = [
+            ahead * self.gait.fastest_mps,
+            -right * self.gait.fastest_aside_mps,
+            -right_turn * self.gait.fastest_rad_s,
+        ];
+        let row = self.senses(io, wish).filter(|row| row[8] > FALLEN_UP);
+        let mut command = self.stand;
+        let (Some(row), Some(network)) = (row, &self.network) else {
+            self.forget();
+            return command;
+        };
+        let seen = remember(&mut self.frames, row, FRAMES);
+        self.last = network.run(seen);
+        for ((out, action), leg) in command.iter_mut().zip(&mut self.last).zip(&self.legs) {
+            *action = action.clamp(-MOST, MOST);
+            *out = (leg.start + ACTION_RAD * *action).clamp(leg.ends.0, leg.ends.1);
+        }
+        command
+    }
+}

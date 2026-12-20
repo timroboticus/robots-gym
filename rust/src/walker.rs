@@ -104,7 +104,7 @@ struct Layer {
 pub struct Network(Vec<Layer>);
 
 impl Network {
-    fn load(file: &[u8], inputs: usize, outputs: usize) -> Result<Self, String> {
+    pub fn load(file: &[u8], inputs: usize, outputs: usize) -> Result<Self, String> {
         let mut numbers = Numbers(file);
         let mut width = inputs;
         let mut layers = Vec::new();
@@ -125,7 +125,7 @@ impl Network {
         Ok(Self(layers))
     }
 
-    fn run(&self, mut values: Vec<f32>) -> Vec<f32> {
+    pub fn run(&self, mut values: Vec<f32>) -> Vec<f32> {
         for (i, layer) in self.0.iter().enumerate() {
             if i > 0 {
                 values.iter_mut().for_each(|v| {
@@ -143,7 +143,7 @@ impl Network {
         values
     }
 
-    fn macs(&self) -> f64 {
+    pub fn macs(&self) -> f64 {
         self.0.iter().map(|l| l.weights.len() as f64).sum()
     }
 }
@@ -481,7 +481,7 @@ pub(crate) fn load_meshes(
 }
 
 /// From x right, y up, z back to the policy's x ahead, y left, z up.
-fn ahead_left_up(v: Vec3) -> [f32; 3] {
+pub fn ahead_left_up(v: Vec3) -> [f32; 3] {
     [-v.z, -v.x, v.y]
 }
 
@@ -814,7 +814,7 @@ impl Walker {
 
 /// The last `count` rows after adding `row`, oldest first. The first one stands in for what was
 /// before it.
-fn remember(frames: &mut VecDeque<Vec<f32>>, row: Vec<f32>, count: usize) -> Vec<f32> {
+pub fn remember(frames: &mut VecDeque<Vec<f32>>, row: Vec<f32>, count: usize) -> Vec<f32> {
     if frames.is_empty() {
         frames.resize(count, row.clone());
     }

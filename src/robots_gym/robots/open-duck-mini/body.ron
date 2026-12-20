@@ -1,0 +1,169 @@
+// Open Duck Mini v2 by Antoine Pirrone (github.com/apirrone/Open_Duck_Mini), Apache-2.0. Lengths, axes, limits and masses,
+// which include the servos, boards and battery, are from its model (mini_bdx/robots/open_duck_mini_v2/robot.xml at b23317a).
+// Changed: other axes and names, and its antennas don't turn. The shapes are ours: boxes around its parts.
+// The hips' brackets have none: they move inside the trunk's cover.
+(
+    name: "trunk", position_m: (0, 0, 0), rotation: (0, 0, 0, 1),
+    inertial: (mass_kg: 0.698526, center_m: (9.97823e-05, 0.0384971, 0.0483259),
+        inertia_kg_m2: (0.003444785, 0.002926352, 0.001677003, 2.155452e-06, -1.316488e-05, 3.249614e-05)),
+    shapes: [
+        (position_m: (0, 0.0364, 0.034), shape: Box((0.11, 0.143, 0.16))),
+        (position_m: (0, 0.0454, 0.134), shape: Box((0.11, 0.125, 0.04))),
+    ],
+    children: [
+        // Where the sensor is.
+        (name: "imu", position_m: (0, 0.0433, 0.0871), rotation: (0, 0, 0, 1)),
+        (
+            name: "left_hip", position_m: (-0.035, 0.0459409, 0.019), rotation: (0, 0, 0, 1),
+            joint: (name: "left_hip_yaw", axis: (0, 1, 0), limits_rad: (-0.523599, 0.523599), frictionloss_nm: 0),
+            inertial: (mass_kg: 0.06648, center_m: (5.46541e-06, -0.03306, -0.000795081),
+                inertia_kg_m2: (2.818179e-05, 1.426866e-05, 2.444115e-05, 7.499481e-09, 2.356881e-09, 3.810619e-07)),
+            children: [
+                (
+                    name: "left_hip_bracket", position_m: (0, -0.046015, -0.01905), rotation: (0.5, 0.5, 0.5, 0.5),
+                    joint: (name: "left_hip_roll", axis: (0, 1, 0), limits_rad: (-0.436332, 0.436332), frictionloss_nm: 0),
+                    inertial: (mass_kg: 0.07516, center_m: (0.00041105, 0.0204704, -0.0508042),
+                        inertia_kg_m2: (4.138553e-05, 2.8127e-05, 2.523348e-05, 1.075596e-07, 1.221421e-07, 5.905095e-07)),
+                    children: [
+                        (
+                            name: "left_thigh", position_m: (0, 0.03511, -0.07415), rotation: (0, -0.7071068, -0.7071068, 0),
+                            joint: (name: "left_hip_pitch", axis: (0, 1, 0), limits_rad: (-1.22173, 0.523599), frictionloss_nm: 0),
+                            inertial: (mass_kg: 0.12407, center_m: (0.0390636, 0.0102776, -0.00253369),
+                                inertia_kg_m2: (7.837603e-05, 0.0002256191, 0.0002114064, -2.080098e-05, -2.687067e-05, -3.819077e-06)),
+                            shapes: [
+                                (position_m: (0.0389, 0.01855, 0), shape: Box((0.0998, 0.0449, 0.0308))),
+                                (position_m: (0.02875, -0.0089, -0.0136), shape: Box((0.1527, 0.01, 0.09))),
+                            ],
+                            children: [
+                                (
+                                    name: "left_shin", position_m: (0.07865, 0.0001, 0), rotation: (0, 0, 0, 1),
+                                    joint: (name: "left_knee", axis: (0, 1, 0), limits_rad: (-1.5708, 1.5708), frictionloss_nm: 0),
+                                    inertial: (mass_kg: 0.07259, center_m: (0.0577465, 0.0181136, -5.01859e-06),
+                                        inertia_kg_m2: (1.872733e-05, 4.239317e-05, 4.99575e-05, -8.812634e-08, 1.038165e-08, -2.251762e-09)),
+                                    shapes: [
+                                        (position_m: (0.0389, 0.01855, 0), shape: Box((0.0998, 0.0449, 0.0308))),
+                                    ],
+                                    children: [
+                                        (
+                                            name: "left_foot", position_m: (0.07865, 0.0001, 0), rotation: (0, 0, 0, 1),
+                                            joint: (name: "left_ankle", axis: (0, 1, 0), limits_rad: (-1.5708, 1.5708), frictionloss_nm: 0),
+                                            inertial: (mass_kg: 0.07524, center_m: (0.0246608, 0.0190626, -0.0110718),
+                                                inertia_kg_m2: (6.744267e-05, 6.060996e-05, 1.874827e-05, -5.673682e-08, 1.588482e-06, 6.512567e-09)),
+                                            shapes: [
+                                                (position_m: (0.0308, 0.0191, -0.01335), shape: Box((0.016, 0.0408, 0.1019)), made_of: "tpu", fill: 0),
+                                                (position_m: (0.00405, 0.01845, -0.0125), shape: Box((0.0375, 0.0469, 0.055))),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        (
+            name: "neck", position_m: (-0.01915, 0.0900009, -0.001), rotation: (0, 0, -0.7071068, 0.7071068),
+            joint: (name: "neck_pitch", axis: (0, 1, 0), limits_rad: (-0.349066, 1.13446), frictionloss_nm: 0),
+            inertial: (mass_kg: 0.06618, center_m: (-0.0492968, 0.0181786, 5.63137e-06),
+                inertia_kg_m2: (1.702314e-05, 2.800427e-05, 3.49456e-05, 1.852887e-08, 8.756321e-09, 2.155895e-09)),
+            shapes: [
+                (position_m: (-0.03255, 0.01845, 0), shape: Box((0.0871, 0.0449, 0.0308))),
+            ],
+            children: [
+                (
+                    name: "neck_top", position_m: (-0.066, 0, 0), rotation: (0, 0, 0, 1),
+                    joint: (name: "head_pitch", axis: (0, 1, 0), limits_rad: (-0.785398, 0.785398), frictionloss_nm: 0),
+                    inertial: (mass_kg: 0.0169378, center_m: (-0.026015, 0.0186681, 0.00766247),
+                        inertia_kg_m2: (4.647629e-06, 8.029146e-06, 9.430355e-06, 8.427968e-08, 1.351953e-06, -3.058974e-08)),
+                    children: [
+                        (
+                            name: "head_mount", position_m: (-0.057, 0.01905, 0), rotation: (0, 0, 0.7071068, 0.7071068),
+                            joint: (name: "head_yaw", axis: (0, 1, 0), limits_rad: (-2.79253, 2.79253), frictionloss_nm: 0),
+                            inertial: (mass_kg: 0.0918099, center_m: (-3.95745e-06, -0.0222828, -0.00412907),
+                                inertia_kg_m2: (6.949351e-05, 7.040253e-05, 3.117066e-05, 3.820466e-09, 4.294633e-09, 4.412504e-06)),
+                            children: [
+                                (
+                                    name: "head", position_m: (0, -0.01915, -0.04095), rotation: (0.7071068, 0, 0, 0.7071068),
+                                    joint: (name: "head_roll", axis: (0, 1, 0), limits_rad: (-0.523599, 0.523599), frictionloss_nm: 0),
+                                    inertial: (mass_kg: 0.352583, center_m: (-0.00018098, 0.0242575, -0.00761779),
+                                        inertia_kg_m2: (0.001441269, 0.0009167728, 0.002063856, 2.914531e-06, -1.384817e-06, -9.103717e-05)),
+                                    shapes: [
+                                        (position_m: (0, 0.0409, -0.0104), shape: Box((0.1974, 0.1998, 0.0594))),
+                                    ],
+                                    children: [
+                                        (
+                                            name: "left_antenna", position_m: (-0.0606628, 0.116435, -0.000704069), rotation: (0.4883212, 0.4788902, 0.6269643, -0.3729912),
+                                            inertial: (mass_kg: 0.00421629, center_m: (-0.00813032, -0.00233374, 0.00493985),
+                                                inertia_kg_m2: (2.543011e-07, 3.80791e-06, 3.588202e-06, -3.997815e-08, -1.693358e-07, -1.548049e-09)),
+                                            shapes: [
+                                                (position_m: (-0.0544, -0.0035, 0), shape: Box((0.15, 0.0038, 0.0038))),
+                                            ],
+                                        ),
+                                        (
+                                            name: "right_antenna", position_m: (0.0606628, 0.116435, -0.000704069), rotation: (0.4883212, -0.4788902, -0.6269643, -0.3729912),
+                                            inertial: (mass_kg: 0.00421629, center_m: (0.00826213, -0.00233374, 0.00493986),
+                                                inertia_kg_m2: (2.543008e-07, 3.869523e-06, 3.649802e-06, 4.0624e-08, 1.720831e-07, -1.547863e-09)),
+                                            shapes: [
+                                                (position_m: (0.0544, -0.0035, 0), shape: Box((0.15, 0.0038, 0.0038))),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+        (
+            name: "right_hip", position_m: (0.035, 0.0459409, 0.019), rotation: (0, 0, 0, 1),
+            joint: (name: "right_hip_yaw", axis: (0, 1, 0), limits_rad: (-0.523599, 0.523599), frictionloss_nm: 0),
+            inertial: (mass_kg: 0.06648, center_m: (5.46541e-06, -0.03306, -0.000795081),
+                inertia_kg_m2: (2.818179e-05, 1.426866e-05, 2.444115e-05, 7.499481e-09, 2.356881e-09, 3.810619e-07)),
+            children: [
+                (
+                    name: "right_hip_bracket", position_m: (0, -0.046015, -0.01905), rotation: (0.5, 0.5, 0.5, 0.5),
+                    joint: (name: "right_hip_roll", axis: (0, 1, 0), limits_rad: (-0.436332, 0.436332), frictionloss_nm: 0),
+                    inertial: (mass_kg: 0.07516, center_m: (0.000420742, 0.0204704, 0.0508042),
+                        inertia_kg_m2: (4.138545e-05, 2.812643e-05, 2.523292e-05, 9.134603e-08, -1.305466e-07, -5.905052e-07)),
+                    children: [
+                        (
+                            name: "right_thigh", position_m: (0, 0.03511, 0.07415), rotation: (-0.7071068, 0, 0, 0.7071068),
+                            joint: (name: "right_hip_pitch", axis: (0, 1, 0), limits_rad: (-0.523599, 1.22173), frictionloss_nm: 0),
+                            inertial: (mass_kg: 0.12407, center_m: (-0.0390636, 0.010809, -0.00253369),
+                                inertia_kg_m2: (7.933241e-05, 0.0002256191, 0.0002123632, 2.174049e-05, 2.687062e-05, -3.965582e-06)),
+                            shapes: [
+                                (position_m: (-0.0389, 0.01855, 0), shape: Box((0.0998, 0.0449, 0.0308))),
+                                (position_m: (-0.02875, -0.0089, -0.0136), shape: Box((0.1527, 0.01, 0.09))),
+                            ],
+                            children: [
+                                (
+                                    name: "right_shin", position_m: (-0.07865, 0.037, 0), rotation: (0, 0, -1, 0),
+                                    joint: (name: "right_knee", axis: (0, 1, 0), limits_rad: (-1.5708, 1.5708), frictionloss_nm: 0),
+                                    inertial: (mass_kg: 0.07259, center_m: (0.0577465, 0.0181136, -5.01859e-06),
+                                        inertia_kg_m2: (1.872733e-05, 4.239317e-05, 4.99575e-05, -8.812634e-08, 1.038165e-08, -2.251762e-09)),
+                                    shapes: [
+                                        (position_m: (0.0389, 0.01855, 0), shape: Box((0.0998, 0.0449, 0.0308))),
+                                    ],
+                                    children: [
+                                        (
+                                            name: "right_foot", position_m: (0.07865, 0.0001, 0), rotation: (0, 0, 0, 1),
+                                            joint: (name: "right_ankle", axis: (0, 1, 0), limits_rad: (-1.5708, 1.5708), frictionloss_nm: 0),
+                                            inertial: (mass_kg: 0.07524, center_m: (0.0246608, 0.0190626, -0.0110718),
+                                                inertia_kg_m2: (6.744267e-05, 6.060996e-05, 1.874827e-05, -5.673682e-08, 1.588482e-06, 6.512567e-09)),
+                                            shapes: [
+                                                (position_m: (0.0308, 0.0191, -0.01335), shape: Box((0.016, 0.0408, 0.1019)), made_of: "tpu", fill: 0),
+                                                (position_m: (0.00405, 0.01845, -0.0125), shape: Box((0.0375, 0.0469, 0.055))),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+)

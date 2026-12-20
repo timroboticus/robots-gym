@@ -97,6 +97,7 @@ fn begin(world: &mut World) {
         let (distance_m, height_m) = match session.config.machine {
             Machine::Wheels(..) => (0.9, 0.6),
             Machine::Legs(..) => (1.6, 0.7),
+            Machine::Duck(..) => (0.8, 0.4),
             Machine::Arm(..) => (0.75, 0.55),
             Machine::Kiwi(..) => (1.1, 0.8),
         };
@@ -120,10 +121,14 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
     use KeyCode::*;
     let drive = axis([ArrowUp, KeyW], [ArrowDown, KeyS]);
     let turn = axis([ArrowRight, KeyD], [ArrowLeft, KeyA]);
-    if let Machine::Legs(..) = machine {
+    if let Machine::Legs(..) | Machine::Duck(..) = machine {
         let side = axis([KeyE; 2], [KeyQ; 2]);
         if [drive, turn, side] != [0.0; 3] {
-            action[..4].copy_from_slice(&[drive, turn, side, 0.0]);
+            action.fill(0.0);
+            action[..3].copy_from_slice(&[drive, turn, side]);
+        }
+        if let Machine::Duck(..) = machine {
+            return;
         }
         let head = [axis([KeyL; 2], [KeyJ; 2]), axis([KeyI; 2], [KeyK; 2])];
         if head != [0.0; 2] {

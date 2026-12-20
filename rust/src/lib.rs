@@ -3,6 +3,7 @@
 mod arm;
 mod config;
 mod course;
+mod duck;
 mod episode;
 mod explored;
 mod kiwi;

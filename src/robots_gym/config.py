@@ -27,6 +27,10 @@ LEKIWI = ROBOTS / "lekiwi.ron"
 numbers of an action are its speed ahead, to the right, and turning to the right, where 1 is 0.2 m/s
 or 1.05 rad/s. The others are the arm's. In a furnished room it needs `robot_radius_m=0.3`."""
 
+OPEN_DUCK_MINI = ROBOTS / "open-duck-mini.ron"
+"""Open Duck Mini v2, a printed robot of 2 kg with two legs. The three numbers of an action are walking ahead, turning
+right and stepping to the right, where 1 is 0.25 m/s, 1 rad/s and 0.15 m/s."""
+
 
 def bodies_folder() -> Path:
     """Where `robots_gym.get` puts its robots, unless `$ROBOTS_BODIES` says otherwise."""

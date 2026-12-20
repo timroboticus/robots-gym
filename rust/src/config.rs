@@ -170,6 +170,9 @@ impl SimConfig {
             if let Some(problem) = problem {
                 return Err(PyValueError::new_err(problem));
             }
+        } else if matches!(machine, Machine::Duck(..)) && (world.course || world.fallen) {
+            let message = "`course` and `fallen` are for the humanoid";
+            return Err(PyValueError::new_err(message));
         } else if world.thing.is_some() {
             return Err(PyValueError::new_err("`thing` is for robot arms"));
         }
@@ -374,7 +377,8 @@ impl SimConfig {
 
     /// A robot with joints for practice elsewhere, as a dictionary: `mjcf`, the robot alone on its
     /// floor, or an arm with its table and the block, in MuJoCo's XML format, and `joints`, a list of what
-    /// each drive does. With legs also `walking`, the file of the policy that walks. For an arm `hand`, as in
+    /// each drive does. For the humanoid also `walking`, the file of the policy that walks, and for a small robot with legs
+    /// `gait`, as in its file. For an arm `hand`, as in
     /// the robot's file, and `reach_m`.
     fn practice<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         if matches!(self.inner.thing, Some(Thing::Object(..))) {
@@ -384,6 +388,7 @@ impl SimConfig {
         let mjcf = export(&self.inner).map_err(PyValueError::new_err)?;
         let build = match &self.inner.machine {
             Machine::Legs(_, walker) => &walker.plain,
+            Machine::Duck(_, duck) => &duck.plain,
             Machine::Arm(build, _) => &**build,
             Machine::Wheels(..) | Machine::Kiwi(..) => unreachable!("not exported"),
         };
@@ -416,6 +421,20 @@ impl SimConfig {
         match &self.inner.machine {
             Machine::Legs(_, walker) => {
                 robot.set_item("walking", walker.walking.to_string_lossy())?;
+            }
+            Machine::Duck(_, duck) => {
+                let gait = &duck.gait;
+                let row = PyDict::new(py);
+                for (key, value) in [
+                    ("fastest_mps", gait.fastest_mps),
+                    ("fastest_aside_mps", gait.fastest_aside_mps),
+                    ("fastest_rad_s", gait.fastest_rad_s),
+                    ("rhythm_hz", gait.rhythm_hz),
+                ] {
+                    row.set_item(key, value.to_string().parse::<f64>()?)?;
+                }
+                row.set_item("legs", gait.legs)?;
+                robot.set_item("gait", row)?;
             }
             machine => {
                 let hand = machine.arm().expect("is one").hand();
