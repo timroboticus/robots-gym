@@ -344,3 +344,10 @@ def test_humanoid_remembers_the_post_of_a_course() -> None:
     assert (wrong[found] < 0.2).all()
     assert (np.abs(far - np.linalg.norm(off, axis=1))[found] < 0.4).all()
     assert (signals["true_way_m"] > 2).all()
+
+
+def test_refuses_actions_that_are_not_numbers() -> None:
+    env = RobotVectorEnv(1)
+    env.reset(seed=0)
+    with pytest.raises(ValueError, match="NaN"):
+        env.step([[np.nan, 0.0]])

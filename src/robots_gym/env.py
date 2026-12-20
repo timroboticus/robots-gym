@@ -37,7 +37,10 @@ def _first(observation: Observation) -> Observation:
 
 
 def _actions(actions: Any) -> Array:
-    return np.clip(np.asarray(actions, np.float32), -1.0, 1.0)
+    array = np.clip(np.asarray(actions, np.float32), -1.0, 1.0)
+    if not np.isfinite(array).all():
+        raise ValueError("an action is NaN")
+    return array
 
 
 class RobotVectorEnv(VectorEnv):
