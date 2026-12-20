@@ -13,7 +13,7 @@ import numpy as np
 
 import robots_gym as gym
 
-EVAL_SEEDS = range(10_000, 10_050)
+EVAL_SEEDS = range(20_000, 20_050)
 
 
 class Play(gym.PickTask):

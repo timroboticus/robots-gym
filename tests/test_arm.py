@@ -77,6 +77,28 @@ def test_same_seed_same_rollout_on_any_number_of_threads() -> None:
     np.testing.assert_array_equal(rollout(1), rollout(4))
 
 
+def test_the_goal_of_reaching_can_be_reached() -> None:
+    env = RobotVectorEnv(8, REACH, ReachTask())
+    _, info = env.reset(options={"episode_seeds": list(range(8))})
+    config = env.sim_config
+    angles = np.tile(config.arm_angles(config.rest_action or []), (8, 1))
+    aim = info["signals"]["goal_m"].astype(float)
+    outcome, done = {}, np.zeros(8, np.bool_)
+    for _ in range(8 * 20):
+        signals = info["signals"]
+        # It gives way under its own weight, so it aims further.
+        aim += 0.1 * np.clip(signals["goal_m"] - signals["hand_m"], -0.02, 0.02)
+        for i in np.flatnonzero(~done):
+            angles[i] = config.arm_reach(angles[i], aim[i], signals["hand_points"][i])
+        _, _, terminated, truncated, info = env.step(actions(config, angles))
+        for i in np.flatnonzero((terminated | truncated) & ~done):
+            outcome[i] = next(name for name, mask in info["outcome"].items() if mask[i])
+        done |= terminated | truncated
+        if done.all():
+            break
+    assert set(outcome.values()) == {"success"}, outcome
+
+
 def test_lifts_the_block_and_holds_it(arm: SimConfig) -> None:
     rule = PickRule(arm, place=False)
     sim = VecSim(arm, [1, 2, 3])

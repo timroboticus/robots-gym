@@ -325,3 +325,44 @@ fn update(world: &mut World) {
         Err(error) => fail(world, error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn keys_move_the_hand_of_an_arm() {
+        let robots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/robots_gym/robots");
+        let design = std::fs::read_to_string(robots.join("so101.ron")).unwrap();
+        let design = framework::prelude::JointedDesign::from_ron(&design).unwrap();
+        let extras = robots.join("so101");
+        let (_, arm) =
+            crate::arm::load(&design, Path::new("none"), &parts::catalog(), &extras).unwrap();
+        let mut by_hand = ByHand::default();
+        let mut hold = |keys: &[KeyCode], joints: bool| {
+            by_hand.joints = joints;
+            let mut pressed = ButtonInput::default();
+            keys.iter().for_each(|k| pressed.press(*k));
+            // What the policy wants, which no longer counts after the first key.
+            let mut action = arm.rest_action();
+            for _ in 0..10 {
+                move_by_hand(&arm, &mut by_hand, &pressed, 0.05, &mut action);
+            }
+            arm.command(&action)[..6].to_vec()
+        };
+        let near = |a: Vec3, b: Vec3| assert!(a.abs_diff_eq(b, 2e-3), "{a} {b}");
+        let start = arm.grip(&hold(&[], false)).at_m;
+        let moved = hold(&[KeyCode::KeyD, KeyCode::KeyI], false);
+        let there = start + Vec3::new(0.075, 0.075, 0.0);
+        near(arm.grip(&moved).at_m, there);
+        assert_eq!(hold(&[], false), moved);
+        let closed = hold(&[KeyCode::KeyE], false);
+        assert!(closed[5] < moved[5] - 0.5);
+        near(arm.grip(&closed).at_m, there);
+        let turned = hold(&[KeyCode::KeyA], true);
+        assert!((turned[0] - closed[0] + 0.5).abs() < 1e-2);
+        assert!((turned[1] - closed[1]).abs() < 1e-2);
+    }
+}
