@@ -32,6 +32,9 @@ pub struct Gait {
     pub rhythm_hz: f32,
     /// How many joints the network moves. They come first in the design.
     pub legs: usize,
+    /// Joints of the legs without whose servo it still walks. Without any other, it stands still.
+    #[serde(default)]
+    pub walks_without: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -39,6 +42,7 @@ struct Leg {
     drive: String,
     start: f32,
     ends: (f32, f32),
+    needed: bool,
 }
 
 #[derive(Clone)]
@@ -80,6 +84,7 @@ pub fn load(
             drive: JointedBuild::drive(&j.name),
             start: j.start_rad,
             ends: ends.ok_or_else(|| format!("joint `{}` needs limits", j.name))?,
+            needed: !gait.walks_without.contains(&j.name),
         })
     });
     let legs: Vec<Leg> = legs.collect::<Result<_, String>>()?;
@@ -133,25 +138,32 @@ impl Duck {
         self.phase = None;
     }
 
-    /// Everything it measures, or `None` if something is off.
+    /// Everything it measures, or `None` without something that it needs. Another joint that tells nothing is
+    /// taken to be where it should be, and the switch of a foot to follow the rhythm.
     fn senses(&self, io: &ProgramIo, wish: [f32; 3]) -> Option<Vec<f32>> {
         let imu = io.imu(&self.imu)?;
-        let joints = self.legs.iter().map(|leg| io.joint(&leg.drive));
+        let joints = self.legs.iter().zip(&self.last).map(|(leg, action)| {
+            let joint = io.joint(&leg.drive);
+            match joint {
+                Some(j) => Some((j.angle_rad - leg.start, j.velocity_rad_s)),
+                None => (!leg.needed).then_some((ACTION_RAD * action, 0.0)),
+            }
+        });
         let joints: Vec<_> = joints.collect::<Option<_>>()?;
+        let (angles, speeds): (Vec<f32>, Vec<f32>) = joints.into_iter().unzip();
         let mut row = wish.to_vec();
         row.extend(ahead_left_up(imu.gyro_rad_s));
         row.extend(ahead_left_up(imu.up?));
-        let angles = joints.iter().zip(&self.legs);
-        row.extend(angles.map(|(joint, leg)| joint.angle_rad - leg.start));
-        row.extend(joints.iter().map(|j| 0.05 * j.velocity_rad_s));
+        row.extend(angles);
+        row.extend(speeds.iter().map(|s| 0.05 * s));
         row.extend(&self.last);
-        for switch in &self.switches {
-            row.push(f32::from(io.switch(switch)?));
-        }
         let rhythm = self.phase.map_or([0.0; 2], |phase| {
             let (sin, cos) = (TAU * phase).sin_cos();
             [sin, cos]
         });
+        for (switch, lifts) in self.switches.iter().zip([rhythm[0], -rhythm[0]]) {
+            row.push(f32::from(io.switch(switch).unwrap_or(lifts <= 0.0)));
+        }
         row.extend(rhythm);
         Some(row)
     }

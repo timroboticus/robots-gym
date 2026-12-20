@@ -77,5 +77,7 @@
         fastest_rad_s: 1.0,
         rhythm_hz: 1.8,
         legs: 10,
+        // Measured in the simulator: with a dead knee, ankle or other servo of a hip it falls.
+        walks_without: ["left_hip_yaw", "right_hip_yaw"],
     ),
 )

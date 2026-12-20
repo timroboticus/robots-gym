@@ -57,6 +57,7 @@ pub struct Settings {
     pub damage: bool,
     pub wear: Option<(f32, f32)>,
     pub broken: (usize, usize),
+    pub broken_parts: Vec<String>,
     pub keep_wear: bool,
 }
 
@@ -88,12 +89,22 @@ impl Settings {
 impl Settings {
     fn check_health(&self, layout: &RobotLayout) -> Result<(), String> {
         let (few, many) = self.broken;
-        if !self.damage && (self.wear.is_some() || many > 0 || self.keep_wear) {
-            return Err("`wear`, `broken` and `keep_wear` need `damage=True`".into());
+        let worn = self.wear.is_some() || many > 0 || !self.broken_parts.is_empty();
+        if !self.damage && (worn || self.keep_wear) {
+            return Err(
+                "`wear`, `broken`, `broken_parts` and `keep_wear` need `damage=True`".into(),
+            );
         }
         let wear = self.wear.unwrap_or_default();
         if !(0.0 <= wear.0 && wear.0 <= wear.1 && wear.1 < 1.0) {
             return Err("`wear` must be a range within 0 to 1, without 1".into());
+        }
+        let names = &layout.health_names;
+        if let Some(name) = self.broken_parts.iter().find(|n| !names.contains(n)) {
+            return Err(format!(
+                "`broken_parts`: there is no `{name}`, only {}",
+                names.join(", ")
+            ));
         }
         let dispensable = layout.dispensable.len();
         if few > many || many > dispensable {

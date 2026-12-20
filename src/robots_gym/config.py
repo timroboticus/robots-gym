@@ -134,6 +134,9 @@ class WorldConfig:
     broken: tuple[int, int] = (0, 0)
     """How many parts are broken from the start, out of those that a robot can do without: sensors,
     lamps and motors of single joints, whose signals are NaN. Needs `damage`."""
+    broken_parts: tuple[str, ...] = ()
+    """Parts that are broken from the start in every episode, by their names in
+    `SimConfig.health_names`. Needs `damage`."""
     keep_wear: bool = False
     """The next episode goes on with the same robot, until something breaks that it can't do
     without. Then, and after `reset()`, it is a new one. Needs `damage`."""

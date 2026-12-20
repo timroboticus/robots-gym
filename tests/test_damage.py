@@ -70,3 +70,12 @@ def test_the_weakest_part_comes_first(robot: Any) -> None:
     assert len(parts) == len(config.health_names)
     assert 0 < parts[0].hours <= parts[-1].hours
     assert meter.hours == pytest.approx(4 / 3600, rel=0.01)
+
+
+def test_named_parts_are_broken() -> None:
+    world = WorldConfig(damage=True, broken_parts=("left_sonar",))
+    damage = VecSim(world.build(), [0, 1]).signals()["true_damage"]
+    broken = [name == "left_sonar" for name in world.build().health_names]
+    np.testing.assert_array_equal(damage >= 1, [broken, broken])
+    with pytest.raises(ValueError, match="there is no `x`"):
+        WorldConfig(damage=True, broken_parts=("x",)).build()

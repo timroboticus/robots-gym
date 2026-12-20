@@ -333,6 +333,9 @@ fn draw_wear(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Wear {
             add(name, sample(rng, range));
         }
     }
+    for name in &config.world.broken_parts {
+        add(name, 1.0);
+    }
     let (few, many) = config.world.broken;
     if many > 0 {
         let count = rng.random_range(few..=many);

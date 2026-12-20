@@ -10,7 +10,11 @@ from robots_gym.task import Array, Mask, Observation, Signals, StepResult, Task
 
 
 class ReachTask(Task):
-    """Bring the hand to `goal_m` and keep it there, without touching the table."""
+    """Bring the hand to `goal_m` and keep it there, without touching the table.
+
+    `damage_penalty` is the price of one whole part or link, of which a step costs `failure_penalty`
+    at most. With `end_on_collision=False` an episode goes on after touching something.
+    """
 
     def __init__(
         self,
@@ -22,7 +26,11 @@ class ReachTask(Task):
         success_reward: float = 10.0,
         failure_penalty: float = 5.0,
         jerk_penalty: float = 0.02,
+        damage_penalty: float = 0.0,
+        end_on_collision: bool = True,
     ) -> None:
+        self.damage_penalty = damage_penalty
+        self.end_on_collision = end_on_collision
         self.goal_radius_m = goal_radius_m
         self.hold_s = hold_s
         self.time_limit_s = time_limit_s
@@ -36,6 +44,7 @@ class ReachTask(Task):
         _needs_arm(config, thing=False)
         self.observation_size = 4 * config.action_size + 9
         self._last_action = np.zeros((num_envs, config.action_size), np.float32)
+        self._can_break = config.damage
         self._rest = np.array(config.rest_action, np.float32)
         self._distance = np.zeros(num_envs, np.float32)
         self._start_s = np.zeros(num_envs, np.float32)
@@ -55,9 +64,10 @@ class ReachTask(Task):
         near = distance < self.goal_radius_m
         self._since_s = np.where(near, self._since_s, time_s)
         success = near & (time_s - self._since_s >= self.hold_s)
-        collision = (signals["collided"][:, 0] > 0) & ~success
+        collision = (signals["collided"][:, 0] > 0) & ~success & self.end_on_collision
         power_lost = (signals["powered"][:, 0] == 0) & ~success
-        failed = collision | power_lost
+        broken = (signals["true_broken"][:, 0] > 0) & ~success & self._can_break
+        failed = collision | power_lost | broken
         timeout = (time_s - self._start_s >= self.time_limit_s) & ~failed & ~success
         reward = (
             self.progress_reward * (self._distance - distance)
@@ -66,9 +76,14 @@ class ReachTask(Task):
             - self.failure_penalty * failed
             - self.jerk_penalty * np.square(actions - self._last_action).sum(axis=1)
         )
+        if self.damage_penalty:
+            cost = self.damage_penalty * signals["true_harm"].sum(axis=1)
+            reward -= np.minimum(cost, self.failure_penalty)
         self._distance = distance
         self._last_action = actions.copy()
         outcome = {"success": success, "collision": collision, "power_lost": power_lost}
+        if self._can_break:
+            outcome["broken"] = broken
         return StepResult(
             reward.astype(np.float32), success | failed, timeout, outcome | {"timeout": timeout}
         )
@@ -342,7 +357,8 @@ class _Pick:
 
 class ArmPolicy:
     """A network that practised `PickTask` on the graphics card (`policy.bin` of `go-task arm:train`
-    in training). Call it with the observations of `PickTask`."""
+    in training). Call it with the observations of `PickTask`. With a joint that tells nothing it
+    holds still, or it would hit things."""
 
     # Most that a decision changes the last target, the gripper's last.
     STEP_RAD = (0.08, 0.08, 0.08, 0.08, 0.08, 0.15)
@@ -373,4 +389,7 @@ class ArmPolicy:
         size = len(self._step)
         # The last action, which is the target that its joints go for, is in what it observes.
         last = observation[:, 3 * size + 9 : 4 * size + 9]
-        return np.clip(last + self._step * np.clip(x, -1, 1), -1, 1).astype(np.float32)
+        # Angle, speed and current of a joint are only all 0 where its servo is dead or off.
+        silent = (observation[:, : 3 * size].reshape(-1, 3, size) == 0).all(axis=1).any(axis=1)
+        step = np.where(silent[:, None], 0, self._step * np.clip(x, -1, 1))
+        return np.clip(last + step, -1, 1).astype(np.float32)

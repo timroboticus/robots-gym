@@ -68,7 +68,8 @@ arena and goal with and without them. A `course` can't have dust in the air, bec
 
 Every world measures heat and damage (see [Heat, damage and life](#heat-damage-and-life)). With `damage=True` they also
 change what the robot does. `wear=(0, 0.8)` then starts every part and link somewhat worn, `broken=(0, 2)` with up to
-two parts broken that the robot can do without (sensors, lamps, motors of single joints), and with `keep_wear=True`
+two parts broken that the robot can do without (sensors, lamps, motors of single joints), `broken_parts=("imu",)` with
+those that you name, and with `keep_wear=True`
 the next episode goes on with the same robot until something essential breaks.
 
 `course=True` is an agility course for robots with legs: a post with printed tags that the robot has to find and get to. In an arena
