@@ -143,6 +143,9 @@ class FloorMap:
         cells = self.cell(pose.out(along[near]))
         self.looked[cells[:, 0], cells[:, 1]] = True
 
+    def stands(self, place: Array, radius_m: float) -> None:
+        self._mark(self._disc(place, radius_m), self.blocked, 1.0)
+
     def around(self, layer: Array, radius_m: float) -> Array:
         """For every square, the sum of a layer within `radius_m`."""
         x, z = np.indices(layer.shape) - self.SIZE // 2
@@ -314,9 +317,14 @@ class FetchSeenRule:
         for thing in view.things:
             far = float(np.hypot(*(thing.at - front[0][[0, 2]])))
             fits = 0.025 < thing.wide_m < self.WIDEST_M + 0.03 * far and thing.high_m < 0.3
-            if thing.name != self.name or not fits or far > 2.5:
-                continue
             at = pose.out(thing.at)
+            if thing.name != self.name:
+                # Some low things have the colour of the floor.
+                if thing.score > 0.4 and thing.wide_m < 0.5 and far < 1.5:
+                    self._map.stands(at, thing.wide_m / 2)
+                continue
+            if not fits or far > 2.5:
+                continue
             if thing.score < 0.6 and any(np.hypot(*(at - w)) < 0.2 for w in self._wrong):
                 continue
             seen.append(self._merge(at, far, thing, view.taken_s))
@@ -551,7 +559,10 @@ class FetchSeenRule:
         self.sightings.clear()
         self._arm = self._config.arm_action(list(CLOSER_RAD))
         far = float(np.hypot(*(self._pose.at - self._start)))
-        if far < self.STOP_M and waited_s < 5.0:
+        assert self._map is not None
+        behind = self._map.cell(self._pose.out(np.array([0.0, 0.1])))
+        free = self._map.open(self.RADII_M[1])[tuple(behind)]
+        if far < self.STOP_M and waited_s < 5.0 and free:
             return [-0.6, 0.0, 0.0], "leave"
         return [0.0] * MOVES, "verify"
 
