@@ -343,7 +343,7 @@ pub fn load(
     load_meshes(&body, &read, &mut meshes)?;
     let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
     let plain_body = without_looks(body);
-    let plain = build_jointed(design, &plain_body, &meshes, catalog);
+    let plain = build_plain(design, &plain_body, catalog);
     let plain = Arc::new(plain.map_err(|r| r.to_string())?);
 
     let mut limits = BTreeMap::new();

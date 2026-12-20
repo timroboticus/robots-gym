@@ -5,9 +5,11 @@
 """Puts a robot that others designed, and a policy that others trained for it, on this computer.
 
     python -m robots_gym.get humanoid [--folder FOLDER]
+    python -m robots_gym.get open-duck-mini [--folder FOLDER]
 
 The humanoid is Berkeley Humanoid Lite: its body is licensed under CC-BY-SA-4.0 and its policy under
-MIT, unlike this package. `CREDITS.txt` in the folder says so; keep it with the files.
+MIT, unlike this package. Of the Open Duck Mini it only gets what its parts look like (Apache-2.0);
+the rest is in this package. `CREDITS.txt` in the folder says so; keep it with the files.
 """
 
 import argparse
@@ -49,20 +51,82 @@ policy.bin: MIT, Copyright (c) 2025, The Berkeley Humanoid Lite Project Develope
   Changed: converted to another file format.
 """
 
+DUCK = (
+    "https://raw.githubusercontent.com/apirrone/Open_Duck_Mini"
+    "/b23317a485b3cec7d8417f352478778b3475173c/mini_bdx/robots/open_duck_mini_v2"
+)
+DUCK_PARTS = {
+    "horn": "drive_palonier",
+    "idle_horn": "passive_palonier",
+    "servo_bottom": "wj-wk00-0124bottomcase_45",
+    "servo_middle": "wj-wk00-0123middlecase_56",
+    "servo_top": "wj-wk00-0122topcabinetcase_95",
+} | {
+    name: name
+    for name in (
+        "antenna",
+        "body_back",
+        "body_front",
+        "body_middle_bottom",
+        "body_middle_top",
+        "foot_bottom_pla",
+        "foot_bottom_tpu",
+        "foot_side",
+        "foot_top",
+        "head",
+        "head_bot_sheet",
+        "head_pitch_to_yaw",
+        "head_roll_mount",
+        "head_yaw_to_roll",
+        "left_antenna_holder",
+        "left_cache",
+        "left_knee_to_ankle_left_sheet",
+        "left_knee_to_ankle_right_sheet",
+        "left_roll_to_pitch",
+        "leg_spacer",
+        "neck_left_sheet",
+        "neck_right_sheet",
+        "right_antenna_holder",
+        "right_cache",
+        "right_roll_to_pitch",
+        "roll_bearing",
+        "roll_motor_bottom",
+        "roll_motor_top",
+        "trunk_bottom",
+        "trunk_top",
+    )
+}
+DUCK_SHA256 = "aaf15c114c7525aaf760c23c4467242fb75df1c1462e82d00f447139e3921e08"
+DUCK_CREDITS = """\
+Open Duck Mini v2, by Antoine Pirrone.
+
+meshes/: Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0
+  from https://github.com/apirrone/Open_Duck_Mini
+  Changed: converted to another file format and other axes, and simplified.
+"""
+
+
+def fetch(url: str) -> bytes:
+    with urllib.request.urlopen(url, timeout=60) as response:
+        return response.read()
+
+
+def fetch_all(urls: dict[str, str]) -> dict[str, bytes]:
+    with ThreadPoolExecutor(8) as pool:
+        return dict(zip(urls, pool.map(fetch, urls.values()), strict=True))
+
+
+def check(files: dict[str, bytes], sha256: str) -> None:
+    found = hashlib.sha256(b"".join(files.values())).hexdigest()
+    if found != sha256:
+        raise RuntimeError(f"the downloads are not the files that were checked: SHA-256 {found}")
+
 
 def download() -> dict[str, bytes]:
-    def fetch(url: str) -> bytes:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            return response.read()
-
     files = {"body": fetch(f"{BODY}/mjcf/berkeley_humanoid_lite.xml"), "policy": fetch(POLICY)}
     names = sorted(set(re.findall(r'mesh="(\w+)"', files["body"].decode())))
-    with ThreadPoolExecutor(8) as pool:
-        meshes = pool.map(lambda name: fetch(f"{BODY}/meshes/{name}.stl"), names)
-        files |= dict(zip(names, meshes, strict=True))
-    found = hashlib.sha256(b"".join(files.values())).hexdigest()
-    if found != SHA256:
-        raise RuntimeError(f"the downloads are not the files that were checked: SHA-256 {found}")
+    files |= fetch_all({name: f"{BODY}/meshes/{name}.stl" for name in names})
+    check(files, SHA256)
     return files
 
 
@@ -193,12 +257,26 @@ def get_humanoid(folder: Path) -> Path:
     return folder
 
 
+def get_duck(folder: Path) -> Path:
+    if (folder / "CREDITS.txt").exists():
+        return folder
+    files = fetch_all({name: f"{DUCK}/{file}.stl" for name, file in DUCK_PARTS.items()})
+    check(files, DUCK_SHA256)
+    (folder / "meshes").mkdir(parents=True, exist_ok=True)
+    for name, stl in files.items():
+        (folder / "meshes" / f"{name}.mesh").write_bytes(convert_mesh(stl))
+    (folder / "CREDITS.txt").write_text(DUCK_CREDITS)
+    return folder
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("robot", choices=["humanoid"])
+    parser.add_argument("robot", choices=["humanoid", "open-duck-mini"])
     parser.add_argument("--folder", type=Path, default=None)
     args = parser.parse_args()
     folder = (args.folder or CACHE / args.robot).resolve()
+    if args.robot == "open-duck-mini":
+        return print(get_duck(folder))
     if importlib.util.find_spec("onnx") is None:
         uv = shutil.which("uv")
         if uv is None:

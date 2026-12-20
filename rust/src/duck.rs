@@ -10,7 +10,7 @@ use framework::prelude::*;
 use serde::Deserialize;
 
 use crate::arm::{read_body, with_meshes};
-use crate::walker::{Network, ahead_left_up, joint_limits, remember, without_looks};
+use crate::walker::{Network, ahead_left_up, joint_limits, remember};
 
 /// How the network was trained: `duck.py` in the training module.
 pub const RATE_HZ: f32 = 50.0;
@@ -69,7 +69,7 @@ pub fn load(
 ) -> Result<(JointedBuild, Duck), String> {
     let (body, meshes) = with_meshes(read_body(extras)?, &bodies.join(&design.body));
     let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
-    let plain = build_jointed(design, &without_looks(body.clone()), &meshes, catalog);
+    let plain = build_plain(design, &body, catalog);
     let plain = Arc::new(plain.map_err(|r| r.to_string())?);
 
     let mut limits = BTreeMap::new();
