@@ -89,7 +89,7 @@ fn begin(world: &mut World) {
         session.updates = 0;
         session.by_hand.aim = None;
         let seed = session.seed;
-        if let Err(error) = start(world, &session.config, seed) {
+        if let Err(error) = start(world, &session.config, seed, session.config.world.keep_wear) {
             fail(world, PyValueError::new_err(error));
             return;
         }

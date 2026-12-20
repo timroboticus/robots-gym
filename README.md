@@ -66,6 +66,11 @@ that one sees that far: optical distance sensors and depth cameras reach less fa
 pictures are veiled. `floor_friction=(0.3, 0.5)` is a dusty, slippery floor. All are off by default, and a seed keeps its
 arena and goal with and without them. A `course` can't have dust in the air, because its tags are found without pictures.
 
+Every world measures heat and damage (see [Heat, damage and life](#heat-damage-and-life)). With `damage=True` they also
+change what the robot does. `wear=(0, 0.8)` then starts every part and link somewhat worn, `broken=(0, 2)` with up to
+two parts broken that the robot can do without (sensors, lamps, motors of single joints), and with `keep_wear=True`
+the next episode goes on with the same robot until something essential breaks.
+
 `course=True` is an agility course for robots with legs: a post with printed tags that the robot has to find and get to. In an arena
 (at least 10 m) it stands behind rows of obstacles with gaps of 0.8 to 1.2 m, in a furnished room at least 3 m away.
 
@@ -132,6 +137,18 @@ newest `picture` (taken at `picture_s`), the one the vision model is `looking_at
 `seen`. Use what a detector found in a picture only once that picture is `seen`.
 
 A task with other observations than one row of numbers overrides `observation_space`.
+
+### Heat, damage and life
+Every part and link has a temperature, and damage from 0 (new) to 1 (broken): by too much load, blows, shocks, wear
+and heat. The numbers are estimates from datasheets and materials (see the engine's README for how): use them to compare
+designs, or ways to drive one, not as a promise of hours.
+
+- In a task, take the price of damage from `signals["true_harm"]`, the damage since the last action. `GoalTask(damage_penalty=...)` does so: it is the
+  price of one whole part. `GoalTask(end_on_collision=False)` goes on after touching something. With `damage=True` an episode
+  also ends with the outcome `broken`, when `true_broken` says that something essential is.
+- What is broken gives NaN, like what is off: a task for `broken` worlds has to cope with that.
+- `LifeMeter(config, control_hz)` compares robots: call `add(signals)` after every step, with a mask if only some
+  environments count. `parts()` returns `PartLife(name, hours, broken_per_hour, hottest_c)`, the weakest first.
 
 ### Cameras
 `ROVER_CAM` has a Raspberry Pi Camera Module 3 Wide and a headlight, and no range sensors. All
@@ -264,7 +281,9 @@ first lines).
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, or 3 (left, back, right) with omni wheels, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
-order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `depth_m` has 32 × 18 distances along
+order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `joint_temperatures_c` has one for every servo that tells it, so none for
+`HUMANOID`. `true_temperatures_c` (motors at their winding), `true_damage`, `true_harm` and `true_load` have one column per name in
+`SimConfig.health_names`: the parts, then the links as `link:NAME`. `depth_m` has 32 × 18 distances along
 the depth camera's axis, row by row from the top left (NaN: nothing in range), and 160 × 90 for an arm. Without joints, wheels or depth, their
 signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is
 there only for `HUMANOID`, and `foot_switches` (left, right) only on a robot that has them. The wheels of `LEKIWI` are not among its joints. Signals of an arm are 0 wide on other robots, and `goal_m`
@@ -283,6 +302,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
+| `joint_temperatures_c` | | `true_temperatures_c`, `true_damage` (0 to 1), `true_harm` (damage since the last action), `true_load` (highest since the last action, as a share of what breaks or burns it), `true_broken` (something is that the robot can't do without) |
 | `images`, `wrist_images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
 ## Bring your own robot

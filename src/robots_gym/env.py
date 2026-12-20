@@ -107,7 +107,8 @@ class RobotVectorEnv(VectorEnv):
         if done.any():
             info["final_obs"] = observation
             info["_final_obs"] = done
-            self._sim.reset([(int(i), self._next_seed(int(i))) for i in np.flatnonzero(done)])
+            episodes = [(int(i), self._next_seed(int(i))) for i in np.flatnonzero(done)]
+            self._sim.reset(episodes, self.world.keep_wear)
             fresh = self._sim.signals()
             self.task.reset(fresh, done)
             observation = _replace(observation, self.task.observe(fresh), done)
@@ -142,7 +143,7 @@ class RobotEnv(gym.Env[Observation, Array]):
         if self._sim is None:
             self._sim = _sim.VecSim(self._config, [episode], 1)
         else:
-            self._sim.reset([(0, episode)])
+            self._sim.reset([(0, episode)], self.world.keep_wear and seed is None)
         signals = self._sim.signals()
         self.task.reset(signals, np.ones(1, np.bool_))
         return _first(self.task.observe(signals)), {}

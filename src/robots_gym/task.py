@@ -72,6 +72,9 @@ class GoalTask(Task):
 
     The robot is told where the goal is relative to where it starts, and finds its way by odometry
     and range sensors.
+
+    `damage_penalty` is the price of one whole part or link, so half of it for damage of 0.5. With
+    `end_on_collision=False` an episode goes on after touching something.
     """
 
     def __init__(
@@ -84,7 +87,11 @@ class GoalTask(Task):
         failure_penalty: float = 5.0,
         time_penalty: float = 0.02,
         jerk_penalty: float = 0.02,
+        damage_penalty: float = 0.0,
+        end_on_collision: bool = True,
     ) -> None:
+        self.damage_penalty = damage_penalty
+        self.end_on_collision = end_on_collision
         self.goal_radius_m = goal_radius_m
         self.time_limit_s = time_limit_s
         self.range_cap_m = range_cap_m
@@ -99,6 +106,7 @@ class GoalTask(Task):
             raise ValueError("this task needs a robot on wheels")
         self.observation_size = len(config.range_max_m) + 6 + config.action_size
         self._counts_per_rad = np.array(config.wheel_counts_per_rad, np.float32)
+        self._can_break = config.damage
         self._last_action = np.zeros((num_envs, config.action_size), np.float32)
         self._start_s = np.zeros(num_envs, np.float32)
         self._distance = np.zeros(num_envs, np.float32)
@@ -145,7 +153,9 @@ class GoalTask(Task):
         collision = (signals["collided"][:, 0] > 0) & ~success
         tipped = signals["true_up"][:, 0] < 0.7
         power_lost = signals["powered"][:, 0] == 0
-        failed = (collision | tipped | power_lost) & ~success
+        broken = (signals["true_broken"][:, 0] > 0) & self._can_break & ~success
+        ends = collision if self.end_on_collision else np.zeros_like(collision)
+        failed = (ends | tipped | power_lost | broken) & ~success
         timeout = (time_s - self._start_s >= self.time_limit_s) & ~failed & ~success
 
         reward = (
@@ -155,6 +165,8 @@ class GoalTask(Task):
             - self.time_penalty
             - self.jerk_penalty * np.square(actions - self._last_action).sum(axis=1)
         )
+        if self.damage_penalty:
+            reward -= self.damage_penalty * signals["true_harm"].sum(axis=1)
         self._distance = distance
         self._last_action = actions.copy()
         return StepResult(
@@ -163,11 +175,12 @@ class GoalTask(Task):
             truncated=timeout,
             outcome={
                 "success": success,
-                "collision": collision,
+                "collision": ends,
                 "tipped": tipped & ~success,
                 "power_lost": power_lost & ~success,
                 "timeout": timeout,
-            },
+            }
+            | ({"broken": broken} if self._can_break else {}),
         )
 
 
@@ -198,7 +211,7 @@ class FindTask(GoalTask):
     """
 
     def __init__(
-        self, goal_radius_m: float = 0.35, time_limit_s: float = 40.0, **rewards: float
+        self, goal_radius_m: float = 0.35, time_limit_s: float = 40.0, **rewards: Any
     ) -> None:
         super().__init__(goal_radius_m=goal_radius_m, time_limit_s=time_limit_s, **rewards)
 
@@ -244,7 +257,7 @@ class ObjectTask(GoalTask):
     _CLOCKS = ("time_s", "picture", "picture_s", "looking_at", "seen")
 
     def __init__(
-        self, goal_radius_m: float = 0.4, time_limit_s: float = 90.0, **rewards: float
+        self, goal_radius_m: float = 0.4, time_limit_s: float = 90.0, **rewards: Any
     ) -> None:
         super().__init__(goal_radius_m=goal_radius_m, time_limit_s=time_limit_s, **rewards)
 

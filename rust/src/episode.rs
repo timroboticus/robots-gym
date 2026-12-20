@@ -89,6 +89,19 @@ impl Machine {
         joints.filter_map(|j| Some(drive(&j.name)?.0)).collect()
     }
 
+    /// Of everything that has a temperature and damage.
+    fn health_names(&self, computer: &str) -> Result<Vec<String>, String> {
+        let mut world = World::new();
+        let robot = self.spawn(&mut world.commands(), Transform::IDENTITY, None, computer);
+        world.flush();
+        let parts = (world.get::<Circuit>(robot), world.get::<BodyTree>(robot));
+        let (Some(circuit), Some(body)) = parts else {
+            return Err("the robot has no circuit or no body".into());
+        };
+        let driven = circuit.driven_bodies();
+        Ok(health_names(self.netlist(), &body.0, &driven))
+    }
+
     /// Bolted to a table.
     pub fn at_table(&self) -> bool {
         matches!(self, Machine::Arm(..))
@@ -226,6 +239,11 @@ pub struct RobotLayout {
     pub drives: Vec<usize>,
     /// Of omni wheels.
     pub wheel_drives: Vec<usize>,
+    /// Drives that tell their temperature.
+    pub thermometers: Vec<usize>,
+    /// Parts that a robot can do without, if it has to.
+    pub dispensable: Vec<usize>,
+    pub health_names: Vec<String>,
 }
 
 impl RobotLayout {
@@ -266,10 +284,70 @@ impl RobotLayout {
                 .filter(|(_, (_, s))| matches!(s.model, Model::Switch { .. }))
                 .map(|(i, _)| i)
                 .collect(),
+            thermometers: machine
+                .drives()
+                .into_iter()
+                .filter(|&d| {
+                    matches!(
+                        parts[d].1.model,
+                        Model::Servo {
+                            thermometer: true,
+                            ..
+                        }
+                    )
+                })
+                .collect(),
+            dispensable: dispensable(machine),
+            health_names: machine.health_names(&parts[computer].0)?,
             drives: machine.drives(),
             wheel_drives: machine.wheel_drives(),
         })
     }
+}
+
+/// Sensors, lamps and single joints.
+fn dispensable(machine: &Machine) -> Vec<usize> {
+    let netlist = machine.netlist();
+    let joints = machine.drives();
+    let of_joint = |part| joints.iter().any(|d| netlist.drives[d].motor == part);
+    let parts = netlist.parts.iter().enumerate();
+    let lost = parts.filter(|(i, (_, spec))| match spec.model {
+        Model::RangeSensor { .. } | Model::Imu { .. } | Model::Switch { .. } => true,
+        Model::Lamp { .. } => true,
+        Model::Encoder { .. } => netlist.drives.values().all(|d| d.encoder != *i),
+        _ => of_joint(*i),
+    });
+    lost.map(|(i, _)| i).collect()
+}
+
+/// Wear that a robot starts with, for `WorldConfig.wear` and `broken`.
+fn draw_wear(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Wear {
+    let mut wear = Wear::default();
+    let mut add = |name: &str, share: f32| {
+        let mut damage = Damage::default();
+        damage[Cause::Wear as usize] = f64::from(share);
+        wear.0.insert(name.into(), damage);
+    };
+    if let Some(range) = config.world.wear {
+        for name in &config.layout.health_names {
+            add(name, sample(rng, range));
+        }
+    }
+    let (few, many) = config.world.broken;
+    if many > 0 {
+        let count = rng.random_range(few..=many);
+        let dispensable = &config.layout.dispensable;
+        for i in rand::seq::index::sample(rng, dispensable.len(), count) {
+            add(config.machine.netlist().name(dispensable[i]), 1.0);
+        }
+    }
+    wear
+}
+
+/// Whether something is broken that the robot can't do without.
+pub fn unusable(circuit: &Circuit, layout: &RobotLayout) -> bool {
+    let mut items = circuit.health.items.iter().enumerate();
+    items.any(|(i, item)| item.broken() && !layout.dispensable.contains(&i))
 }
 
 /// Only designs for a body from elsewhere name one.
@@ -533,8 +611,18 @@ fn sample_arena(
     ))
 }
 
-/// Replaces the world's arena, robot and goal with new ones drawn from `seed`.
-pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(), String> {
+/// Replaces the world's arena, robot and goal with new ones drawn from `seed`. With `keep`, the robot goes on as
+/// worn as it is, unless it is unusable.
+pub fn start(
+    world: &mut World,
+    config: &EpisodeConfig,
+    seed: u64,
+    keep: bool,
+) -> Result<(), String> {
+    let last = world.get_resource::<Episode>().map(|e| e.robot);
+    let last = last.filter(|_| keep).and_then(|r| world.get::<Circuit>(r));
+    let kept = last.filter(|c| !unusable(c, &config.layout));
+    let kept = kept.map(|c| c.health.wear());
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let Scene {
         arena,
@@ -657,6 +745,8 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
     // Drawn last, so that a seed keeps its arena, light and battery with and without wind.
     let weather = draw_weather(&config.world, &mut rng);
     world.insert_resource(weather);
+    world.insert_resource(DamageEffects(config.world.damage));
+    let drawn = draw_wear(config, &mut rng);
 
     let mut circuit = world
         .get_mut::<Circuit>(robot)
@@ -668,6 +758,7 @@ pub fn start(world: &mut World, config: &EpisodeConfig, seed: u64) -> Result<(),
         Machine::Legs(_, walker) => walker.macs(),
         Machine::Duck(_, duck) => duck.macs(),
     };
+    circuit.health.set_wear(kept.unwrap_or(drawn));
     circuit.set_workload(Workload::macs(macs));
     circuit.set_vision(config.world.vision_s.map(|seconds| Vision {
         workload: Workload::measured(seconds),
@@ -816,6 +907,7 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
 pub fn act(world: &mut World, config: &EpisodeConfig, action: &[f32]) {
     let robot = world.resource::<Episode>().robot;
     if let Some(mut circuit) = world.get_mut::<Circuit>(robot) {
+        circuit.health.forget_loads();
         circuit.send_command(config.machine.command(action));
     }
 }
@@ -833,12 +925,13 @@ impl HeadlessSim {
         let mut sim = Self {
             world: std::mem::take(app.world_mut()),
         };
-        sim.reset(config, seed)?;
+        sim.reset(config, seed, false)?;
         Ok(sim)
     }
 
-    pub fn reset(&mut self, config: &EpisodeConfig, seed: u64) -> Result<(), String> {
-        start(&mut self.world, config, seed)?;
+    /// See [`start`] for `keep`.
+    pub fn reset(&mut self, config: &EpisodeConfig, seed: u64, keep: bool) -> Result<(), String> {
+        start(&mut self.world, config, seed, keep)?;
         self.advance(config, SETTLE_UPDATES);
         Ok(())
     }

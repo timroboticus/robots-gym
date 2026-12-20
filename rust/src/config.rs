@@ -54,6 +54,10 @@ pub struct Settings {
     pub vision_s: Option<f32>,
     pub thing: Option<String>,
     pub reach_m: (f32, f32),
+    pub damage: bool,
+    pub wear: Option<(f32, f32)>,
+    pub broken: (usize, usize),
+    pub keep_wear: bool,
 }
 
 impl Settings {
@@ -76,6 +80,26 @@ impl Settings {
         if self.course && self.visibility_m.is_some() {
             // Tags are found without pictures, so dust would not hide them.
             return Err("`course` doesn't go with `visibility_m`".into());
+        }
+        Ok(())
+    }
+}
+
+impl Settings {
+    fn check_health(&self, layout: &RobotLayout) -> Result<(), String> {
+        let (few, many) = self.broken;
+        if !self.damage && (self.wear.is_some() || many > 0 || self.keep_wear) {
+            return Err("`wear`, `broken` and `keep_wear` need `damage=True`".into());
+        }
+        let wear = self.wear.unwrap_or_default();
+        if !(0.0 <= wear.0 && wear.0 <= wear.1 && wear.1 < 1.0) {
+            return Err("`wear` must be a range within 0 to 1, without 1".into());
+        }
+        let dispensable = layout.dispensable.len();
+        if few > many || many > dispensable {
+            return Err(format!(
+                "`broken` must be a range within 0 to {dispensable}, the parts that this robot can do without"
+            ));
         }
         Ok(())
     }
@@ -129,6 +153,7 @@ impl SimConfig {
         }
         let catalog = parts::catalog();
         let layout = RobotLayout::new(&machine).map_err(PyValueError::new_err)?;
+        world.check_health(&layout).map_err(PyValueError::new_err)?;
         let layout = RobotLayout {
             wrist_camera: layout.wrist_camera.filter(|_| world.picture_px.is_some()),
             camera: layout.camera.filter(|_| world.picture_px.is_some()),
@@ -457,6 +482,18 @@ impl SimConfig {
             }
         }
         Ok(robot)
+    }
+
+    /// The columns of `true_damage`, `true_harm`, `true_load` and `true_temperatures_c`: parts, then links as `link:NAME`.
+    #[getter]
+    fn health_names(&self) -> Vec<String> {
+        self.inner.layout.health_names.clone()
+    }
+
+    /// Whether damage changes what the robot does.
+    #[getter]
+    fn damage(&self) -> bool {
+        self.inner.world.damage
     }
 
     /// Name and width of every array that a step returns.

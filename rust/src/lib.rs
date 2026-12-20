@@ -116,8 +116,10 @@ impl VecSim {
         Ok(())
     }
 
-    /// Starts a new episode in some of the simulations: (index, seed) pairs.
-    fn reset(&mut self, py: Python, episodes: Vec<(usize, u64)>) -> PyResult<()> {
+    /// Starts a new episode in some of the simulations: (index, seed) pairs. With `keep`, their robots stay as worn as
+    /// they are, unless they are unusable.
+    #[pyo3(signature = (episodes, keep = false))]
+    fn reset(&mut self, py: Python, episodes: Vec<(usize, u64)>, keep: bool) -> PyResult<()> {
         let mut seeds = vec![None; self.sims.len()];
         for (i, seed) in episodes {
             seeds[i] = Some(seed);
@@ -129,7 +131,7 @@ impl VecSim {
             pool.install(|| {
                 sims.par_iter_mut()
                     .zip(seeds)
-                    .try_for_each(|(sim, seed)| seed.map_or(Ok(()), |s| sim.reset(config, s)))
+                    .try_for_each(|(sim, seed)| seed.map_or(Ok(()), |s| sim.reset(config, s, keep)))
             })?;
             self.take_pictures();
             Ok::<_, String>(())

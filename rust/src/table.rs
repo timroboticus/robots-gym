@@ -115,6 +115,7 @@ impl Thing {
             restitution: 0.0,
             roughness: None,
             source: "estimate".into(),
+            ..default()
         };
         let shape = Shape::Mesh(object.mesh.clone());
         let mut body = BodyDef::new(&object.spec.id, JointDef::Free).at(pose);

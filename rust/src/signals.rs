@@ -1,6 +1,7 @@
 //! What one step returns, as named columns of one row per environment.
 
 use bevy::prelude::*;
+use engine::health::Item;
 use engine::prelude::*;
 use numpy::IntoPyArray;
 use numpy::ndarray::{Array2, Array4, s};
@@ -10,7 +11,7 @@ use pyo3::types::PyDict;
 use std::sync::atomic::Ordering;
 
 use crate::arm::{Arm, Grip};
-use crate::episode::{Doing, Episode, EpisodeConfig, Looking, Machine, heading_of};
+use crate::episode::{Doing, Episode, EpisodeConfig, Looking, Machine, heading_of, unusable};
 use crate::look::{self, Seen};
 use crate::walker::{DEPTH_PIXELS, smaller};
 
@@ -34,6 +35,12 @@ impl Robot<'_> {
     fn joints(&self, out: &mut [f32], read: fn(&JointReading) -> f32) {
         for (out, drive) in out.iter_mut().zip(&self.config.layout.drives) {
             *out = self.state.joints.get(drive).map_or(f32::NAN, read);
+        }
+    }
+
+    fn health(&self, out: &mut [f32], read: fn(&Item) -> f32) {
+        for (out, item) in out.iter_mut().zip(&self.circuit.health.items) {
+            *out = read(item);
         }
     }
 
@@ -133,6 +140,10 @@ fn thing_only(config: &EpisodeConfig, width: usize) -> usize {
     arm_only(config, config.world.thing.as_ref().map_or(0, |_| width))
 }
 
+fn health_items(config: &EpisodeConfig) -> usize {
+    config.layout.health_names.len()
+}
+
 type Width = fn(&EpisodeConfig) -> usize;
 type Write = fn(&Robot, &mut [f32]);
 
@@ -200,6 +211,17 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |r, out| {
             for (out, switch) in out.iter_mut().zip(&r.config.layout.switches) {
                 *out = f32::from(r.state.switches.get(switch) == Some(&true));
+            }
+        },
+    ),
+    // Of the servos that tell, in the order of the joints.
+    (
+        "joint_temperatures_c",
+        |config| config.layout.thermometers.len(),
+        |r, out| {
+            for (out, drive) in out.iter_mut().zip(&r.config.layout.thermometers) {
+                let joint = r.state.joints.get(drive);
+                *out = joint.and_then(|j| j.temperature_c).unwrap_or(f32::NAN);
             }
         },
     ),
@@ -457,6 +479,28 @@ const SIGNALS: &[(&str, Width, Write)] = &[
                 *out = f32::from(r.held() == Some(true));
             }
         },
+    ),
+    // Of every part and link, named by `SimConfig.health_names`. Motors at their winding.
+    ("true_temperatures_c", health_items, |r, out| {
+        r.health(out, Item::hottest_c)
+    }),
+    // From 0 to 1, where it is broken.
+    ("true_damage", health_items, |r, out| {
+        r.health(out, Item::total)
+    }),
+    // Damage since the last action, which `true_damage` is too coarse to tell.
+    ("true_harm", health_items, |r, out| {
+        r.health(out, |i| i.harm as f32)
+    }),
+    // Highest since the last action, as a share of what breaks or burns it.
+    ("true_load", health_items, |r, out| {
+        r.health(out, |i| i.load)
+    }),
+    // Something is broken that it can't do without.
+    (
+        "true_broken",
+        |_| 1,
+        |r, out| out[0] = f32::from(unusable(r.circuit, &r.config.layout)),
     ),
     // Share of the floor that it can get to.
     (

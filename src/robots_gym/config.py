@@ -126,6 +126,18 @@ class WorldConfig:
     """How far from the first joint of an arm the thing and the goal are, up to 60 degrees to either
     side. `SO101` can point its hand straight down on the table from 0.08 to 0.28 m."""
 
+    damage: bool = False
+    """Lets heat and damage change what the robot does: hot motors get weaker, worn gears rub, and
+    what breaks stops working. Without it, both are only measured (`signals["true_damage"]`)."""
+    wear: tuple[float, float] | None = None
+    """Range of the damage that each part and link starts with, below 1. Needs `damage`."""
+    broken: tuple[int, int] = (0, 0)
+    """How many parts are broken from the start, out of those that a robot can do without: sensors,
+    lamps and motors of single joints, whose signals are NaN. Needs `damage`."""
+    keep_wear: bool = False
+    """The next episode goes on with the same robot, until something breaks that it can't do
+    without. Then, and after `reset()`, it is a new one. Needs `damage`."""
+
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
         and warns about what works but is risky."""
