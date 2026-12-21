@@ -169,13 +169,15 @@
     // Grippers, only with `hands=True` in the world's settings: a jaw that an STS3250 turns, against one that is
     // fixed, on the end of each forearm. The STS3215 of the SO-101 has the same frame, but its 0.98 N·m drops a mug of
     // 0.5 kg. The housing and the fixed finger are printed in ABS, which stands the servo's heat and blows better than
-    // PLA. The moving jaw is milled from 6061: in a fall the robot lies on it with up to 300 N, which broke a printed
-    // one in 9 of 10 falls. Pads of 2 mm rubber sheet. A mug touches them along their length, so they resist its
+    // PLA. The moving jaw is milled from 7075: in a fall the robot lies on it with up to 300 N, and hits it with up to
+    // 1 kN, which broke a printed one in 9 of 10 falls and one of 6061 in about 1 of 150. A slip clutch (Dynatect's
+    // Slip-Ease EFS16, set to 1.8 N·m) between the servo's horn and the jaw saves the servo's gears when a blow turns
+    // the jaw; it passes every grasp, which needs 0.8 N·m. Pads of 2 mm rubber sheet. A mug touches them along their length, so they resist its
     // turning as a patch of 3/8 of it. A groove of 90° in fingers this wide squeezes a mug out sideways. A 12 V
     // regulator of their own keeps their peaks away from the computer's supply. Their servos share the head's bus,
     // whose servos are set to protocol 1.0, which Feetech's servos speak too; a cable of three cores runs from it
-    // along each arm. Also to buy, and not simulated: an M6 shoulder screw for a bearing, eight M3x10 screws with
-    // inserts, and the servos' horns, which come with them.
+    // along each arm. Also to buy, and not simulated: two M6 shoulder screws for the outer bearings, eight M3x10 screws
+    // with inserts, the servos' horns, which come with them, and a hub that holds the clutch's 8 mm bore on the horn.
     hands: (
         parts: [(name: "hand_supply", part: "pololu-d42v110f12")],
         wires: [("battery.+", "hand_supply.VIN")],
@@ -183,9 +185,11 @@
         // Gains of the SO-101's servos; rated torque, which they can keep up for long.
         joints: [
             (name: "hand_left_joint", actuator: "gripper", bus: "servo_bus.BUS", can_id: 3, stiffness_nm_per_rad: 18.0,
-                damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.57, max_speed_rad_s: 3.0),
+                damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.57, max_speed_rad_s: 3.0,
+                clutch: Some((slip_nm: 1.8, life_turns: 2e7))),
             (name: "hand_right_joint", actuator: "gripper", bus: "servo_bus.BUS", can_id: 4, stiffness_nm_per_rad: 18.0,
-                damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.57, max_speed_rad_s: 3.0),
+                damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.57, max_speed_rad_s: 3.0,
+                clutch: Some((slip_nm: 1.8, life_turns: 2e7))),
         ],
         // Between the middles of the pads, at angle a: along sin(a) + across cos(a) + `face_m`, where `pad_m` is (along,
         // across) from the hinge to the moving one at 0, and `face_m` across to the fixed one.
@@ -202,7 +206,13 @@
                     (position_m: (0, 0.056, 0), shape: Box((0.038, 0.04, 0.043)), made_of: "abs", fill: 0.32),
                     // Housing of the servo, and the fixed jaw with its rubber pad. Its tip stops the moving one.
                     (position_m: (0, 0.011, 0), shape: Box((0.04, 0.05, 0.032)), made_of: "abs", fill: 0.3),
-                    (position_m: (0, -0.0765, -0.016), shape: Box((0.02, 0.127, 0.006)), made_of: "abs", fill: 0.6, touches_parent: true),
+                    // An outrigger around the clutch, screwed to the housing, holds the shoulder screw of the jaw's outer bearing.
+                    (position_m: (0.044, 0.02, 0), shape: Box((0.048, 0.004, 0.024)), made_of: "aluminium-6061"),
+                    (position_m: (0.066, 0.008, 0), shape: Box((0.004, 0.028, 0.024)), made_of: "aluminium-6061"),
+                    (position_m: (0, -0.079, -0.016), shape: Box((0.02, 0.132, 0.006)), made_of: "abs", fill: 0.6, touches_parent: true),
+                    // A TPU cap on its tip, as high as the pad, on which the moving jaw stops before its limit, so that what
+                    // presses it shut goes into the tips and not into the hinge.
+                    (position_m: (0, -0.1335, -0.012), shape: Box((0.02, 0.023, 0.002)), made_of: "tpu", touches_parent: true),
                     (position_m: (0, -0.0875, -0.012), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     // The cable along the forearm.
                     (position_m: (0.022, 0.119, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.1), made_of: "pvc",
@@ -215,19 +225,20 @@
                     // tip meets the fixed one's just before the lower limit. Dry friction of the bearings and the servo's horn.
                     joint: (name: "hand_left_joint", axis: (-1, 0, 0), limits_rad: (-0.63, 0.3), frictionloss_nm: 0.01),
                     shapes: [
-                        // A yoke of 6 mm plates around the housing, which the servo's horn turns, on a bearing on each
-                        // side: around the horn's boss, and on a shoulder screw in the servo's idle back shaft. They
-                        // take what presses on the finger, so that the servo only turns it. Then an arm out to the finger.
-                        (position_m: (0.026, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-6061"),
-                        (position_m: (-0.025, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-6061"),
-                        (position_m: (0.0005, -0.03, 0), shape: Box((0.051, 0.008, 0.016)), made_of: "aluminium-6061", fill: 0.5),
-                        (position_m: (0, -0.03, 0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-6061", fill: 0.4),
-                        (position_m: (0, -0.077, 0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "aluminium-6061", fill: 0.4, touches_parent: true),
+                        // A yoke of 6 mm plates, on a bearing on each side: on a shoulder screw in the servo's idle back
+                        // shaft, and, beyond the clutch that turns it, on one in the outrigger. They take what presses
+                        // on the finger, so that the servo only turns it. Then an arm out to the finger.
+                        (position_m: (0.058, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
+                        (position_m: (-0.025, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
+                        (position_m: (0.0165, -0.03, 0), shape: Box((0.083, 0.008, 0.016)), made_of: "aluminium-7075", fill: 0.5),
+                        (position_m: (0, -0.03, 0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-7075", fill: 0.7),
+                        (position_m: (0, -0.077, 0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "aluminium-7075", fill: 0.4, touches_parent: true),
                         (position_m: (0, -0.0875, 0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     ],
                     parts: [
                         (part: "skf-626-2z", position_m: (-0.025, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
-                        (part: "skf-626-2z", position_m: (0.026, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
+                        (part: "skf-626-2z", position_m: (0.058, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
+                        (part: "dynatect-efs16", position_m: (0.04, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
                     ],
                 )],
             )),
@@ -239,7 +250,13 @@
                     (position_m: (0, 0.056, 0), shape: Box((0.038, 0.04, 0.043)), made_of: "abs", fill: 0.32),
                     // Housing of the servo, and the fixed jaw with its rubber pad. Its tip stops the moving one.
                     (position_m: (0, 0.011, 0), shape: Box((0.04, 0.05, 0.032)), made_of: "abs", fill: 0.3),
-                    (position_m: (0, -0.0765, 0.016), shape: Box((0.02, 0.127, 0.006)), made_of: "abs", fill: 0.6, touches_parent: true),
+                    // An outrigger around the clutch, screwed to the housing, holds the shoulder screw of the jaw's outer bearing.
+                    (position_m: (0.044, 0.02, 0), shape: Box((0.048, 0.004, 0.024)), made_of: "aluminium-6061"),
+                    (position_m: (0.066, 0.008, 0), shape: Box((0.004, 0.028, 0.024)), made_of: "aluminium-6061"),
+                    (position_m: (0, -0.079, 0.016), shape: Box((0.02, 0.132, 0.006)), made_of: "abs", fill: 0.6, touches_parent: true),
+                    // A TPU cap on its tip, as high as the pad, on which the moving jaw stops before its limit, so that what
+                    // presses it shut goes into the tips and not into the hinge.
+                    (position_m: (0, -0.1335, 0.012), shape: Box((0.02, 0.023, 0.002)), made_of: "tpu", touches_parent: true),
                     (position_m: (0, -0.0875, 0.012), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     // The cable along the forearm.
                     (position_m: (0.022, 0.119, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.1), made_of: "pvc",
@@ -252,19 +269,20 @@
                     // tip meets the fixed one's just before the lower limit. Dry friction of the bearings and the servo's horn.
                     joint: (name: "hand_right_joint", axis: (1, 0, 0), limits_rad: (-0.63, 0.3), frictionloss_nm: 0.01),
                     shapes: [
-                        // A yoke of 6 mm plates around the housing, which the servo's horn turns, on a bearing on each
-                        // side: around the horn's boss, and on a shoulder screw in the servo's idle back shaft. They
-                        // take what presses on the finger, so that the servo only turns it. Then an arm out to the finger.
-                        (position_m: (0.026, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-6061"),
-                        (position_m: (-0.025, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-6061"),
-                        (position_m: (0.0005, -0.03, 0), shape: Box((0.051, 0.008, 0.016)), made_of: "aluminium-6061", fill: 0.5),
-                        (position_m: (0, -0.03, -0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-6061", fill: 0.4),
-                        (position_m: (0, -0.077, -0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "aluminium-6061", fill: 0.4, touches_parent: true),
+                        // A yoke of 6 mm plates, on a bearing on each side: on a shoulder screw in the servo's idle back
+                        // shaft, and, beyond the clutch that turns it, on one in the outrigger. They take what presses
+                        // on the finger, so that the servo only turns it. Then an arm out to the finger.
+                        (position_m: (0.058, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
+                        (position_m: (-0.025, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
+                        (position_m: (0.0165, -0.03, 0), shape: Box((0.083, 0.008, 0.016)), made_of: "aluminium-7075", fill: 0.5),
+                        (position_m: (0, -0.03, -0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-7075", fill: 0.7),
+                        (position_m: (0, -0.077, -0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "aluminium-7075", fill: 0.4, touches_parent: true),
                         (position_m: (0, -0.0875, -0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     ],
                     parts: [
                         (part: "skf-626-2z", position_m: (-0.025, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
-                        (part: "skf-626-2z", position_m: (0.026, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
+                        (part: "skf-626-2z", position_m: (0.058, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
+                        (part: "dynatect-efs16", position_m: (0.04, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
                     ],
                 )],
             )),
