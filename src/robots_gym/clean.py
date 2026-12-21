@@ -48,6 +48,8 @@ STAND_AT = 23
 """In the action: kneeling, then the place for the hand (ahead, left, up from the trunk), then
 standing still."""
 KNEELING, STANDING = 4, 5
+STEP_M = 0.2
+"""The longest step it asks of `step.bin`."""
 LOWEST_M = 0.12
 WIDEST_M = 0.098
 HEAVIEST_KG = 0.9
@@ -125,6 +127,11 @@ class CleanRule:
         """Where the hand should go while it kneels (`kneel.bin`)."""
         self.stand_at: Array | None = None
         """Where the hand should go, pointing down, while it stands still (mode 5)."""
+        self.step_to: Array | None = None
+        """Where the middle of its soles should go in a step (`step.bin`), on the floor plan."""
+        self.stepping = False
+        """Whether to step in to furniture with `step.bin` rather than its walk. Off: asked for
+        steps of up to 20 cm in the rooms, it fell stepping in 4 of 11."""
         self.from_above = False
         """Whether to try standing still with the hand pointing down when a grasp is out of reach.
         Off: in 20 rooms it got nothing so and fell in 3."""
@@ -854,13 +861,15 @@ class CleanRule:
             raise Failed(Said.CANT_REACH, what)
         if not self.room["cloth"]["held"]:
             cloth = np.array(self.room["cloth"]["at"])
-            side = yield from self._approach(cloth[[0, 2]], self._bench()["id"], "the cloth")
+            yield from self._approach(cloth[[0, 2]], self._bench()["id"], "the cloth")
+            yield from self._step_in(cloth)
             side = yield from self._take_cloth()
         else:
             side = RIGHT if self._holding(RIGHT, thin=True) else LEFT
         yield from self._carry_pose(side)
         middle = np.array([f["at"][0], f["top_m"], f["at"][1]])
         side = yield from self._approach(middle[[0, 2]], id, what, side)
+        yield from self._step_in(middle)
         yield from self._wipe_strokes(side, f)
         yield from self._let_go(side)
 
@@ -1069,16 +1078,24 @@ class CleanRule:
         t0 = self.time_s
         ahead = ahead_of(facing)
         side = np.array([math.cos(facing), -math.sin(facing)])
+        stepping = self.stepping and self.config.action_size > STAND_AT + 1
         while self.time_s - t0 < 8.0:
             gap = stand - self._here()
             along = float(gap @ ahead)
-            if along < 0.06:
+            if along < 0.06 or (stepping and along < 0.25):
                 break
             across = float(gap @ side)
             want = facing - math.atan2(across, max(along, 0.15))
             err = wrap(want - self._heading())
             yield self.walk(0.25, -float(np.clip(1.5 * err, -0.4, 0.4)))
         yield from self._settle(1.0)
+        if stepping:
+            # The last of the way in measured steps (`step.bin`).
+            for _ in range(2):
+                gap = stand - self._here()
+                if np.linalg.norm(gap) < 0.04:
+                    break
+                yield from self._step(gap * min(1.0, STEP_M / float(np.linalg.norm(gap))))
 
     def _step_in(self, at: Array) -> Step:
         """With its hands up over the edge, it steps closer to what is further in: in short pushes,
@@ -1091,9 +1108,39 @@ class CleanRule:
                 far = min(far, self._edge_ahead() - (STAND_M - STEP_IN_M))
             if -0.05 < far < 0.1:
                 return
+            if self.stepping and self.config.action_size > STAND_AT + 1:
+                yield from self._step(ahead_of(self._heading()) * far)
+                return
             for _ in range(1 if far > 0 else 3):
                 yield self.rest(0.25 if far > 0 else -0.5)
             yield from self._settle(1.5)
+
+    def _step(self, by: Array) -> Step:
+        """Stands still, then a measured step by `by` on the floor plan (`step.bin`): within 2 cm,
+        where its walk moves it 2 to 16 cm."""
+        self.phase = "stepping"
+        t0 = self.time_s
+        while self.time_s - t0 < 4.0 and (self._mode() != STANDING or self.time_s - t0 < 0.5):
+            action = self.rest()
+            action[STAND_AT] = 0.4
+            yield action
+        if self._mode() != STANDING:
+            return
+        goal = self._feet() + by
+        self.step_to = goal
+        t0 = self.time_s
+        while self.time_s - t0 < 4.0 and np.linalg.norm(self._feet() - goal) > 0.02:
+            yield self.rest()
+        self.step_to = None
+        t0 = self.time_s
+        while self.time_s - t0 < 1.0:
+            action = self.rest()
+            action[STAND_AT] = 0.4
+            yield action
+        yield from self._settle(0.5)
+
+    def _feet(self) -> Array:
+        return np.array(self.signals["true_feet_m"]).reshape(2, 3).mean(0)[[0, 2]]
 
     def _keep_from_edge(self) -> Step:
         """A small step back if its hands would rise into the edge in front."""
@@ -1339,6 +1386,12 @@ class CleanRule:
         action[6:8] = self.open
         action[8] = 1.0
         action[9:19] = self.arms.action(self.angles + self.bias)
+        if self.step_to is not None:
+            action[STAND_AT] = 0.4
+            action[STAND_AT + 1] = 1.0
+            off = self.step_to - self._here()
+            action[KNEEL_AT + 1] = float(off @ ahead_of(self._heading()))
+            action[KNEEL_AT + 2] = float(off @ -right_of(self._heading()))
         held = self.kneel_at if self.kneel_at is not None else self.stand_at
         if held is not None:
             heading = self._heading()
