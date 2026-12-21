@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use crate::arm::{Arm, Grip};
 use crate::episode::{Doing, Episode, EpisodeConfig, Looking, Machine, heading_of, unusable};
 use crate::look::{self, Seen};
-use crate::walker::{DEPTH_PIXELS, smaller};
+use crate::walker::{DEPTH_PIXELS, HandJoint, smaller};
 
 /// What signals are read from.
 struct Robot<'a> {
@@ -93,6 +93,10 @@ impl Robot<'_> {
         let others = physics.bodies_touching(thing);
         let alone = others.iter().all(|(_, other)| *other == self.episode.robot);
         Some(alone && arm.fingers.iter().all(holds))
+    }
+
+    fn hand_drive(&self, hand: &HandJoint) -> Option<usize> {
+        Some(self.config.machine.netlist().part(&hand.drive)?.0)
     }
 
     fn computer(&self) -> &ComputerState {
@@ -250,6 +254,33 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         "hand_points",
         |config| arm_only(config, 3),
         |r, out| r.grip(out, |g| g.points),
+    ),
+    // Of the grippers of a robot on legs with `hands=True`, left and right: between the middles of their pads, as
+    // worked out from the angle of the moving jaw.
+    (
+        "hand_width_m",
+        |config| config.machine.hands().len(),
+        |r, out| {
+            for (out, hand) in out.iter_mut().zip(r.config.machine.hands()) {
+                let angle = r.hand_drive(hand).and_then(|d| r.state.joints.get(&d));
+                *out = angle.map_or(f32::NAN, |j| hand.gripper.width_m(j.angle_rad));
+            }
+        },
+    ),
+    // What their servos tell of their load, in N·m: above 0 while they squeeze.
+    (
+        "hand_load_nm",
+        |config| config.machine.hands().len(),
+        |r, out| {
+            let netlist = r.config.machine.netlist();
+            for (out, hand) in out.iter_mut().zip(r.config.machine.hands()) {
+                let drive = r
+                    .hand_drive(hand)
+                    .filter(|d| r.state.joints.contains_key(d));
+                let motor = drive.and_then(|d| r.state.motors.get(&netlist.drives[&d].motor));
+                *out = motor.map_or(f32::NAN, |m| -m.torque_nm);
+            }
+        },
     ),
     // Told to the robot.
     (
@@ -411,6 +442,24 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         },
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
+    // Of a robot on legs with `hands=True`: between the middles of the pads of each gripper, left then right, in the
+    // frame of `true_position`.
+    (
+        "true_hands_m",
+        |config| 3 * config.machine.hands().len(),
+        |r, out| {
+            let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
+            let at = |(link, at): &(String, Vec3)| {
+                let link = bodies?.get(link)?;
+                Some(r.world.get::<Transform>(*link)?.transform_point(*at))
+            };
+            for (out, hand) in out.chunks_mut(3).zip(r.config.machine.hands()) {
+                let [fixed, moving] = &hand.pads;
+                let middle = at(fixed).zip(at(moving)).map(|(a, b)| (a + b) / 2.0);
+                middle.unwrap_or(Vec3::NAN).write_to_slice(out);
+            }
+        },
+    ),
     ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),
     // Along x and z, gusts included.
     (

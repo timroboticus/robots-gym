@@ -146,6 +146,15 @@ class WorldConfig:
     keep_wear: bool = False
     """The next episode goes on with the same robot, until something breaks that it can't do
     without. Then, and after `reset()`, it is a new one. Needs `damage`."""
+    hands: bool = False
+    """Grippers on the arms of `HUMANOID`, arms that a policy can move, and knee pads to kneel
+    on. Its action then has 23 numbers: the 6 of walking, the width of the left and the right
+    gripper (-1 squeezes, 1 opens them 10 cm), whether the arms do as told (above 0) or as the
+    legs' network wants, the angles of the 10 joints of the arms, left first, where -1 to 1
+    spans what each can do, and 4 for kneeling: whether to kneel (above 0) and where the hand
+    should go, from the trunk's origin ahead, left and up (m). Getting up and kneeling take the
+    arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint signals two columns
+    at their end."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,

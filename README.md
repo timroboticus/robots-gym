@@ -64,7 +64,7 @@ Class names are those of the operator's vocabulary (`robots_gym.rooms.WORDS`).
 
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a
-robot with legs, so that it starts lying somehow. `fallen_where` says what is around it then: `open` (nothing),
+robot with legs, so that it starts lying somehow; never in the floor, and with its grippers outside the rest of it. `fallen_where` says what is around it then: `open` (nothing),
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
 at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.
@@ -81,6 +81,8 @@ change what the robot does. `wear=(0, 0.8)` then starts every part and link some
 two parts broken that the robot can do without (sensors, lamps, motors of single joints), `broken_parts=("imu",)` with
 those that you name, and with `keep_wear=True`
 the next episode goes on with the same robot until something essential breaks.
+
+`hands=True` gives `HUMANOID` a gripper on each arm, and arms that a policy can move (see [A humanoid that walks](#a-humanoid-that-walks)).
 
 `course=True` is an agility course for robots with legs: a post with printed tags that the robot has to find and get to. In an arena
 (at least 10 m) it stands behind rows of obstacles with gaps of 0.8 to 1.2 m, in a furnished room at least 3 m away.
@@ -201,9 +203,34 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 - For getting up and climbing, its motors may use up to 12 and 8 N·m instead of 4 and 6.
 - Those corrections, getting up, climbing, roaming and running a course are five networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
-  (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`). A robot file without such a folder only walks.
-- It can't use its hands, see behind itself or anything nearer than 0.3 m.
-- `python -m robots_gym.practice OUT.json` writes the robot alone in MuJoCo's format (`mjcf`), with what each
+  (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
+  `kneel.bin`). A robot file without such a folder only walks.
+- With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns against a printed one, with rubber pads,
+  on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
+  The action then has 23 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
+  whether the arms do as told (above 0) or as walking wants, the angles of the 10 joints of the arms (left shoulder pitch,
+  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, and 4 for kneeling (below). A program of
+  ours turns the arms there at up to 2 rad/s, whatever network moves the legs; only after a fall, while getting up and while
+  kneeling are they the legs' network's. After a fall and while getting up the jaws are shut, tips together without pressing. `hand_width_m` (between the middles of the pads,
+  from the jaw's angle) and `hand_load_nm` (what the servo tells, above 0 while it squeezes) are 2 wide, and the joint
+  signals and `joint_temperatures_c` get the two grippers as their last columns. `walker::HOLDING` in `rust/src/walker.rs`
+  is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
+  the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
+  on. Without `hands`, everything is as before, to the last bit.
+- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s), elbows at 45° in 1 of 20;
+  hanging they don't.
+  Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 1.57 N·m, about 13 to 18 N.
+  With the arms hanging it carries a mug of 0.5 kg for 10 s of walking and it slips 1 mm; standing still it holds it for
+  minutes, with the servo at 48 °C after 3. With the elbows at 45° it carries 0.3 kg, but falls with 0.5 kg, and falls
+  when it stops.
+  With hands it gets up with a network of its own, `getup-hands.bin`.
+- **Kneeling** (`hands=True` and `kneel.bin`): the last 4 numbers of the action are whether to kneel (above 0) and where the
+  hand should go from the origin of the trunk: ahead and left as the trunk is turned (not tilted), and up, in metres. The hand
+  on that side goes there. Above 0 it goes down onto its knee pads and holds the hand there (`mode` 4) while you close the
+  gripper; at 0 or below it stands up again and walks on. If it leans over (trunk's up below 0.3) or isn't standing 6 s after
+  it was told, it gets up as after a fall.
+- It can't see behind itself or anything nearer than 0.3 m.
+- `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
 
@@ -298,7 +325,7 @@ Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_pos
 `wheel_counts` (left, right) and `goal` (x, z) 2, or 3 (left, back, right) with omni wheels, and `ranges_m` has one column per range sensor, in the
 order of the robot file. `joint_angles_rad` and `joint_speeds_rad_s` have one per driven joint, also in that
 order (NaN while its drive is off), like `joint_currents_a`, what their motors draw. `joint_temperatures_c` has one for every servo that tells it, so none for
-`HUMANOID`. `true_temperatures_c` (motors at their winding), `true_damage`, `true_harm` and `true_load` have one column per name in
+`HUMANOID` without hands. `true_temperatures_c` (motors at their winding), `true_damage`, `true_harm` and `true_load` have one column per name in
 `SimConfig.health_names`: the parts, then the links as `link:NAME`. `depth_m` has 32 × 18 distances along
 the depth camera's axis, row by row from the top left (NaN: nothing in range), and 160 × 90 for an arm. Without joints, wheels or depth, their
 signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is
@@ -312,12 +339,12 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
-| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up` |
+| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide) |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
 | `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
-| `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
+| `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `hand_width_m` and `hand_load_nm` (of a humanoid's grippers), `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
 | `joint_temperatures_c` | | `true_temperatures_c`, `true_damage` (0 to 1), `true_harm` (damage since the last action), `true_load` (highest since the last action, as a share of what breaks or burns it), `true_broken` (something is that the robot can't do without) |
 | `images`, `wrist_images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 

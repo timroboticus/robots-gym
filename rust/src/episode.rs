@@ -20,7 +20,7 @@ use crate::duck::{self, Duck, Gait};
 use crate::explored::Explored;
 use crate::kiwi::{self, Kiwi, Omni, lies_on_floor};
 use crate::look;
-use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
+use crate::places::{FALL_CLEAR_M, FALL_TRIES, Fall, Place, spawn_stairs, stairs_ahead};
 use crate::table::{Table, Thing};
 use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
@@ -107,6 +107,14 @@ impl Machine {
         matches!(self, Machine::Arm(..))
     }
 
+    /// Grippers of a robot on legs, with `hands=True`.
+    pub fn hands(&self) -> &[walker::HandJoint] {
+        match self {
+            Machine::Legs(_, walker) => &walker.hands,
+            _ => &[],
+        }
+    }
+
     pub fn kiwi(&self) -> Option<&Kiwi> {
         match self {
             Machine::Kiwi(_, kiwi) => Some(kiwi),
@@ -135,7 +143,7 @@ impl Machine {
     pub fn action_size(&self) -> usize {
         match self {
             Machine::Wheels(_, wheeled) => wheeled.actions().len(),
-            Machine::Legs(..) => Walker::ACTIONS,
+            Machine::Legs(_, walker) => walker.action_size(),
             Machine::Duck(..) => Duck::ACTIONS,
             Machine::Arm(_, arm) => arm.action_size(),
             Machine::Kiwi(_, kiwi) => kiwi.action_size(),
@@ -379,6 +387,8 @@ struct Kind {
     omni: Option<Omni>,
     #[serde(default)]
     gait: Option<Gait>,
+    #[serde(default)]
+    hands: Option<walker::Hands>,
 }
 
 /// `design` is the contents of `file`, whose folder may have one with the same name that holds
@@ -401,6 +411,13 @@ pub fn load_robot(
     let kind: Kind = options.from_str(design).map_err(|e| wrong(e.to_string()))?;
     if kind.body.is_some() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
+        let hands = match (&kind.hands, settings.hands) {
+            (_, false) => None,
+            (Some(hands), true) if kind.omni.is_none() && kind.gait.is_none() && !design.bolted => {
+                Some(hands)
+            }
+            _ => return Err(format!("{}: this robot has no `hands`", file.display())),
+        };
         let extras = file.with_extension("");
         if let Some(omni) = kind.omni {
             let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras)?;
@@ -414,7 +431,7 @@ pub fn load_robot(
             let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
             return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
         }
-        let (build, walker) = walker::load(&design, bodies, &catalog, &extras)?;
+        let (build, walker) = walker::load(&design, bodies, &catalog, &extras, hands)?;
         return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
     }
     let design = RobotDesign::from_ron(design).map_err(wrong)?;
@@ -689,8 +706,26 @@ pub fn start(
         Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
     let pose = table.as_ref().map_or(pose, |t| t.base);
     let fall = match &config.machine {
-        Machine::Legs(_, walker) if config.world.fallen => {
-            Some(Fall::random(config.place, walker, start, &mut rng))
+        Machine::Legs(build, walker) if config.world.fallen => {
+            // A random posture can put a hand into the robot's legs or below the floor, which MuJoCo then pushes
+            // out with hundreds of newtons before it has even fallen.
+            let hands: Vec<&str> = walker
+                .hands
+                .iter()
+                .flat_map(|h| h.pads.iter().map(|p| p.0.as_str()))
+                .collect();
+            let mut fall = Fall::random(config.place, walker, start, &mut rng);
+            for _ in 0..FALL_TRIES {
+                if hands.is_empty() || !build.overlaps(&fall.posture, &hands) {
+                    break;
+                }
+                fall = Fall::random(config.place, walker, start, &mut rng);
+            }
+            let low = build.lowest(&fall.posture);
+            if low < 0.0 {
+                fall.posture.trunk.translation.y += FALL_CLEAR_M - low;
+            }
+            Some(fall)
         }
         _ => None,
     };
