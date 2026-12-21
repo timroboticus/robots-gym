@@ -195,7 +195,7 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
   `kneel.bin`). A robot file without such a folder only walks.
-- With `hands=True` it has a gripper on each forearm: a printed jaw that an STS3215 turns against a fixed one, with rubber pads,
+- With `hands=True` it has a gripper on each forearm: a printed jaw that an STS3250 turns against a fixed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
   The action then has 23 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
   whether the arms do as told (above 0) or as walking wants, the angles of the 10 joints of the arms (left shoulder pitch,
@@ -207,16 +207,18 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
   the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
   on. Without `hands`, everything is as before, to the last bit.
-- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s); hanging or at 45° they don't.
-  Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 0.98 N·m, about 8 to 11 N.
-  With the fingers pointing down it carries an empty mug (0.3 kg) while it walks, which slips about 3 cm in 10 s; with
-  0.1 l of water in it the mug falls out. Standing still it holds 0.3 kg for minutes, with the servo at 42 °C after 3.
+- Forearms held straight ahead make the designers' policy fall (11 of 20 walks at 0.4 m/s), elbows at 45° in 3 of 20;
+  hanging they don't.
+  Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 1.57 N·m, about 13 to 18 N.
+  With the arms hanging it carries a mug of 0.5 kg for 10 s of walking and it slips 1 mm; standing still it holds it for
+  minutes, with the servo at 48 °C after 3. With the elbows at 45° it carries 0.3 kg, but falls with 0.5 kg, and falls
+  when it stops.
   With hands it gets up with a network of its own, `getup-hands.bin`.
 - **Kneeling** (`hands=True` and `kneel.bin`): the last 4 numbers of the action are whether to kneel (above 0) and where the
-  hand should go, from the origin of the trunk in its own frame: ahead, left and up, in metres. The hand on that side goes there.
-  Above 0 it goes down onto its knee pads and holds the hand there (`mode` 4) while you close the gripper; at 0 or below it
-  stands up again and walks on. If it leans over (trunk's up below 0.3) or isn't standing 6 s after it was told, it gets up
-  as after a fall.
+  hand should go from the origin of the trunk: ahead and left as the trunk is turned (not tilted), and up, in metres. The hand
+  on that side goes there. Above 0 it goes down onto its knee pads and holds the hand there (`mode` 4) while you close the
+  gripper; at 0 or below it stands up again and walks on. If it leans over (trunk's up below 0.3) or isn't standing 6 s after
+  it was told, it gets up as after a fall.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
