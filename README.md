@@ -205,11 +205,11 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
   `kneel.bin`). A robot file without such a folder only walks.
-- With `hands=True` it has a gripper on each forearm: a printed jaw that an STS3250 turns against a fixed one, with rubber pads,
+- With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns against a printed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
-  The action then has 23 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
+  The action then has 25 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
   whether the arms do as told (above 0) or as walking wants, the angles of the 10 joints of the arms (left shoulder pitch,
-  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, and 4 for kneeling (below). A program of
+  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, 4 for kneeling and 2 for standing (below). A program of
   ours turns the arms there at up to 2 rad/s, whatever network moves the legs; only after a fall, while getting up and while
   kneeling are they the legs' network's. After a fall and while getting up the jaws are shut, tips together without pressing. `hand_width_m` (between the middles of the pads,
   from the jaw's angle) and `hand_load_nm` (what the servo tells, above 0 while it squeezes) are 2 wide, and the joint
@@ -217,18 +217,31 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
   the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
   on. Without `hands`, everything is as before, to the last bit.
-- Forearms held straight ahead make the designers' policy fall (11 of 20 walks at 0.4 m/s), elbows at 45° in 3 of 20;
+- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s), elbows at 45° in 1 of 20;
   hanging they don't.
   Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 1.57 N·m, about 13 to 18 N.
   With the arms hanging it carries a mug of 0.5 kg for 10 s of walking and it slips 1 mm; standing still it holds it for
   minutes, with the servo at 48 °C after 3. With the elbows at 45° it carries 0.3 kg, but falls with 0.5 kg, and falls
   when it stops.
   With hands it gets up with a network of its own, `getup-hands.bin`.
-- **Kneeling** (`hands=True` and `kneel.bin`): the last 4 numbers of the action are whether to kneel (above 0) and where the
+- **Kneeling** (`hands=True`): numbers 20 to 23 of the action are whether to kneel (above 0) and where the
   hand should go from the origin of the trunk: ahead and left as the trunk is turned (not tilted), and up, in metres. The hand
   on that side goes there. Above 0 it goes down onto its knee pads and holds the hand there (`mode` 4) while you close the
   gripper; at 0 or below it stands up again and walks on. If it leans over (trunk's up below 0.3) or isn't standing 6 s after
-  it was told, it gets up as after a fall.
+  it was told, it gets up as after a fall. `kneel.bin` does it: for things 0 to 4 cm high, 0.15 to 0.4 m ahead and
+  0.15 to 0.3 m aside its hand was within 3 cm for 0.5 s in 45 of 100, none fell and all stood again; it bows rather
+  than going down onto a knee. Without `kneel.bin` a program of ours tries the physicist's kneel (`rust/src/kneel.rs`),
+  but it falls while it steps back.
+- **Standing** (`hands=True`): number 24 above 0 makes it stand still on both feet (`mode` 5), its feet held where they
+  are, balanced by a program of ours (`rust/src/stance.rs`) that feeds the joints the torque gravity asks of them. Up to
+  0.5 the arms are yours. Above 0.5 its hand goes to the place in numbers 21 to 23 (as for kneeling), gripper pointing
+  down: the hand on that side of the feet, the arm worked out every step from where the trunk is. At 1 it may also bend
+  its knees, lean and turn its trunk toward the place, as far as its legs' motors hold it for long. Number 25 going above 0
+  asks for a step: ahead and left in numbers 21 and 22 (m), and a turn to the right in 23 (rad); the program doesn't
+  step well. With `step.bin` a network steps instead, for as long as number 25 is above 0: the middle of the feet to
+  the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23.
+  At 0 or below it walks again once it stands still. It reaches within 2 cm of 12 of 40 places 0.3 to 0.7 m ahead of
+  the trunk and 0.45 to 0.9 m high upright, 16 leaning, without falling; `training`'s `humanoid reach` exam measures it.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
