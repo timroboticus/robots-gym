@@ -312,9 +312,9 @@ def test_humanoid_turns_its_head() -> None:
 def test_humanoid_opens_and_closes_its_hands() -> None:
     world = WorldConfig(robot=HUMANOID, obstacles=0, picture_px=None, hands=True)
     config = world.build()
-    assert config.action_size == 23
+    assert config.action_size == 25
     sim = VecSim(config, [1, 1])
-    action = np.zeros((2, 23), np.float32)
+    action = np.zeros((2, 25), np.float32)
     action[:, 6:8] = [[1, 1], [-1, -1]]
     for _ in range(world.control_hz):
         sim.step(action)

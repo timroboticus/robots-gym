@@ -460,6 +460,27 @@ const SIGNALS: &[(&str, Width, Write)] = &[
             }
         },
     ),
+    // Of a humanoid: the middle of each sole, left then right, in the frame of `true_position`.
+    (
+        "true_feet_m",
+        |config| match &config.machine {
+            Machine::Legs(_, walker) => 3 * walker.soles.len(),
+            _ => 0,
+        },
+        |r, out| {
+            let Machine::Legs(_, walker) = &r.config.machine else {
+                return;
+            };
+            let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
+            for (out, (link, at)) in out.chunks_mut(3).zip(&walker.soles) {
+                let place = bodies
+                    .and_then(|b| b.get(link))
+                    .and_then(|link| r.world.get::<Transform>(*link))
+                    .map(|t| t.transform_point(*at));
+                place.unwrap_or(Vec3::NAN).write_to_slice(out);
+            }
+        },
+    ),
     ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),
     // Along x and z, gusts included.
     (

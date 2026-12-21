@@ -14,6 +14,10 @@ use framework::prelude::*;
 use rand::Rng;
 use serde::Deserialize;
 
+use crate::kneel::Kneeler;
+use crate::skeleton::Skeleton;
+use crate::stance::{Stance, Wish};
+
 /// What the actions ask for at 1, within what the policy manages: speed ahead (m/s), turning right
 /// (rad/s) and speed to the right (m/s).
 const FULL: [f32; 3] = [0.5, 1.5, 0.5];
@@ -37,6 +41,8 @@ const KNEEL_ACTIONS: usize = 4;
 const KNEEL_FALLEN_UP: f32 = 0.3;
 /// Told to stand, it falls back on getting up if it isn't standing by then.
 const KNEEL_UP_S: f32 = 6.0;
+/// Whether to stand still and reach, and to take a step.
+const STANCE_ACTIONS: usize = 2;
 pub const DEPTH_PX: (u32, u32) = (32, 18);
 pub const DEPTH_PIXELS: usize = (DEPTH_PX.0 * DEPTH_PX.1) as usize;
 /// On a course, the camera's picture is this much finer. Its middle pixels are those of the smaller one.
@@ -93,6 +99,13 @@ pub const HOLDING: [f32; 10] = [
     0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
 ];
 
+/// Arms held further than this from hanging, in any joint, walk with `legs-carry.bin`.
+const CARRY_RAD: f32 = 0.3;
+
+/// How upright (the trunk's up) and how still it must be before it stands still with the program.
+const SETTLED_UP: f32 = 0.995;
+const SETTLED_RAD_S: f32 = 0.3;
+
 /// What a design adds for `hands=True`: grippers, with what turns, feeds and joins them.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Hands {
@@ -135,6 +148,15 @@ impl Gripper {
         }
         (low + high) / 2.0
     }
+}
+
+fn find_link<'a>(link: &'a Link, name: &str) -> Option<&'a Link> {
+    if link.name == name {
+        return Some(link);
+    }
+    link.children
+        .iter()
+        .find_map(|child| find_link(child, name))
 }
 
 /// The pads of the jaw that `joint` turns, from the link that holds it: see [`HandJoint::pads`].
@@ -270,6 +292,10 @@ struct Extras {
     course: Option<Network>,
     legs: Option<Network>,
     kneel: Option<Network>,
+    /// Stepping to a place while standing, with `step.bin`, trained by `step.py`.
+    step: Option<Network>,
+    /// With hands, walking while the operator holds the arms away from hanging, with `legs-carry.bin`.
+    carry: Option<Network>,
 }
 
 #[derive(Clone)]
@@ -293,6 +319,8 @@ pub enum Mode {
     Climbing,
     /// Down on its knees with a hand at a place, or getting up from there.
     Kneeling,
+    /// Still on its feet, balanced, reaching with a hand or taking a short step.
+    Standing,
 }
 
 /// What the program tells about itself while it runs.
@@ -334,12 +362,23 @@ pub struct Walker {
     pub hands: Vec<HandJoint>,
     /// Places of the arms' joints in `joints`, when it has hands.
     arm_joints: Vec<usize>,
+    /// The left and the right arm, from the shoulder to the middle between the pads, when it has hands.
+    pub arms: Vec<crate::arm::Arm>,
+    /// The middle of each sole, left then right, on the link that holds it.
+    pub soles: Vec<(String, Vec3)>,
     /// What the arms are told while a policy of ours holds them, or until they are back where walking wants them.
     arm_setpoint: Option<Vec<f32>>,
     /// What the operator asks of kneeling, as in [`KNEEL_ACTIONS`].
     kneel_wish: [f32; KNEEL_ACTIONS],
+    /// Whether to stand still (above 0.5 also reaching to the kneel's place, from 1 leaning and bending to it), and
+    /// a step.
+    stance_wish: [f32; STANCE_ACTIONS],
+    stepped: bool,
+    stance: Option<Stance>,
     /// When it was told to stand up from kneeling.
     kneel_up_s: Option<f32>,
+    /// Kneels by a fixed sequence when there is no `kneel.bin`.
+    kneeler: Option<Kneeler>,
     head_aim: [f32; 2],
     imu: String,
     camera: Option<String>,
@@ -390,7 +429,7 @@ impl Walker {
         if self.hands.is_empty() {
             Self::ACTIONS
         } else {
-            self.kneel_at() + KNEEL_ACTIONS
+            self.kneel_at() + KNEEL_ACTIONS + STANCE_ACTIONS
         }
     }
 
@@ -401,10 +440,10 @@ impl Walker {
     pub fn macs(&self) -> f64 {
         let macs = |network: &Option<Network>| network.as_ref().map_or(0.0, Network::macs);
         let pilot = macs(&self.extras.pilot).max(macs(&self.extras.course));
-        let walking = self.network.macs() + macs(&self.extras.legs);
+        let walking = self.network.macs() + macs(&self.extras.legs).max(macs(&self.extras.carry));
         let getup = self.extras.getup.as_ref().map_or(0.0, Network::macs);
         let stairs = self.extras.stairs.as_ref().map_or(0.0, Network::macs);
-        let kneel = macs(&self.extras.kneel);
+        let kneel = macs(&self.extras.kneel).max(macs(&self.extras.step));
         // Only one of them moves the joints at a time.
         walking.max(getup).max(stairs).max(kneel) + pilot * f64::from(PILOT_HZ / RATE_HZ)
     }
@@ -445,10 +484,23 @@ impl Walker {
         self.frames.clear();
         self.pilot_frames.clear();
         self.tall_frames.clear();
-        if matches!(mode, Mode::Fallen | Mode::GettingUp | Mode::Kneeling) {
+        if matches!(
+            mode,
+            Mode::Fallen | Mode::GettingUp | Mode::Kneeling | Mode::Standing
+        ) {
             self.last_action.fill(0.0);
         }
+        if mode != Mode::Standing
+            && let Some(stance) = &mut self.stance
+        {
+            stance.idle();
+        }
         self.kneel_up_s = None;
+        if mode != Mode::Kneeling
+            && let Some(kneeler) = &mut self.kneeler
+        {
+            kneeler.idle();
+        }
         self.doing.mode.store(mode as u8, Ordering::Relaxed);
     }
 
@@ -568,7 +620,63 @@ pub fn load(
             .map_err(|e| format!("{}: {e}", extras.join(name).display())),
         Err(_) => Ok(None),
     };
+    let arms = if hands.is_empty() {
+        Vec::new()
+    } else {
+        ["left", "right"]
+            .into_iter()
+            .map(|side| arm_of(design, &plain_body, side))
+            .collect::<Result<_, _>>()?
+    };
+    let kneeler = match &hands[..] {
+        [left, right] => {
+            let names: Vec<String> = design.joints[..first]
+                .iter()
+                .map(|j| j.name.clone())
+                .collect();
+            Kneeler::new(
+                &plain_body,
+                &design.additions,
+                &names,
+                joints.iter().map(|j| j.start).collect(),
+                joints.iter().map(|j| j.ends).collect(),
+                design.joints[..first]
+                    .iter()
+                    .map(|j| j.stiffness_nm_per_rad)
+                    .collect(),
+                [&left.pads, &right.pads],
+            )
+        }
+        _ => None,
+    };
+    let stance = if arms.len() == 2 {
+        let names: Vec<String> = design.joints[..first]
+            .iter()
+            .map(|j| j.name.clone())
+            .collect();
+        let skeleton = Skeleton::new(&plain_body, &design.additions, &names);
+        let own = &design.joints[..first];
+        Stance::new(
+            skeleton,
+            &names,
+            arms.clone(),
+            joints.iter().map(|j| j.ends).collect(),
+            own.iter().map(|j| j.stiffness_nm_per_rad).collect(),
+            own.iter().map(|j| j.torque_limit_nm).collect(),
+        )
+    } else {
+        None
+    };
+    let soles = ["left", "right"]
+        .iter()
+        .filter_map(|side| {
+            let link = find_link(&plain_body, &format!("leg_{side}_ankle_roll"))?;
+            Some((link.name.clone(), link.shapes.first()?.position_m))
+        })
+        .collect();
     let walker = Walker {
+        arms,
+        soles,
         network,
         extras: Extras {
             // The grippers and knee pads change how it gets up, so it has a network of its own for that.
@@ -589,11 +697,25 @@ pub fn load(
             pilot: trained("pilot.bin", PILOT_FRAMES * PILOT_ROW, 4)?,
             course: trained("course.bin", COURSE_INPUTS, 4)?,
             legs: trained("legs.bin", FRAMES * (9 + 3 * count), count)?,
+            carry: if hands.is_empty() {
+                None
+            } else {
+                trained("legs-carry.bin", FRAMES * (9 + 3 * count), count)?
+            },
             kneel: if hands.is_empty() {
                 None
             } else {
                 trained(
                     "kneel.bin",
+                    FRAMES * (6 + 3 * count) + WAYS + KNEEL_ACTIONS,
+                    count,
+                )?
+            },
+            step: if hands.is_empty() {
+                None
+            } else {
+                trained(
+                    "step.bin",
                     FRAMES * (6 + 3 * count) + WAYS + KNEEL_ACTIONS,
                     count,
                 )?
@@ -605,7 +727,11 @@ pub fn load(
         arm_joints,
         arm_setpoint: None,
         kneel_wish: [0.0; KNEEL_ACTIONS],
+        stance_wish: [0.0; STANCE_ACTIONS],
+        stepped: false,
+        stance,
         kneel_up_s: None,
+        kneeler,
         head_aim: [0.0; 2],
         imu,
         camera,
@@ -634,6 +760,32 @@ pub fn load(
         plain,
     };
     Ok((build, walker))
+}
+
+/// One arm as an arm on a base, the trunk: its five joints, and the place between the pads of its gripper when they
+/// are parallel, where the fingers point and the way they close.
+fn arm_of(design: &JointedDesign, body: &Link, side: &str) -> Result<crate::arm::Arm, String> {
+    let mut arm = design.clone();
+    arm.joints
+        .retain(|j| j.name.starts_with(&format!("arm_{side}_")));
+    let mirror = if side == "left" { 1.0 } else { -1.0 };
+    // The palm is 0.169 m down the hand's link, and its pads are 0.0875 m down that, 0.03 across.
+    arm.hand = Some(Hand {
+        joint: arm
+            .joints
+            .last()
+            .map(|j| j.name.clone())
+            .unwrap_or_default(),
+        link: format!("arm_{side}_hand_link"),
+        at_m: Vec3::new(0.002, -0.169 - 0.0875, 0.0025 + mirror * 0.0295),
+        points: Vec3::NEG_Y,
+        across: Vec3::Z * mirror,
+        fingers: [
+            format!("arm_{side}_hand_link"),
+            format!("arm_{side}_hand_link"),
+        ],
+    });
+    crate::arm::describe(&arm, body)
 }
 
 pub(crate) fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
@@ -717,6 +869,11 @@ impl Walker {
         })
     }
 
+    /// Rooms without steps: it doesn't climb, so that it doesn't take the edges of furniture for steps.
+    pub fn on_flat_floors(&mut self) {
+        self.extras.stairs = None;
+    }
+
     /// The next mode, given what it measures.
     fn decide(&mut self, body: &Body, now: f32) {
         let spin = body.gyro.iter().map(|w| w * w).sum::<f32>().sqrt();
@@ -727,8 +884,20 @@ impl Walker {
             Mode::Walking | Mode::Climbing if body.up[2] < FALLEN_UP => {
                 self.switch(Mode::Fallen, now)
             }
-            Mode::Walking if self.kneel_wish[0] > 0.0 && self.extras.kneel.is_some() => {
+            Mode::Walking
+                if self.kneel_wish[0] > 0.0
+                    && (self.extras.kneel.is_some() || self.kneeler.is_some()) =>
+            {
                 self.switch(Mode::Kneeling, now)
+            }
+            // Only once it stands upright and still: the program holds the feet and the trunk as it finds them.
+            Mode::Walking
+                if self.stance_wish[0] > 0.0
+                    && self.stance.is_some()
+                    && body.up[2] > SETTLED_UP
+                    && body.gyro.iter().all(|w| w.abs() < SETTLED_RAD_S) =>
+            {
+                self.switch(Mode::Standing, now)
             }
             Mode::Walking if self.step_seen_s == now && self.extras.stairs.is_some() => {
                 self.switch(Mode::Climbing, now)
@@ -744,6 +913,13 @@ impl Walker {
                 }
             }
             Mode::Kneeling => self.kneel_up_s = None,
+            Mode::Standing if body.up[2] < KNEEL_FALLEN_UP => self.switch(Mode::Fallen, now),
+            Mode::Standing
+                if self.stance_wish[0] <= 0.0
+                    && self.stance.as_ref().is_some_and(|s| s.settled(now)) =>
+            {
+                self.switch(Mode::Walking, now)
+            }
             Mode::Climbing if now - self.step_seen_s > STAIRS_OVER_S => {
                 self.switch(Mode::Walking, now)
             }
@@ -911,7 +1087,16 @@ impl Walker {
 
     fn walk(&mut self, wish: [f32; 3], body: &Body) {
         // The pilot that roams learned with the designers' policy alone.
-        let legs = self.extras.legs.as_ref().filter(|_| !self.roams);
+        let carrying = self.arm_setpoint.as_ref().is_some_and(|arms| {
+            let mut joints = arms.iter().zip(&self.arm_joints);
+            joints.any(|(a, &j)| (a - self.joints[j].start).abs() > CARRY_RAD)
+        });
+        let legs = if carrying && self.extras.carry.is_some() {
+            self.extras.carry.as_ref()
+        } else {
+            self.extras.legs.as_ref()
+        };
+        let legs = legs.filter(|_| !self.roams);
         let full = if legs.is_some() { LEGS_FULL } else { FULL };
         let [mut ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * full[i]);
         if legs.is_none() && right_turn.abs() > 0.1 && ahead.abs() < TURNING_MPS {
@@ -1005,8 +1190,30 @@ impl Walker {
     }
 
     /// As getting up the open way, and then where the hand should go and whether to be down.
-    fn kneel(&mut self, body: &Body) {
+    fn kneel(&mut self, body: &Body, now: f32) {
         let Some(kneel) = &self.extras.kneel else {
+            let Some(kneeler) = &mut self.kneeler else {
+                return;
+            };
+            let angles: Vec<f32> = body
+                .angles
+                .iter()
+                .zip(&self.joints)
+                .map(|(a, j)| a + j.start)
+                .collect();
+            let trunk = |[ahead, left, up]: [f32; 3]| Vec3::new(-left, up, -ahead);
+            let wanted = kneeler.angles(
+                &angles,
+                trunk(body.up),
+                trunk(body.gyro),
+                self.kneel_wish,
+                now,
+            );
+            self.last_action = wanted
+                .iter()
+                .zip(&self.joints)
+                .map(|(a, j)| (a - j.start) / GETUP_RAD)
+                .collect();
             return;
         };
         let mut row = body.up.to_vec();
@@ -1022,6 +1229,63 @@ impl Walker {
         for action in &mut self.last_action {
             *action = action.clamp(-6.0, 6.0);
         }
+    }
+
+    fn stand(&mut self, body: &Body, now: f32) {
+        let Some(stance) = &mut self.stance else {
+            return;
+        };
+        let [still, step] = self.stance_wish;
+        let [_, ahead, left, up] = self.kneel_wish;
+        // A network steps for as long as the operator holds the number up; the program starts anew after it.
+        if let Some(network) = &self.extras.step {
+            if step > 0.0 {
+                // It begins as it practised, without what the program last did.
+                if !self.stepped {
+                    self.frames.clear();
+                    self.last_action.iter_mut().for_each(|a| *a = 0.0);
+                }
+                self.stepped = true;
+                stance.idle();
+                let mut row = body.up.to_vec();
+                row.extend(body.gyro.map(|w| w * 0.25));
+                row.extend(&body.angles);
+                row.extend(body.speeds.iter().map(|s| s * 0.05));
+                row.extend(&self.last_action);
+                let mut seen = remember(&mut self.frames, row, FRAMES);
+                seen.extend((0..WAYS).map(|way| f32::from(way == 0)));
+                seen.extend([ahead, left, up, 1.0]);
+                self.last_action = network.run(seen);
+                for action in &mut self.last_action {
+                    *action = action.clamp(-6.0, 6.0);
+                }
+                return;
+            }
+            self.stepped = false;
+        }
+        let stepping = step > 0.0 && !self.stepped;
+        self.stepped = step > 0.0;
+        let wish = Wish {
+            reach: (still > 0.5).then_some(Vec3::new(-left, up, -ahead)),
+            lean: still >= 1.0,
+            step: stepping.then_some((Vec2::new(-left, -ahead), up)),
+        };
+        let angles: Vec<f32> = body
+            .angles
+            .iter()
+            .zip(&self.joints)
+            .map(|(a, j)| a + j.start)
+            .collect();
+        let trunk = |[ahead, left, up]: [f32; 3]| Vec3::new(-left, up, -ahead);
+        let mut wanted = stance.angles(&angles, trunk(body.up), trunk(body.gyro), &wish, now);
+        if wanted.iter().any(|a| !a.is_finite()) {
+            wanted = angles.clone();
+        }
+        self.last_action = wanted
+            .iter()
+            .zip(&self.joints)
+            .map(|(a, j)| (a - j.start) / GETUP_RAD)
+            .collect();
     }
 
     fn get_up(&mut self, body: &Body) {
@@ -1203,6 +1467,9 @@ impl Program for Walker {
             let at = self.kneel_at();
             self.kneel_wish
                 .copy_from_slice(&io.operator[at..at + KNEEL_ACTIONS]);
+            let at = at + KNEEL_ACTIONS;
+            self.stance_wish
+                .copy_from_slice(&io.operator[at..at + STANCE_ACTIONS]);
         }
         if let Some(body) = self.measure(io) {
             self.look(io, &body);
@@ -1220,12 +1487,13 @@ impl Program for Walker {
                 }
                 Mode::Fallen => {}
                 Mode::GettingUp => self.get_up(&body),
-                Mode::Kneeling => self.kneel(&body),
+                Mode::Kneeling => self.kneel(&body, io.time_s),
+                Mode::Standing => self.stand(&body, io.time_s),
             }
         }
         let mut command = PolicyCommand::default();
         let scale = match self.mode {
-            Mode::GettingUp | Mode::Kneeling => {
+            Mode::GettingUp | Mode::Kneeling | Mode::Standing => {
                 command[PEAK_CHANNEL] = 1.0;
                 GETUP_RAD
             }
@@ -1245,7 +1513,7 @@ impl Program for Walker {
                 *action
             };
             *out = action * scale + joint.start;
-            if matches!(self.mode, Mode::GettingUp | Mode::Kneeling) {
+            if matches!(self.mode, Mode::GettingUp | Mode::Kneeling | Mode::Standing) {
                 *out = out.clamp(joint.reach.0, joint.reach.1);
             }
         }
@@ -1293,7 +1561,9 @@ impl Walker {
         let told = &told[self.hands.len()..];
         // Whatever network moves the legs, the arms are the operator's, except while getting up and kneeling, which
         // need them.
-        let standing = !matches!(self.mode, Mode::Fallen | Mode::GettingUp | Mode::Kneeling);
+        let reaching = self.mode == Mode::Standing && self.stance_wish[0] > 0.5;
+        let standing =
+            !matches!(self.mode, Mode::Fallen | Mode::GettingUp | Mode::Kneeling) && !reaching;
         let walking: Vec<f32> = self.arm_joints.iter().map(|&j| command[j]).collect();
         let wanted: Vec<f32> = if standing && told[0] > 0.0 {
             let joints = self.arm_joints.iter().zip(&told[1..]);
@@ -1376,6 +1646,10 @@ mod tests {
             broken_parts: Vec::new(),
             keep_wear: false,
             hands,
+            clean: false,
+            room_type: None,
+            mess: None,
+            dirt_specks: 0,
         }
     }
 

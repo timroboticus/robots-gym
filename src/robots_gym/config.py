@@ -148,13 +148,22 @@ class WorldConfig:
     without. Then, and after `reset()`, it is a new one. Needs `damage`."""
     hands: bool = False
     """Grippers on the arms of `HUMANOID`, arms that a policy can move, and knee pads to kneel
-    on. Its action then has 23 numbers: the 6 of walking, the width of the left and the right
+    on. Its action then has 25 numbers: the 6 of walking, the width of the left and the right
     gripper (-1 squeezes, 1 opens them 10 cm), whether the arms do as told (above 0) or as the
     legs' network wants, the angles of the 10 joints of the arms, left first, where -1 to 1
     spans what each can do, and 4 for kneeling: whether to kneel (above 0) and where the hand
-    should go, from the trunk's origin ahead, left and up (m). Getting up and kneeling take the
-    arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint signals two columns
+    should go, from the trunk's origin ahead, left and up (m), and 2 for standing: still on both
+    feet (above 0; above 0.5 its hand goes to that place, at 1 leaning too) and a step (going
+    above 0: ahead, left and a turn to the right from the same 3 numbers). Getting up and
+    kneeling take the arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint signals two columns
     at their end."""
+    clean: bool = False
+    """A room to clean, for `HUMANOID` with `hands` in a `furnished` room: tables with things on
+    them, a shelf, a toy box and a bin where things belong, a cupboard with a door, a chest of
+    drawers, a bench with a cordless stick vacuum and a microfibre cloth, and dirt. What is where
+    comes in `signals["true_room"]`."""
+    dirt_specks: int = 100_000
+    """Specks of dirt in a room to clean, on its floor and tables."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,

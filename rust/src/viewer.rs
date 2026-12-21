@@ -39,11 +39,12 @@ enum Next {
 pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResult<()> {
     let mut app = App::new();
     let seed = seeds.first().copied().unwrap_or(0);
-    let dirt = config.has_dirt();
+    let dirt = config.has_dirt() && !config.world.clean;
     app.add_plugins((DefaultPlugins, SimPlugin { seed }, ViewerPlugin))
         .add_plugins(CameraPlugin {
             preview: Some((640, 360)),
         })
+        .add_plugins(ClearIf(config.world.clean))
         .insert_resource(Session {
             config,
             seeds: seeds.into(),
@@ -56,7 +57,10 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
             by_hand: ByHand::default(),
         })
         .insert_resource(LastError::default())
-        .add_systems(Startup, |world: &mut World| next_episode(world))
+        .add_systems(
+            Startup,
+            (spawn_caption, |world: &mut World| next_episode(world)),
+        )
         .add_systems(FixedPostUpdate, update);
     if dirt {
         app.add_plugins(DirtPlugin);
@@ -65,6 +69,50 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
     app.run();
     let error = error.lock().ok().and_then(|mut e| e.take());
     error.map_or(Ok(()), Err)
+}
+
+/// The room to clean, if it is one.
+struct ClearIf(bool);
+
+impl Plugin for ClearIf {
+    fn build(&self, app: &mut App) {
+        if self.0 {
+            app.add_plugins(crate::clean::CleanPlugin);
+        }
+    }
+}
+
+/// A line of text that the policy sets, at the bottom of the window.
+#[derive(Component)]
+struct Caption;
+
+fn spawn_caption(mut commands: Commands) {
+    commands.spawn((
+        Caption,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(16.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(8.0),
+            left: Val::Px(8.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            ..default()
+        },
+    ));
+}
+
+fn set_caption(world: &mut World, caption: String) {
+    let mut captions = world.query_filtered::<&mut Text, With<Caption>>();
+    for mut text in captions.iter_mut(world) {
+        if text.0 != caption {
+            text.0.clone_from(&caption);
+        }
+    }
 }
 
 /// Outlives the app, which `run` consumes.
@@ -380,12 +428,18 @@ fn update(world: &mut World) {
             );
             let signals = signals::to_dict(py, rows, &columns)?;
             signals::add_images(&signals, &session.config, [&*world])?;
-            let (action, done, panels): (PyReadonlyArray2<f32>, bool, Option<Vec<Bound<PyAny>>>) =
-                session
-                    .policy
-                    .bind(py)
-                    .call1((signals, since == 0))?
-                    .extract()?;
+            crate::clean::add_room(&signals, &session.config, [&*world])?;
+            type Decided<'py> = (
+                PyReadonlyArray2<'py, f32>,
+                bool,
+                Option<Vec<Bound<'py, PyAny>>>,
+                Option<String>,
+            );
+            let (action, done, panels, caption): Decided = session
+                .policy
+                .bind(py)
+                .call1((signals, since == 0))?
+                .extract()?;
             let mut action = action.as_slice()?.to_vec();
             let keys = world.resource::<ButtonInput<KeyCode>>();
             let Session {
@@ -401,6 +455,9 @@ fn update(world: &mut World) {
             if let Some(panels) = panels {
                 let panels = panels.iter().map(panel).collect::<PyResult<_>>()?;
                 world.resource_mut::<Panels>().0 = panels;
+            }
+            if let Some(caption) = caption {
+                set_caption(world, caption);
             }
             Ok(if done { Next::Another } else { Next::Continue })
         })

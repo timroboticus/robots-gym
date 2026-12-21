@@ -29,7 +29,7 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   episode, `N` goes to the next one and `V` hides the pictures. `SO101` and `LEKIWI` have keys of their own, see below.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
-  shares of the picture.
+  shares of the picture. A method `caption()` sets a text at the bottom of the window (`None`: no change).
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
   headlight a third one that switches it on above 0. `HUMANOID`, `OPEN_DUCK_MINI`, `SO101` and `LEKIWI` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
@@ -204,12 +204,12 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 - Those corrections, getting up, climbing, roaming and running a course are five networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
-  `kneel.bin`). A robot file without such a folder only walks.
+  `kneel.bin`, `step.bin`, `legs-carry.bin`). A robot file without such a folder only walks.
 - With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns against a printed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
-  The action then has 23 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
+  The action then has 25 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
   whether the arms do as told (above 0) or as walking wants, the angles of the 10 joints of the arms (left shoulder pitch,
-  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, and 4 for kneeling (below). A program of
+  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, 4 for kneeling and 2 for standing (below). A program of
   ours turns the arms there at up to 2 rad/s, whatever network moves the legs; only after a fall, while getting up and while
   kneeling are they the legs' network's. After a fall and while getting up the jaws are shut, tips together without pressing. `hand_width_m` (between the middles of the pads,
   from the jaw's angle) and `hand_load_nm` (what the servo tells, above 0 while it squeezes) are 2 wide, and the joint
@@ -217,18 +217,37 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
   the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
   on. Without `hands`, everything is as before, to the last bit.
-- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s), elbows at 45° in 1 of 20;
-  hanging they don't.
+- With hands, while the operator holds the arms more than 0.3 rad from hanging in any joint, it walks with
+  `legs-carry.bin` instead of `legs.bin`, practised with arms that an operator moves and up to 0.5 kg in each hand:
+  walking 10 s at 0.4 m/s and stopping, with the elbows at 45° or the forearms held in front, none of 20 fell (with
+  `legs.bin` 3 and 14 of 20 did). As the only walking network it fell in furnished rooms with the arms hanging.
   Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 1.57 N·m, about 13 to 18 N.
   With the arms hanging it carries a mug of 0.5 kg for 10 s of walking and it slips 1 mm; standing still it holds it for
-  minutes, with the servo at 48 °C after 3. With the elbows at 45° it carries 0.3 kg, but falls with 0.5 kg, and falls
-  when it stops.
+  minutes, with the servo at 48 °C after 3. Before that `legs.bin`, with the elbows at 45° it carried 0.3 kg, but
+  fell with 0.5 kg, and when it stopped; the mug hasn't been tried again.
   With hands it gets up with a network of its own, `getup-hands.bin`.
-- **Kneeling** (`hands=True` and `kneel.bin`): the last 4 numbers of the action are whether to kneel (above 0) and where the
+- **Kneeling** (`hands=True`): numbers 20 to 23 of the action are whether to kneel (above 0) and where the
   hand should go from the origin of the trunk: ahead and left as the trunk is turned (not tilted), and up, in metres. The hand
   on that side goes there. Above 0 it goes down onto its knee pads and holds the hand there (`mode` 4) while you close the
   gripper; at 0 or below it stands up again and walks on. If it leans over (trunk's up below 0.3) or isn't standing 6 s after
-  it was told, it gets up as after a fall.
+  it was told, it gets up as after a fall. `kneel.bin` does it: for things 0 to 4 cm high, 0.15 to 0.4 m ahead and
+  0.15 to 0.3 m aside its hand was within 3 cm for 0.5 s in 45 of 100, none fell and all stood again; it bows rather
+  than going down onto a knee. Without `kneel.bin` a program of ours tries the physicist's kneel (`rust/src/kneel.rs`),
+  but it falls while it steps back.
+- **Standing** (`hands=True`): number 24 above 0 makes it stand still on both feet (`mode` 5), its feet held where they
+  are, balanced by a program of ours (`rust/src/stance.rs`) that feeds the joints the torque gravity asks of them. Up to
+  0.5 the arms are yours. Above 0.5 its hand goes to the place in numbers 21 to 23 (as for kneeling), gripper pointing
+  down: the hand on that side of the feet, the arm worked out every step from where the trunk is. At 1 it may also bend
+  its knees, lean and turn its trunk toward the place, as far as its legs' motors hold it for long. Number 25 going above 0
+  asks for a step: ahead and left in numbers 21 and 22 (m), and a turn to the right in 23 (rad); the program doesn't
+  step well. `step.bin` steps instead, for as long as number 25 is above 0: the middle of the soles (`true_feet_m`)
+  to the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23
+  (what is still to turn). Asked for 5 to 20 cm in any direction, turned by 0.3 rad or not, it ended within 2 cm 50
+  times of 50, within 1 cm 38, and 0.02 rad off, without falling (`training`'s `humanoid step`). It only begins
+  to stand still once its trunk is upright and still (up above 0.995, turning slower than 0.3 rad/s): begun at once
+  after being put down, the program held 12 of 50 leaning, and they fell stepping.
+  At 0 or below it walks again once it stands still. It reaches within 2 cm of 12 of 40 places 0.3 to 0.7 m ahead of
+  the trunk and 0.45 to 0.9 m high upright, 16 leaning, without falling; `training`'s `humanoid reach` exam measures it.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
@@ -320,6 +339,84 @@ first lines).
 - `examples/lekiwi.py` has `play`, `watch` and `eval`.
 - Not modelled: friction in the rollers' bearings, and what the arm's section says.
 
+### Tasks in words, and an operator who gives them
+For cleaning a room: a person (scripted, or you at the keyboard) says what to do, and the robot understands
+it. No language model: a vocabulary, a small grammar and keyword rules, so the same words always mean the same.
+
+- `robots_gym.tasks.Task(kind, target, destination, area)`. `Kind` is `pick_up`, `put_away` (to where it belongs),
+  `put` (to `destination`), `tidy` (everything out of place in `area`, or the room), `wipe`, `vacuum` (in `area`, or
+  the whole floor), `open`, `close`, `stop` or `come_here`. A `Target` is a `noun` (a class such as `"cup"`, a group
+  such as `"toys"`, or a kind of furniture such as `"table"`) with `colour`, `where` (a `Relation`), `nearest`, `other`
+  (not the one meant before) and `every`; `ids` is what it was resolved to. A `Relation(prep, place)` is `on`, `in`,
+  `by` or `under` a class of furniture, an area such as `"kitchen"`, or `"floor"`. `task.words()` says it in English.
+- A task names classes and places, never objects of one room. What the robot knows of a room is any `RoomView`:
+  `items()` (`Item(id, cls, at, colour, on, belongs, area, open)`: `at` is x and z on the floor, `on` the id of the
+  piece it is on or in, `belongs` the class of furniture where it belongs, `open` None if it can't be opened),
+  `dirt()` (`Dirt(id, at, radius_m, amount, on, area)`) and `robot_at()`. A room generator gives the truth, perception
+  what it has seen. `Room.of(items, dirt)` is one from lists.
+  `candidates(target, room, kind)` is what a target may mean, those that the task would change first (things out of
+  place, closed doors to open, dirty tables to wipe); `describe(item, room, kind)` the plainest target that means it
+  alone.
+- `robots_gym.vocabulary.Vocabulary`: the classes of things and furniture, groups, areas and colours, with the words
+  for each (`"mug"` for `cup`, `"sofa"` and `"settee"` for `couch`, `"telly"` for `tv`), and whether things go in or on
+  a piece. `WORDS` is the default; pass your own where the room generator has other classes.
+- `robots_gym.language.Dialogue(room=None).hear(sentence)` returns `Heard(tasks, drop, drop_all, question,
+  understood)`. It understands several tasks in a sentence ("pick up the cup and put it in the sink, then vacuum by the
+  door"), plurals and groups ("all the toys"), synonyms, "it", "them", "that one" and "the other one" from what was
+  said before, corrections ("no, the other cup", "sorry, I meant the shelf": the new tasks replace those in `drop`),
+  "never mind", "don't vacuum", "stop", politeness and filler. With a `room` it resolves targets and asks when it
+  can't tell which is meant ("Which cup: the red one or the one on the floor?"), and understands the answer. What it
+  doesn't know makes it ask, with `understood` false.
+- `Reply(kind, tasks, what, question)` is what the robot says back, `reply.words` in English. `Said` is `on_it`,
+  `done`, `cant_find`, `cant_reach`, `too_heavy`, `need_help`, `question` or `ok`.
+- `robots_gym.operator.ScriptedOperator(room, seed)`: a person standing in the room. It decides which doors and
+  windows it wants open, asks for the biggest visible mess first (things on the floor, then on furniture), then
+  doors and drawers, wiping and last vacuuming, and words it in many ways: casual and polite, several tasks at once,
+  sometimes too vague so that the robot has to ask (`vague`), sometimes with a correction or a change of mind
+  (`changes`). It answers the robot's questions, waits for its reports, and gives up on what the robot can't do.
+  `score()` is a `Score(tidy, dirt, doors)`: the share of things where they belong, of the dirt removed, and of
+  doors, windows and drawers as it wants them. The same seed gives the same exam. `misunderstood` lists what it
+  said that the robot did differently, and `unexpected` questions it didn't provoke.
+- `StubRobot(room)` does every task at once in a `Room` and reports, until the robot has skills; `random_room(seed)`
+  makes such a room. `converse(operator, robot)` lets them talk to the end, `Conversation` one `step()` at a time,
+  with a `caption()` for the window. `exam(seed)` is all of it for one room. Your robot needs `hear(sentence) ->
+  Reply` (at once) and `work() -> Reply | None` (a report, or None when it has nothing to do); an operator
+  `respond(reply) -> str | None`.
+- `robots_gym.chat.Typed()` is an operator who types, on a thread so that a window keeps running;
+  `python -m robots_gym.chat` talks to the stub robot in the terminal.
+- `examples/clean.py --operator script|human` runs either, in the terminal or with `--view` beside the viewer, which
+  shows what was said, the task and the robot's last reply.
+- In 3000 exams the stub robot understood every sentence of the script, and a list of sentences that it never says is
+  in `tests/test_language.py`. Not understood yet: "the second drawer", "the big one", times ("in five minutes") and
+  anything without a verb that isn't an answer, a correction or "mugs in the sink".
+
+### Cleaning on spoken tasks
+The humanoid with hands cleans a room as an operator asks, with a rule and no training (ADR 0032 in the root
+repository). It is a first version: most tasks end in a report of what it can't do.
+
+- `WorldConfig(clean=True)` (with `HUMANOID`, `hands=True`, `furnished=True`) is a room to clean. With `room_type`
+  it is a room from a recipe; without, a simple one with tables, a shelf, a toy box, a bin, a cupboard with a door,
+  a chest of drawers and `dirt_specks` specks of dirt (100 000). Either has a bench by a wall with a cordless stick
+  vacuum (1.5 kg, 50 air watts, 20 minutes, a 0.6 m wand with the engine's `Nozzle`) and a microfibre cloth (the
+  engine's `Wiper`). The humanoid doesn't climb there, so that the edges of furniture don't look like steps to it.
+- `signals["true_room"]` (only with `clean`) has one dict per simulation with the truth: `robot_at`, `robot_turn`,
+  `touches`, `fixtures`, `free` (the floor clear of furniture, 5 cm cells), `things` (with their `home`), `moving`
+  (doors and drawers with `handle`, `state`, `open` and `force_n`), `vacuum`, `cloth`, `dirt`, and `view`, what
+  `GeneratedRoom.read` takes, in a room from a recipe.
+- `robots_gym.clean.CleanRule(config)` is a `Robot` for `Conversation`: `bind(room)`, then `hear` and `work` when
+  `ready`, and call it with the signals for the action of the first simulation. It picks things of 3.5 to 9.8 cm
+  across and up to 0.9 kg from 0.12 to 0.90 m high, puts them where they belong or where it is told, and opens and
+  closes doors and drawers by the handle. Each skill checks the grip with `hand_width_m` and `hand_load_nm` and
+  tries again or reports. It answers `cant_reach` for the floor (that needs kneeling), `need_help` for clothes,
+  wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
+- `robots_gym.reach`: `Arms(config)` with `grip(angles)` and `solve(side, at, points, across)` (the arms'
+  kinematics, from `SimConfig.hand_grip` and `hand_limits_rad`), and `Floor(true_room["free"])` with
+  `path(start, goal, radius)`.
+- `Cleaning(operator=None, seed=0)` is a task and policy at once for `view`: the operator (scripted by default)
+  talks whenever the robot is free, and the caption shows it. `clean_room(world, seed)` does the same without a
+  window and returns an `Outcome` with the score, records, whether it fell, damage and time.
+- `examples/clean_room.py [type] [seed] [--operator human|script]` shows it; `--exam 20` cleans 20 rooms.
+
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
 `wheel_counts` (left, right) and `goal` (x, z) 2, or 3 (left, back, right) with omni wheels, and `ranges_m` has one column per range sensor, in the
@@ -339,7 +436,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
-| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide) |
+| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide), `true_feet_m` (the middle of each sole of the humanoid, left then right, 6 wide) |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
