@@ -379,7 +379,13 @@ repository). It is a first version: most tasks end in a report of what it can't 
   it is a room from a recipe; without, a simple one with tables, a shelf, a toy box, a bin, a cupboard with a door,
   a chest of drawers and `dirt_specks` specks of dirt (100 000). Either has a bench by a wall with a cordless stick
   vacuum (1.5 kg, 50 air watts, 20 minutes, a 0.6 m wand with the engine's `Nozzle`) and a microfibre cloth (the
-  engine's `Wiper`). The humanoid doesn't climb there, so that the edges of furniture don't look like steps to it.
+  engine's `Wiper`). The humanoid doesn't climb there, so that the edges of furniture don't look like steps to it,
+  and while the operator holds its arms (action number 8 above 0) its joints may give their peak torque.
+- `WorldConfig(clean=True, rig=...)` (without `room_type`) bolts the humanoid's trunk where it would stand, to try
+  its hands without its walk: `rig="mug_ace"` (any object's id) puts that thing on a table 0.55 m wide and 0.4 to
+  0.78 m high, 10 to 20 cm in from the edge, which is 0.31 m ahead of the robot's middle; `"cloth"` and `"vacuum"`
+  put the bench with the tools before it (with crumbs on the bench); `"door"` a cupboard with its door open 0.55 m ahead and
+  `"drawer"` a dresser with a drawer out, its front 0.36 m ahead.
 - `signals["true_room"]` (only with `clean`) has one dict per simulation with the truth: `robot_at`, `robot_turn`,
   `touches`, `fixtures`, `free` (the floor clear of furniture, 5 cm cells), `things` (with their `home`), `moving`
   (doors and drawers with `handle`, `state`, `open` and `force_n`), `vacuum`, `cloth`, `dirt`, and `view`, what

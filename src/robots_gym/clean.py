@@ -14,6 +14,7 @@ from typing import Any, cast
 import numpy as np
 
 from robots_gym._sim import SimConfig
+from robots_gym.grasp import FIXED_PAD_M, PAD_HALF_M, UP, Box, Grasp, Grip, box, grasps
 from robots_gym.language import Dialogue, Reply, Said
 from robots_gym.operator import Conversation, ScriptedOperator
 from robots_gym.reach import Arms, Floor, Vec, ahead_of, heading, rotate, wrap
@@ -27,6 +28,8 @@ RIGHT, LEFT = 1, 0
 DEBUG = False
 TURN_WEIGHT = 0.01
 """How much the way the fingers point counts against where the hand is, in its kinematics."""
+MARGIN_RAD = 0.2
+"""How far its kinematics keep the arms' joints from their limits, where they can."""
 WALK_M = 0.42
 """Free floor around its middle while it walks: its hands hang 0.35 m to each side."""
 STAND_M = 0.56
@@ -111,6 +114,8 @@ class CleanRule:
         self.edge: Array | None = None
         self.phase = ""
         """What it is doing now, in a few words."""
+        self.grasp = ""
+        """How it holds what it carries."""
 
     def bind(self, view: RoomView) -> None:
         """The room as the operator and the robot's understanding of words see it."""
@@ -183,6 +188,7 @@ class CleanRule:
         self.pending = reply
         self._job = None
         self.carrying = None
+        self.arms.either_way = True
         self.edge = None
 
     def _count(self, task: Task) -> int:
@@ -403,11 +409,165 @@ class CleanRule:
                     return side, b
         return None
 
-    def _off(self, side: int, at: Array, points: Array, step_in: float = 0.0) -> float:
+    def _off(
+        self,
+        side: int,
+        at: Array,
+        points: Array,
+        step_in: float = 0.0,
+        across: Array | None = None,
+    ) -> float:
         """How near a hand gets there, after stepping `step_in` ahead."""
-        local_at, local_points, local_across = self._to_trunk(at, points)
+        local_at, local_points, local_across = self._to_trunk(at, points, across)
         local_at[2] += step_in
-        return self.arms.solve(side, local_at, local_points, local_across, None, TURN_WEIGHT)[1]
+        return self.arms.solve(
+            side, local_at, local_points, local_across, None, TURN_WEIGHT, MARGIN_RAD
+        )[1]
+
+    def _take(self, id: str, what: str) -> Generator[Array, None, int | None]:
+        """Takes hold of it where it stands, by its shape (`grasp.grasps`), without walking; returns
+        the hand that holds it, or `None` for both."""
+        thing = self._thing(id)
+        tried = []
+        for level in grasps(thing, self.room["robot_at"], self._ahead()):
+            way = self._tilted(level, box(thing))
+            if way is None:
+                tried.append(f"{level.how}: too high to hold so low")
+                continue
+            # Under a lip the fixed jaw goes below and the moving one presses from above.
+            self.arms.either_way = way.how != "lip"
+            hands = self._hands_for(way)
+            if hands is None:
+                tried.append(f"{way.how}: out of reach")
+                continue
+            bottom = box(self._thing(id)).bottom
+            ok = yield from self._grip(way, hands)
+            if ok:
+                # Up and a little in toward the body.
+                lift = way.lift - self._ahead() * 0.03
+                for side, grip in zip(hands, way.grips, strict=True):
+                    yield from self._reach(
+                        side, grip.at + lift, grip.points, 1.5, across=grip.across, near=0.05
+                    )
+                yield from self._settle(1.0)
+                if box(self._thing(id)).bottom > bottom + 0.5 * float(way.lift[1]):
+                    self.carrying = id
+                    self.grasp = way.how
+                    return hands[0] if len(hands) == 1 else None
+                tried.append(f"{way.how}: slipped")
+            else:
+                tried.append(f"{way.how}: missed")
+            for side in hands:
+                self.open[side] = 1.0
+            yield from self._settle(0.5)
+            for side in hands:
+                yield from self._up_and_away(side)
+            thing = self._thing(id)
+        if not tried:
+            raise Failed(Said.NEED_HELP, f"I can't hold {what}")
+        raise Failed(Said.NEED_HELP, f"I can't hold {what} ({'; '.join(tried)})")
+
+    def _tilted(self, way: Grasp, b: Box) -> Grasp | None:
+        """With its fingers tilted up as high hands need them, 25° at 0.3 m above the trunk's
+        origin: then its palm hangs lower than the grip and the grip must be higher."""
+        grips = []
+        for g in way.grips:
+            if abs(float(g.points[1])) > 0.5:
+                grips.append(g)
+                continue
+            local_at, _, _ = self._to_trunk(g.at, g.points)
+            tilt = math.radians(25.0) * float(np.clip((local_at[1] - 0.1) / 0.2, 0.0, 1.0))
+            level = g.points * np.array([1.0, 0.0, 1.0])
+            level /= max(float(np.linalg.norm(level)), 1e-6)
+            points = level * math.cos(tilt) + UP * math.sin(tilt)
+            lowest = b.bottom + PAD_HALF_M + 0.09 * math.sin(tilt)
+            if way.how == "lip" or lowest <= g.at[1]:
+                grips.append(replace(g, points=points))
+                continue
+            if lowest > b.bottom + b.height - 0.01:
+                return None
+            lift = UP * (lowest - g.at[1])
+            grips.append(replace(g, at=g.at + lift, points=points, before=g.before + lift))
+        return replace(way, grips=grips)
+
+    def _hands_for(self, way: Grasp) -> list[int] | None:
+        """Which hand does each grip, if they can get there and to the points before."""
+        if len(way.grips) == 2:
+            right = self._right()
+            rightmost = max((0, 1), key=lambda i: float(way.grips[i].at[[0, 2]] @ right))
+            hands = [RIGHT if i == rightmost else LEFT for i in range(2)]
+            options = [hands]
+        else:
+            g = way.grips[0]
+            lateral = float((g.at - np.array(self.room["robot_at"]))[[0, 2]] @ self._right())
+            near = [RIGHT, LEFT] if lateral >= 0 else [LEFT, RIGHT]
+            options = [[s] for s in (near if way.side is None else [way.side])]
+        for hands in options:
+            if all(
+                self._off(s, g.at, g.points, across=g.across) < 0.015
+                and self._off(s, g.before, g.points, across=g.across) < 0.03
+                for s, g in zip(hands, way.grips, strict=True)
+            ):
+                return hands
+        return None
+
+    def _grip(self, way: Grasp, hands: list[int]) -> Generator[Array, None, bool]:
+        """Brings the hands to the points before, then onto the grip, and closes them."""
+        for side in (LEFT, RIGHT):
+            if side not in hands:
+                yield from self._lower(side)
+        for side, g in zip(hands, way.grips, strict=True):
+            self.open[side] = -1.0 if way.how == "two hands" else 1.0
+            if self._hanging(side):
+                yield from self._over(side, g)
+            ok = yield from self._reach(
+                side, g.before, g.points, 2.5, near=0.04, across=g.across, servo=True
+            )
+            if not ok:
+                return False
+        for side, g in zip(hands, way.grips, strict=True):
+            ok = yield from self._reach(side, g.at, g.points, 2.0, across=g.across, servo=True)
+            if not ok and way.how != "two hands":
+                return False
+        if way.how == "two hands":
+            # Squeezed: each hand told 2.5 cm further in than the side it meets.
+            middle = (way.grips[0].at + way.grips[1].at) / 2
+            for side, g in zip(hands, way.grips, strict=True):
+                inward = middle - g.at
+                inward[1] = 0.0
+                inward /= max(float(np.linalg.norm(inward)), 1e-6)
+                yield from self._reach(
+                    side, g.at + inward * 0.025, g.points, 0.6, settle=False, across=g.across
+                )
+            yield from self._settle(0.6)
+            return True
+        for side in hands:
+            self.open[side] = -1.0
+        yield from self._settle(0.8)
+        return all(self._holding(s, thin=g.thin) for s, g in zip(hands, way.grips, strict=True))
+
+    def _over(self, side: int, grip: Grip) -> Step:
+        """Raises a hanging arm beside the furniture to the height of the point before: its hands
+        reach table height only 0.4 m ahead or more, beyond the edge when it stands close."""
+        local_at, local_points, local_across = self._to_trunk(grip.before, grip.points, grip.across)
+        outside = 0.37 if side == RIGHT else -0.37
+        beside = np.array([outside, local_at[1] + 0.12, -0.4])
+        q, _ = self.arms.solve(
+            side, beside, local_points, local_across, None, TURN_WEIGHT, MARGIN_RAD
+        )
+        yield from self._move(side, q)
+        yield from self._settle(0.5)
+        yield from self._reach(side, grip.before + UP * 0.12, grip.points, 1.0, across=grip.across)
+
+    def _up_and_away(self, side: int) -> Step:
+        """Opens, rises and comes back toward the body, then hangs."""
+        if self._hanging(side):
+            return
+        at = self._grip_world(side, told=True)
+        yield from self._reach(
+            side, at + UP * 0.08 - self._ahead() * 0.05, self._ahead(), 1.0, settle=False
+        )
+        yield from self._lower(side)
 
     def _right(self) -> Array:
         h = self._heading()
@@ -520,20 +680,43 @@ class CleanRule:
         yield from self._back_off()
 
     def _push(self, part: dict, what: str) -> Step:
-        """Pushes the front shut with the closed hand."""
+        """Walks up and pushes the front shut."""
         handle = np.array(part["handle"])
         side = yield from self._approach(
             handle[[0, 2]], part["on"], what, reach_m=REACH_M, outer=part
         )
+        side = self._push_side(part, side)
+        yield from self._shut(part, side)
+        yield from self._back_off()
+
+    def _shut(self, part: dict, side: int) -> Step:
+        """Pushes a front shut with the closed hand: a drawer's front with the fingertips, a door's
+        leaf near its free edge with the side of the hand. Below the handle, so that the hand
+        doesn't hook it."""
         self.open[side] = -1.0
         last, still = math.inf, 0
-        for _ in range(int(10.0 / 0.25)):
+        switched = False
+        for _ in range(int(12.0 / 0.25)):
             part = self._moving(part["id"])
             if not part["open"] and part["state"] < 0.02:
                 break
-            face = self._push_point(part)
-            out = np.array(part["out"])
-            ok = yield from self._reach(side, face - out * 0.06, -out, 0.25, settle=False)
+            at, points, across = self._push_pose(part)
+            if self._hanging(side):
+                # In front of the face first, outside the wedge that a door's leaf sweeps, or
+                # above, when the front is too near for the hand to get before it.
+                out = np.array(part["out"])
+                before = at + out * 0.14
+                if self._off(side, before, points, across=across) > 0.03:
+                    before = at + out * 0.05 + UP * 0.12
+                yield from self._over(side, Grip(at, points, across, before))
+                yield from self._reach(side, before, points, 1.0, across=across)
+            ok = yield from self._reach(side, at, points, 0.25, settle=False, across=across)
+            if not ok and not switched:
+                # Its arm got as far as it goes: the other one goes on, from the front.
+                yield from self._lower(side)
+                side, switched = 1 - side, True
+                self.open[side] = -1.0
+                continue
             if not ok:
                 break
             # Its arm alone is weak; when the front doesn't give, the robot leans in with a small
@@ -545,23 +728,173 @@ class CleanRule:
                     yield self.rest(0.3)
                 yield from self._settle(1.0)
                 still = 0
+        # Down, then back: the hand comes away below the handle instead of hooking it.
+        part = self._moving(part["id"])
+        out = np.array(part["out"])
+        at = self._grip_world(side, told=True)
+        yield from self._reach(side, at - UP * 0.06, -out, 0.6, settle=False)
+        yield from self._reach(side, at - UP * 0.06 + out * 0.1, -out, 0.8, settle=False)
         self.open[side] = 1.0
         yield from self._lower(side)
-        yield from self._back_off()
 
-    def _push_point(self, part: dict) -> Array:
-        """On the front below the handle, so that the hand doesn't hook it."""
-        return np.array(part["handle"]) - (0.0, 0.04, 0.0)
+    def _push_side(self, part: dict, nearer: int) -> int:
+        """A door's leaf is pushed from the side its face looks to, with the hand of that side."""
+        if part["slides"]:
+            return nearer
+        across = float(np.array(part["out"])[[0, 2]] @ self._right())
+        if abs(across) < 0.2:
+            return nearer
+        return RIGHT if across > 0 else LEFT
+
+    def _push_pose(self, part: dict) -> tuple[Array, Array, Array | None]:
+        """Where the hand goes to push it, where its fingers point, and the way its jaw closes."""
+        handle = np.array(part["handle"])
+        out = np.array(part["out"])
+        low = handle - (0.0, 0.05, 0.0)
+        if part["slides"]:
+            # The fingertips stand 5 cm past the middle of the grip: aim 4 cm beyond the front.
+            return low - out * 0.09, -out, None
+        hinge = np.array(part["hinge"])
+        leaf = (handle - hinge) * np.array([1.0, 0.0, 1.0])
+        length = float(np.linalg.norm(leaf))
+        leaf /= max(length, 1e-6)
+        near_edge = hinge + leaf * (length - 0.02)
+        near_edge[1] = low[1]
+        points = -leaf + self._ahead()
+        points /= max(float(np.linalg.norm(points)), 1e-6)
+        return near_edge - out * 0.04, points, out
 
     # Wiping and vacuuming
 
     def _wipe(self, id: str, what: str) -> Step:
-        raise Failed(Said.NEED_HELP, f"I can't wipe {what} yet")
-        yield self.rest()
+        """Takes the cloth from the bench, wipes the top in strokes, and puts the cloth back."""
+        f = self._fixture(id)
+        if f is None or not 0.2 < f["top_m"] <= HIGHEST_M:
+            raise Failed(Said.CANT_REACH, what)
+        if not self.room["cloth"]["held"]:
+            cloth = np.array(self.room["cloth"]["at"])
+            side = yield from self._approach(cloth[[0, 2]], self._bench()["id"], "the cloth")
+            side = yield from self._take_cloth()
+        else:
+            side = RIGHT if self._holding(RIGHT, thin=True) else LEFT
+        yield from self._carry_pose(side)
+        middle = np.array([f["at"][0], f["top_m"], f["at"][1]])
+        side = yield from self._approach(middle[[0, 2]], id, what, side)
+        yield from self._wipe_strokes(side, f)
+        yield from self._let_go(side)
+
+    def _bench(self) -> dict:
+        return next(f for f in self.room["fixtures"] if f["cls"] == "bench")
+
+    def _take_cloth(self) -> Generator[Array, None, int]:
+        """Takes the folded cloth by its edge that stands over the front of the bench: the lower
+        jaw under it, the jaw closing up and down."""
+        cloth = self.room["cloth"]
+        at = np.array(cloth["at"])
+        bench = self._bench()
+        front = np.array([math.sin(bench["yaw"]), 0.0, math.cos(bench["yaw"])])
+        size = np.array(cloth["size"], dtype=float)
+        out = sum(
+            abs(float(rotate(cloth["turn"], e) @ front)) * s / 2
+            for e, s in zip(np.eye(3), size, strict=True)
+        )
+        # The jaws end 3.25 cm past the middle of the pads, and the cloth stands out 4 cm: the
+        # middle of the grip at its edge. The fixed jaw's pad, 4 cm below that middle, slides in
+        # just under the cloth, and the moving one presses it down onto it.
+        edge = at + front * out
+        edge[1] = at[1] - size[1] / 2 + FIXED_PAD_M - 0.002
+        grip = Grip(edge, -front, UP.copy(), edge + front * 0.05, thin=True)
+        way = Grasp("lip", [grip], lift=UP * 0.06)
+        # The fixed jaw below the cloth, the moving one pressing from above.
+        self.arms.either_way = False
+        hands = self._hands_for(way)
+        if hands is None:
+            raise Failed(Said.CANT_REACH, "the cloth")
+        for _ in range(2):
+            ok = yield from self._grip(way, hands)
+            if ok:
+                low = float(self.room["cloth"]["at"][1])
+                yield from self._reach(hands[0], grip.at + way.lift, grip.points, 1.0, across=UP)
+                if float(self.room["cloth"]["at"][1]) > low + 0.03:
+                    return hands[0]
+            self.open[hands[0]] = 1.0
+            yield from self._up_and_away(hands[0])
+        raise Failed(Said.NEED_HELP, "the cloth slips from my hand")
+
+    def _wipe_strokes(self, side: int, f: dict) -> Step:
+        """Side to side over the part of the top in reach, in rows 5 cm apart (the pad is 7.5 cm
+        deep), pressing about 1 kPa: lower when the cloth presses less, higher when more."""
+        self.phase = "wiping"
+        ahead = self._ahead()
+        right = np.array([-ahead[2], 0.0, ahead[0]])
+        here = np.array(self.room["robot_at"])
+        top = float(f["top_m"])
+        press = 0.004
+        lateral = 0.15 if side == RIGHT else -0.15
+        for row, depth in enumerate((0.42, 0.47, 0.52)):
+            for k in range(9):
+                across = (k / 8 - 0.5) * 0.24 * (1 if row % 2 == 0 else -1)
+                p = here + ahead * depth + right * (lateral + across)
+                if not _inside(f, p[[0, 2]], -0.05):
+                    continue
+                # The pad stands 1.25 cm below the middle of the grip.
+                p[1] = top + 0.0125 - press
+                yield from self._reach(side, p, ahead, 0.3, settle=False, across=UP)
+                pressure = float(self.room["cloth"]["pressure_pa"])
+                press = float(
+                    np.clip(
+                        press + (0.002 if pressure < 600 else -0.002 if pressure > 1500 else 0),
+                        -0.01,
+                        0.03,
+                    )
+                )
+            yield from self._reach(
+                side,
+                self._grip_world(side, told=True) + UP * 0.03,
+                ahead,
+                0.3,
+                settle=False,
+                across=UP,
+            )
 
     def _vacuum(self, task: Task) -> Step:
         raise Failed(Said.NEED_HELP, "I can't vacuum yet")
         yield self.rest()
+
+    def _take_vacuum(self, side: int) -> Generator[Array, None, int]:
+        """Takes the vacuum leaning on the bench by its wand above the unit: fingers ahead, the jaw
+        closing across, the wand lying in the gap between the jaws."""
+        v = self.room["vacuum"]
+        hold = np.array(v["hold"])
+        ahead = self._ahead()
+        right = np.array([-ahead[2], 0.0, ahead[0]])
+        grip = Grip(hold, ahead.copy(), right, hold - ahead * 0.1, thin=True)
+        way = Grasp("wand", [grip], side=side)
+        hands = self._hands_for(way)
+        if hands is None:
+            raise Failed(Said.CANT_REACH, "the vacuum")
+        ok = yield from self._grip(way, hands)
+        if not ok:
+            self.open[hands[0]] = 1.0
+            yield from self._up_and_away(hands[0])
+            raise Failed(Said.NEED_HELP, "the vacuum slips from my hand")
+        return hands[0]
+
+    def _vacuum_strokes(self, side: int, strokes: int = 6) -> Step:
+        """Pulls the vacuum's top back so that it stands on its head, then pushes and pulls it: the
+        head glides 15 to 25 cm each way."""
+        self.phase = "vacuuming"
+        ahead = self._ahead()
+        start = self._grip_world(side, told=True)
+        back = start - ahead * 0.12 - UP * 0.05
+        yield from self._reach(side, back, ahead, 1.5, across=self._right3())
+        for k in range(strokes):
+            to = back + ahead * (0.1 if k % 2 == 0 else -0.04)
+            yield from self._reach(side, to, ahead, 0.8, settle=False, across=self._right3())
+
+    def _right3(self) -> Array:
+        r = self._right()
+        return np.array([r[0], 0.0, r[1]])
 
     # Moving about
 
@@ -732,6 +1065,8 @@ class CleanRule:
         seconds: float,
         settle: bool = True,
         near: float = 0.03,
+        across: Array | None = None,
+        servo: bool = False,
     ) -> Generator[Array, None, bool]:
         """Moves a hand there, pointing its fingers as near to `points` as it can with the jaw
         closing level; False if it can't get within `near`."""
@@ -751,9 +1086,19 @@ class CleanRule:
             gap = np.asarray(at) - told
             far = float(np.linalg.norm(gap))
             goal = told + gap * min(1.0, 0.03 / max(far, 1e-6))
-            local_at, local_points, local_across = self._to_trunk(goal, points)
+            miss = np.asarray(at) - self._grip_world(side)
+            if servo and far <= 0.03:
+                # Where it is, measured, against where it should be: what the arm's sag and the
+                # kinematics miss, as far as 3 cm.
+                goal = told + np.clip(0.3 * miss, -0.004, 0.004)
+                goal = at + (goal - at) * min(
+                    1.0, 0.03 / max(float(np.linalg.norm(goal - at)), 1e-6)
+                )
+            local_at, local_points, local_across = self._to_trunk(goal, points, across)
             start = self.angles[sl].copy()
-            q, off = self.arms.solve(side, local_at, local_points, local_across, start, TURN_WEIGHT)
+            q, off = self.arms.solve(
+                side, local_at, local_points, local_across, start, TURN_WEIGHT, MARGIN_RAD
+            )
             if off > 0.05 or self.time_s - t0 > seconds + 6.0:
                 return False
             step = np.clip(q - start, -0.08, 0.08)
@@ -768,6 +1113,8 @@ class CleanRule:
             if off > near and self.time_s - arrived > 1.0:
                 return False
             if self.time_s - arrived > seconds or not settle:
+                break
+            if servo and float(np.linalg.norm(miss)) < 0.006:
                 break
             if np.max(np.abs(self._arm_now(side) - q)) < 0.025 and self.time_s - arrived > 0.3:
                 break
@@ -810,10 +1157,11 @@ class CleanRule:
             yield self.rest()
 
     def _hold_up(self, side: int) -> None:
-        """The arms' servos give way under load: tell them more, as far as 0.4 rad."""
+        """The arms' servos give way under load: tell them more, as far as 0.9 rad (9 N·m of their
+        peak)."""
         sl = slice(5 * side, 5 * side + 5)
         self.bias[sl] = np.clip(
-            self.bias[sl] + 0.15 * (self.angles[sl] - self._arm_now(side)), -0.4, 0.4
+            self.bias[sl] + 0.15 * (self.angles[sl] - self._arm_now(side)), -0.9, 0.9
         )
 
     def _hanging(self, side: int) -> bool:
@@ -825,10 +1173,14 @@ class CleanRule:
             return
         sl = slice(5 * side, 5 * side + 5)
         here = self.arms.grip(self.angles)[side]
-        for back in (
-            here[0] + (0.0, 0.04, 0.0),
-            np.array([here[0][0], here[0][1] + 0.04, -LIFT_M + 0.02]),
-        ):
+        backs = [here[0] + (0.0, 0.04, 0.0)]
+        if self.edge is not None and self._edge_ahead() < LIFT_M + 0.08:
+            # Too near the edge to come down in front of it: out beside it first.
+            outside = 0.37 if side == RIGHT else -0.37
+            backs.append(np.array([outside, here[0][1] + 0.04, -0.4]))
+        else:
+            backs.append(np.array([here[0][0], here[0][1] + 0.04, -LIFT_M + 0.02]))
+        for back in backs:
             q, _ = self.arms.solve(
                 side, back, here[1], here[2], self.angles[sl].copy(), TURN_WEIGHT
             )
@@ -879,11 +1231,16 @@ class CleanRule:
         a = ahead_of(self._heading())
         return np.array([a[0], 0.0, a[1]])
 
-    def _to_trunk(self, at: Array, points: Array) -> tuple[Array, Array, Array]:
+    def _to_trunk(
+        self, at: Array, points: Array, across: Array | None = None
+    ) -> tuple[Array, Array, Array]:
+        """In the trunk's frame; the jaw closes level unless `across` says otherwise."""
         turn = np.array(self.room["robot_turn"])
         back = turn * np.array([-1, -1, -1, 1])
         local_at = rotate(back, np.asarray(at) - np.array(self.room["robot_at"]))
         local_points = rotate(back, points)
+        if across is not None:
+            return local_at, local_points, rotate(back, across)
         up = rotate(back, (0.0, 1.0, 0.0))
         across = np.cross(local_points, up)
         if np.linalg.norm(across) < 1e-3:

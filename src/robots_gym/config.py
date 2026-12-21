@@ -162,6 +162,11 @@ class WorldConfig:
     comes in `signals["true_room"]`."""
     dirt_specks: int = 100_000
     """Specks of dirt in a room to clean, on its floor and tables."""
+    rig: str | None = None
+    """With `clean`, without `room_type`: the humanoid's trunk bolted where it would stand, to try
+    its hands without its walk. Before it a table with this thing (an object's id, such as
+    `"mug_ace"`) on it, the bench with the tools (`"vacuum"`, `"cloth"`), a cupboard with its door
+    open (`"door"`) or a dresser with a drawer out (`"drawer"`)."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,

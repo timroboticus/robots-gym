@@ -48,6 +48,9 @@ class Arms:
     def __init__(self, config: SimConfig) -> None:
         self.config = config
         self.limits = np.array(config.hand_limits_rad)
+        self.either_way = True
+        """Whether `solve` may close the jaw against `across` too. `across` points from the fixed
+        jaw to the one that moves."""
 
     def grip(self, angles: Vec) -> Array:
         """(2, 3, 3): per hand, the middle between its pads, where its fingers point, and the way
@@ -67,9 +70,12 @@ class Arms:
         across: Vec | None = None,
         start: Vec | None = None,
         turn_weight: float = 0.1,
+        margin: float = 0.0,
     ) -> tuple[Array, float]:
         """Five angles that bring one hand to `at`, pointing as near as it can to `points` with the
-        jaw closing along `across` (either way), and how far from `at` it stays."""
+        jaw closing along `across` (either way), and how far from `at` it stays. With a `margin`,
+        it keeps the joints that far from their limits where it can: a servo at its limit can't be
+        told more to hold up a load."""
         low, high = self.limits[5 * side : 5 * side + 5].T
         starts = [np.asarray(start, dtype=float)] if start is not None else []
         mirror = -np.ones(5) if side else np.ones(5)
@@ -85,8 +91,12 @@ class Arms:
             if want_p is not None:
                 parts.append(turn_weight * (want_p - g[1]))
             if want_a is not None:
-                sign = 1.0 if float(g[2] @ want_a) >= 0 else -1.0
+                sign = 1.0 if float(g[2] @ want_a) >= 0 or not self.either_way else -1.0
                 parts.append(turn_weight * 0.5 * (sign * want_a - g[2]))
+            if margin > 0:
+                parts.append(
+                    0.05 * (np.maximum(low + margin - q, 0) + np.maximum(q - high + margin, 0))
+                )
             return np.concatenate(parts)
 
         for q in starts:
