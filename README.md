@@ -241,7 +241,18 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   asks for a step: ahead and left in numbers 21 and 22 (m), and a turn to the right in 23 (rad); the program doesn't
   step well. `step.bin` steps instead, for as long as number 25 is above 0: the middle of the soles (`true_feet_m`)
   to the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23
-  (what is still to turn). Asked for 5 to 20 cm in any direction, turned by 0.3 rad or not, it ended within 2 cm 50
+  (what is still to turn). How to drive it, as it was practised:
+  1. Hold number 24 between 0 and 0.5 (stand still, arms yours) until `mode` is 5, with 25 at 0.
+  2. Fix the goal once on the floor plan: the middle of `true_feet_m` (or your own estimate of the soles) plus the
+     step, and the way the feet should face.
+  3. Every step after that, give numbers 21 and 22 as that goal from the trunk's origin, ahead and left as the
+     trunk is turned now (`true_position`, `true_heading`), 23 as the turn still to go, to the right (0 for none),
+     and 25 at 1. Nothing else may write numbers 21 to 23 meanwhile, and 24 stays at or below 0.5: a hand's place
+     there makes it step toward the hand. A goal given once in the trunk's frame and not measured again runs away
+     as the trunk moves.
+  4. When the soles are within 2 cm, or after 4 s, set 25 to 0 and keep 24 up for 1 to 2 s while the program
+     takes over.
+  Asked for 5 to 20 cm in any direction, turned by 0.3 rad or not, it ended within 2 cm 50
   times of 50, within 1 cm 38, and 0.02 rad off, without falling (`training`'s `humanoid step`). It only begins
   to stand still once its trunk is upright and still (up above 0.97, turning slower than 0.3 rad/s): begun at once
   after being put down, the program held 12 of 50 leaning, and they fell stepping.
