@@ -204,7 +204,7 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 - Those corrections, getting up, climbing, roaming and running a course are five networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
-  `kneel.bin`). A robot file without such a folder only walks.
+  `kneel.bin`, `step.bin`). A robot file without such a folder only walks.
 - With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns against a printed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
   The action then has 25 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
@@ -216,13 +216,14 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   signals and `joint_temperatures_c` get the two grippers as their last columns. `walker::HOLDING` in `rust/src/walker.rs`
   is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
   the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
-  on. Without `hands`, everything is as before, to the last bit.
-- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s), elbows at 45° in 1 of 20;
-  hanging they don't.
+  on. Without `hands`, everything is as before, but for the walking corrections of `legs.bin` (below).
+- `legs.bin` was practised with arms that an operator moves and up to 0.5 kg in each hand: walking 10 s at 0.4 m/s
+  and stopping, with the elbows at 45° or the forearms held in front, none of 20 fell (with the earlier `legs.bin` 3
+  and 14 of 20 did), and it walks as before without hands.
   Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 1.57 N·m, about 13 to 18 N.
   With the arms hanging it carries a mug of 0.5 kg for 10 s of walking and it slips 1 mm; standing still it holds it for
-  minutes, with the servo at 48 °C after 3. With the elbows at 45° it carries 0.3 kg, but falls with 0.5 kg, and falls
-  when it stops.
+  minutes, with the servo at 48 °C after 3. Before that `legs.bin`, with the elbows at 45° it carried 0.3 kg, but
+  fell with 0.5 kg, and when it stopped; the mug hasn't been tried again.
   With hands it gets up with a network of its own, `getup-hands.bin`.
 - **Kneeling** (`hands=True`): numbers 20 to 23 of the action are whether to kneel (above 0) and where the
   hand should go from the origin of the trunk: ahead and left as the trunk is turned (not tilted), and up, in metres. The hand
@@ -238,8 +239,11 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   down: the hand on that side of the feet, the arm worked out every step from where the trunk is. At 1 it may also bend
   its knees, lean and turn its trunk toward the place, as far as its legs' motors hold it for long. Number 25 going above 0
   asks for a step: ahead and left in numbers 21 and 22 (m), and a turn to the right in 23 (rad); the program doesn't
-  step well. With `step.bin` a network steps instead, for as long as number 25 is above 0: the middle of the feet to
-  the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23.
+  step well. `step.bin` steps instead, for as long as number 25 is above 0: the middle of the soles (`true_feet_m`)
+  to the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23
+  (what is still to turn). Asked for 5 to 20 cm in any direction, turned by 0.3 rad or not, it ended within 2 cm 50
+  times of 50, within 1 cm 38, and 0.02 rad off, without falling (`training`'s `humanoid step`). Let it settle after
+  it is put down before it stands still: begun at once, the program held 12 of 50 leaning, and they fell stepping.
   At 0 or below it walks again once it stands still. It reaches within 2 cm of 12 of 40 places 0.3 to 0.7 m ahead of
   the trunk and 0.45 to 0.9 m high upright, 16 leaning, without falling; `training`'s `humanoid reach` exam measures it.
 - It can't see behind itself or anything nearer than 0.3 m.
@@ -438,7 +442,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
-| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide) |
+| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide), `true_feet_m` (the middle of each sole of the humanoid, left then right, 6 wide) |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
