@@ -99,6 +99,9 @@ pub const HOLDING: [f32; 10] = [
     0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
 ];
 
+/// Arms held further than this from hanging, in any joint, walk with `legs-carry.bin`.
+const CARRY_RAD: f32 = 0.3;
+
 /// How upright (the trunk's up) and how still it must be before it stands still with the program.
 const SETTLED_UP: f32 = 0.995;
 const SETTLED_RAD_S: f32 = 0.3;
@@ -291,6 +294,8 @@ struct Extras {
     kneel: Option<Network>,
     /// Stepping to a place while standing, with `step.bin`, trained by `step.py`.
     step: Option<Network>,
+    /// With hands, walking while the operator holds the arms away from hanging, with `legs-carry.bin`.
+    carry: Option<Network>,
 }
 
 #[derive(Clone)]
@@ -435,7 +440,7 @@ impl Walker {
     pub fn macs(&self) -> f64 {
         let macs = |network: &Option<Network>| network.as_ref().map_or(0.0, Network::macs);
         let pilot = macs(&self.extras.pilot).max(macs(&self.extras.course));
-        let walking = self.network.macs() + macs(&self.extras.legs);
+        let walking = self.network.macs() + macs(&self.extras.legs).max(macs(&self.extras.carry));
         let getup = self.extras.getup.as_ref().map_or(0.0, Network::macs);
         let stairs = self.extras.stairs.as_ref().map_or(0.0, Network::macs);
         let kneel = macs(&self.extras.kneel).max(macs(&self.extras.step));
@@ -692,6 +697,11 @@ pub fn load(
             pilot: trained("pilot.bin", PILOT_FRAMES * PILOT_ROW, 4)?,
             course: trained("course.bin", COURSE_INPUTS, 4)?,
             legs: trained("legs.bin", FRAMES * (9 + 3 * count), count)?,
+            carry: if hands.is_empty() {
+                None
+            } else {
+                trained("legs-carry.bin", FRAMES * (9 + 3 * count), count)?
+            },
             kneel: if hands.is_empty() {
                 None
             } else {
@@ -1077,7 +1087,16 @@ impl Walker {
 
     fn walk(&mut self, wish: [f32; 3], body: &Body) {
         // The pilot that roams learned with the designers' policy alone.
-        let legs = self.extras.legs.as_ref().filter(|_| !self.roams);
+        let carrying = self.arm_setpoint.as_ref().is_some_and(|arms| {
+            let mut joints = arms.iter().zip(&self.arm_joints);
+            joints.any(|(a, &j)| (a - self.joints[j].start).abs() > CARRY_RAD)
+        });
+        let legs = if carrying && self.extras.carry.is_some() {
+            self.extras.carry.as_ref()
+        } else {
+            self.extras.legs.as_ref()
+        };
+        let legs = legs.filter(|_| !self.roams);
         let full = if legs.is_some() { LEGS_FULL } else { FULL };
         let [mut ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * full[i]);
         if legs.is_none() && right_turn.abs() > 0.1 && ahead.abs() < TURNING_MPS {
