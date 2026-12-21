@@ -210,9 +210,9 @@
                     (position_m: (0.044, 0.02, 0), shape: Box((0.048, 0.004, 0.024)), made_of: "aluminium-6061"),
                     (position_m: (0.066, 0.008, 0), shape: Box((0.004, 0.028, 0.024)), made_of: "aluminium-6061"),
                     (position_m: (0, -0.079, -0.016), shape: Box((0.02, 0.132, 0.006)), made_of: "abs", fill: 0.6, touches_parent: true),
-                    // A TPU cap on its tip, on which the moving jaw stops before its limit, so that what presses it shut goes
-                    // into the tips and not into the hinge.
-                    (position_m: (0, -0.1335, -0.0105), shape: Box((0.02, 0.023, 0.005)), made_of: "tpu", touches_parent: true),
+                    // A TPU cap on its tip, as high as the pad, on which the moving jaw stops before its limit, so that what
+                    // presses it shut goes into the tips and not into the hinge.
+                    (position_m: (0, -0.1335, -0.012), shape: Box((0.02, 0.023, 0.002)), made_of: "tpu", touches_parent: true),
                     (position_m: (0, -0.0875, -0.012), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     // The cable along the forearm.
                     (position_m: (0.022, 0.119, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.1), made_of: "pvc",
@@ -254,9 +254,9 @@
                     (position_m: (0.044, 0.02, 0), shape: Box((0.048, 0.004, 0.024)), made_of: "aluminium-6061"),
                     (position_m: (0.066, 0.008, 0), shape: Box((0.004, 0.028, 0.024)), made_of: "aluminium-6061"),
                     (position_m: (0, -0.079, 0.016), shape: Box((0.02, 0.132, 0.006)), made_of: "abs", fill: 0.6, touches_parent: true),
-                    // A TPU cap on its tip, on which the moving jaw stops before its limit, so that what presses it shut goes
-                    // into the tips and not into the hinge.
-                    (position_m: (0, -0.1335, 0.0105), shape: Box((0.02, 0.023, 0.005)), made_of: "tpu", touches_parent: true),
+                    // A TPU cap on its tip, as high as the pad, on which the moving jaw stops before its limit, so that what
+                    // presses it shut goes into the tips and not into the hinge.
+                    (position_m: (0, -0.1335, 0.012), shape: Box((0.02, 0.023, 0.002)), made_of: "tpu", touches_parent: true),
                     (position_m: (0, -0.0875, 0.012), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     // The cable along the forearm.
                     (position_m: (0.022, 0.119, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.1), made_of: "pvc",
