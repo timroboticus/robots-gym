@@ -242,8 +242,9 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   step well. `step.bin` steps instead, for as long as number 25 is above 0: the middle of the soles (`true_feet_m`)
   to the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23
   (what is still to turn). Asked for 5 to 20 cm in any direction, turned by 0.3 rad or not, it ended within 2 cm 50
-  times of 50, within 1 cm 38, and 0.02 rad off, without falling (`training`'s `humanoid step`). Let it settle after
-  it is put down before it stands still: begun at once, the program held 12 of 50 leaning, and they fell stepping.
+  times of 50, within 1 cm 38, and 0.02 rad off, without falling (`training`'s `humanoid step`). It only begins
+  to stand still once its trunk is upright and still (up above 0.995, turning slower than 0.3 rad/s): begun at once
+  after being put down, the program held 12 of 50 leaning, and they fell stepping.
   At 0 or below it walks again once it stands still. It reaches within 2 cm of 12 of 40 places 0.3 to 0.7 m ahead of
   the trunk and 0.45 to 0.9 m high upright, 16 leaning, without falling; `training`'s `humanoid reach` exam measures it.
 - It can't see behind itself or anything nearer than 0.3 m.

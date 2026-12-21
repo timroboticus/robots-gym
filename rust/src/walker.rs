@@ -99,6 +99,10 @@ pub const HOLDING: [f32; 10] = [
     0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
 ];
 
+/// How upright (the trunk's up) and how still it must be before it stands still with the program.
+const SETTLED_UP: f32 = 0.995;
+const SETTLED_RAD_S: f32 = 0.3;
+
 /// What a design adds for `hands=True`: grippers, with what turns, feeds and joins them.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Hands {
@@ -876,7 +880,13 @@ impl Walker {
             {
                 self.switch(Mode::Kneeling, now)
             }
-            Mode::Walking if self.stance_wish[0] > 0.0 && self.stance.is_some() => {
+            // Only once it stands upright and still: the program holds the feet and the trunk as it finds them.
+            Mode::Walking
+                if self.stance_wish[0] > 0.0
+                    && self.stance.is_some()
+                    && body.up[2] > SETTLED_UP
+                    && body.gyro.iter().all(|w| w.abs() < SETTLED_RAD_S) =>
+            {
                 self.switch(Mode::Standing, now)
             }
             Mode::Walking if self.step_seen_s == now && self.extras.stairs.is_some() => {
