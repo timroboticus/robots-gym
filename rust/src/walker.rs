@@ -103,7 +103,7 @@ pub const HOLDING: [f32; 10] = [
 const CARRY_RAD: f32 = 0.3;
 
 /// How upright (the trunk's up) and how still it must be before it stands still with the program.
-const SETTLED_UP: f32 = 0.995;
+const SETTLED_UP: f32 = 0.97;
 const SETTLED_RAD_S: f32 = 0.3;
 
 /// What a design adds for `hands=True`: grippers, with what turns, feeds and joins them.
