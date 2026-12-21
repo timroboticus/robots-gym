@@ -442,6 +442,24 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         },
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
+    // Of a robot on legs with `hands=True`: between the middles of the pads of each gripper, left then right, in the
+    // frame of `true_position`.
+    (
+        "true_hands_m",
+        |config| 3 * config.machine.hands().len(),
+        |r, out| {
+            let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
+            let at = |(link, at): &(String, Vec3)| {
+                let link = bodies?.get(link)?;
+                Some(r.world.get::<Transform>(*link)?.transform_point(*at))
+            };
+            for (out, hand) in out.chunks_mut(3).zip(r.config.machine.hands()) {
+                let [fixed, moving] = &hand.pads;
+                let middle = at(fixed).zip(at(moving)).map(|(a, b)| (a + b) / 2.0);
+                middle.unwrap_or(Vec3::NAN).write_to_slice(out);
+            }
+        },
+    ),
     ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),
     // Along x and z, gusts included.
     (

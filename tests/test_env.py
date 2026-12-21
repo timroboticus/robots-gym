@@ -312,14 +312,16 @@ def test_humanoid_turns_its_head() -> None:
 def test_humanoid_opens_and_closes_its_hands() -> None:
     world = WorldConfig(robot=HUMANOID, obstacles=0, picture_px=None, hands=True)
     config = world.build()
-    assert config.action_size == 19
+    assert config.action_size == 23
     sim = VecSim(config, [1, 1])
-    action = np.zeros((2, 19), np.float32)
+    action = np.zeros((2, 23), np.float32)
     action[:, 6:8] = [[1, 1], [-1, -1]]
     for _ in range(world.control_hz):
         sim.step(action)
     width = sim.signals()["hand_width_m"]
     assert np.all(width[0] > 0.09) and np.all(width[1] < 0.02)
+    hands = sim.signals()["true_hands_m"].reshape(2, 2, 3)
+    assert np.all((hands[..., 1] > 0.1) & (hands[..., 1] < 0.4)), "they hang by its sides"
 
 
 @pytest.mark.skipif(

@@ -151,7 +151,7 @@ class CleanRule:
         return reply
 
     def __call__(self, signals: dict) -> Array:
-        """The action of the first simulation, (19,)."""
+        """The action of the first simulation."""
         self.signals = {k: v[0] for k, v in signals.items() if k != "true_room"}
         self.room = signals["true_room"][0]
         self.time_s = float(self.signals["time_s"][0])

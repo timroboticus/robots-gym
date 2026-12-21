@@ -228,7 +228,8 @@ fn hold_by_hand(keys: &ButtonInput<KeyCode>, by_hand: &mut ByHand, action: &mut 
     action[..3].copy_from_slice(&[open(left), open(right), open(arms)]);
     // Upper arms down and forearms ahead, with the jaws closing across, as if carrying something.
     if arms {
-        action[3..].copy_from_slice(&crate::walker::HOLDING);
+        let holding = &crate::walker::HOLDING;
+        action[3..3 + holding.len()].copy_from_slice(holding);
     }
 }
 
