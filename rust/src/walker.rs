@@ -1211,8 +1211,10 @@ impl Walker {
         // A network steps for as long as the operator holds the number up; the program starts anew after it.
         if let Some(network) = &self.extras.step {
             if step > 0.0 {
+                // It begins as it practised, without what the program last did.
                 if !self.stepped {
                     self.frames.clear();
+                    self.last_action.iter_mut().for_each(|a| *a = 0.0);
                 }
                 self.stepped = true;
                 stance.idle();

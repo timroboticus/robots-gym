@@ -204,7 +204,7 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 - Those corrections, getting up, climbing, roaming and running a course are five networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
-  `kneel.bin`). A robot file without such a folder only walks.
+  `kneel.bin`, `step.bin`). A robot file without such a folder only walks.
 - With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns against a printed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
   The action then has 25 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
@@ -239,8 +239,11 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   down: the hand on that side of the feet, the arm worked out every step from where the trunk is. At 1 it may also bend
   its knees, lean and turn its trunk toward the place, as far as its legs' motors hold it for long. Number 25 going above 0
   asks for a step: ahead and left in numbers 21 and 22 (m), and a turn to the right in 23 (rad); the program doesn't
-  step well. With `step.bin` a network steps instead, for as long as number 25 is above 0: the middle of the feet to
-  the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23.
+  step well. `step.bin` steps instead, for as long as number 25 is above 0: the middle of the soles (`true_feet_m`)
+  to the place in numbers 21 and 22 (from the trunk's origin, measured again every step), turned right by number 23
+  (what is still to turn). Asked for 5 to 20 cm in any direction, turned by 0.3 rad or not, it ended within 2 cm 50
+  times of 50, within 1 cm 38, and 0.02 rad off, without falling (`training`'s `humanoid step`). Let it settle after
+  it is put down before it stands still: begun at once, the program held 12 of 50 leaning, and they fell stepping.
   At 0 or below it walks again once it stands still. It reaches within 2 cm of 12 of 40 places 0.3 to 0.7 m ahead of
   the trunk and 0.45 to 0.9 m high upright, 16 leaning, without falling; `training`'s `humanoid reach` exam measures it.
 - It can't see behind itself or anything nearer than 0.3 m.
