@@ -856,13 +856,15 @@ class CleanRule:
             raise Failed(Said.CANT_REACH, what)
         if not self.room["cloth"]["held"]:
             cloth = np.array(self.room["cloth"]["at"])
-            side = yield from self._approach(cloth[[0, 2]], self._bench()["id"], "the cloth")
+            yield from self._approach(cloth[[0, 2]], self._bench()["id"], "the cloth")
+            yield from self._step_in(cloth)
             side = yield from self._take_cloth()
         else:
             side = RIGHT if self._holding(RIGHT, thin=True) else LEFT
         yield from self._carry_pose(side)
         middle = np.array([f["at"][0], f["top_m"], f["at"][1]])
         side = yield from self._approach(middle[[0, 2]], id, what, side)
+        yield from self._step_in(middle)
         yield from self._wipe_strokes(side, f)
         yield from self._let_go(side)
 
