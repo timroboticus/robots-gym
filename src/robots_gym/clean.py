@@ -125,6 +125,8 @@ class CleanRule:
         """Where the hand should go while it kneels (`kneel.bin`)."""
         self.stand_at: Array | None = None
         """Where the hand should go, pointing down, while it stands still (mode 5)."""
+        self.step_to: Array | None = None
+        """Where the middle of its soles should go in a step (`step.bin`), on the floor plan."""
         self.from_above = False
         """Whether to try standing still with the hand pointing down when a grasp is out of reach.
         Off: in 20 rooms it got nothing so and fell in 3."""
@@ -1091,9 +1093,38 @@ class CleanRule:
                 far = min(far, self._edge_ahead() - (STAND_M - STEP_IN_M))
             if -0.05 < far < 0.1:
                 return
+            if self.config.action_size > STAND_AT + 1:
+                yield from self._step(far)
+                return
             for _ in range(1 if far > 0 else 3):
                 yield self.rest(0.25 if far > 0 else -0.5)
             yield from self._settle(1.5)
+
+    def _step(self, ahead_m: float) -> Step:
+        """Stands still, then a measured step ahead (`step.bin`): within 2 cm, where its walk
+        moves it 2 to 16 cm."""
+        self.phase = "stepping"
+        heading = self._heading()
+        t0 = self.time_s
+        while self.time_s - t0 < 1.0:
+            action = self.rest()
+            action[STAND_AT] = 0.4
+            yield action
+        goal = self._feet() + ahead_of(heading) * ahead_m
+        self.step_to = goal
+        t0 = self.time_s
+        while self.time_s - t0 < 4.0 and np.linalg.norm(self._feet() - goal) > 0.02:
+            yield self.rest()
+        self.step_to = None
+        t0 = self.time_s
+        while self.time_s - t0 < 1.0:
+            action = self.rest()
+            action[STAND_AT] = 0.4
+            yield action
+        yield from self._settle(0.5)
+
+    def _feet(self) -> Array:
+        return np.array(self.signals["true_feet_m"]).reshape(2, 3).mean(0)[[0, 2]]
 
     def _keep_from_edge(self) -> Step:
         """A small step back if its hands would rise into the edge in front."""
@@ -1339,6 +1370,12 @@ class CleanRule:
         action[6:8] = self.open
         action[8] = 1.0
         action[9:19] = self.arms.action(self.angles + self.bias)
+        if self.step_to is not None:
+            off = self.step_to - self._here()
+            action[STAND_AT] = 0.4
+            action[STAND_AT + 1] = 1.0
+            action[KNEEL_AT + 1] = float(off @ ahead_of(self._heading()))
+            action[KNEEL_AT + 2] = float(off @ -right_of(self._heading()))
         held = self.kneel_at if self.kneel_at is not None else self.stand_at
         if held is not None:
             heading = self._heading()
