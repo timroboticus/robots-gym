@@ -170,7 +170,7 @@
     // fixed, on the end of each forearm. The STS3215 of the SO-101 has the same frame, but its 0.98 N·m drops a mug of
     // 0.5 kg. The housing and the fixed finger are printed in ABS, which stands the servo's heat and blows better than
     // PLA. The moving jaw is milled from 7075: in a fall the robot lies on it with up to 300 N, and hits it with up to
-    // 1 kN, which broke a printed one in 9 of 10 falls and one of 6061 in about 1 of 200. A slip clutch (Dynatect's
+    // 1 kN, which broke a printed one in 9 of 10 falls and one of 6061 in about 1 of 150. A slip clutch (Dynatect's
     // Slip-Ease EFS16, set to 1.8 N·m) between the servo's horn and the jaw saves the servo's gears when a blow turns
     // the jaw; it passes every grasp, which needs 0.8 N·m. Pads of 2 mm rubber sheet. A mug touches them along their length, so they resist its
     // turning as a patch of 3/8 of it. A groove of 90° in fingers this wide squeezes a mug out sideways. A 12 V
@@ -231,7 +231,7 @@
                         (position_m: (0.058, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
                         (position_m: (-0.025, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
                         (position_m: (0.0165, -0.03, 0), shape: Box((0.083, 0.008, 0.016)), made_of: "aluminium-7075", fill: 0.5),
-                        (position_m: (0, -0.03, 0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-7075", fill: 0.4),
+                        (position_m: (0, -0.03, 0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-7075", fill: 0.7),
                         (position_m: (0, -0.077, 0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "aluminium-7075", fill: 0.4, touches_parent: true),
                         (position_m: (0, -0.0875, 0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     ],
@@ -275,7 +275,7 @@
                         (position_m: (0.058, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
                         (position_m: (-0.025, -0.017, 0), shape: Box((0.006, 0.04, 0.024)), made_of: "aluminium-7075"),
                         (position_m: (0.0165, -0.03, 0), shape: Box((0.083, 0.008, 0.016)), made_of: "aluminium-7075", fill: 0.5),
-                        (position_m: (0, -0.03, -0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-7075", fill: 0.4),
+                        (position_m: (0, -0.03, -0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "aluminium-7075", fill: 0.7),
                         (position_m: (0, -0.077, -0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "aluminium-7075", fill: 0.4, touches_parent: true),
                         (position_m: (0, -0.0875, -0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     ],
