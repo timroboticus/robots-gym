@@ -62,5 +62,5 @@ class VecSim:
 def view(
     config: SimConfig,
     seeds: Sequence[int],
-    policy: Callable[[Signals, bool], tuple[NDArray[np.float32], bool, list | None]],
+    policy: Callable[[Signals, bool], tuple[NDArray[np.float32], bool, list | None, str | None]],
 ) -> None: ...

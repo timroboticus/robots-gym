@@ -29,7 +29,7 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   episode, `N` goes to the next one and `V` hides the pictures. `SO101` and `LEKIWI` have keys of their own, see below.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
-  shares of the picture.
+  shares of the picture. A method `caption()` sets a text at the bottom of the window (`None`: no change).
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
   headlight a third one that switches it on above 0. `HUMANOID`, `OPEN_DUCK_MINI`, `SO101` and `LEKIWI` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
@@ -300,6 +300,57 @@ first lines).
   robot stands. Tab again drives on, and the arm stays as it is.
 - `examples/lekiwi.py` has `play`, `watch` and `eval`.
 - Not modelled: friction in the rollers' bearings, and what the arm's section says.
+
+### Tasks in words, and an operator who gives them
+For cleaning a room: a person (scripted, or you at the keyboard) says what to do, and the robot understands
+it. No language model: a vocabulary, a small grammar and keyword rules, so the same words always mean the same.
+
+- `robots_gym.tasks.Task(kind, target, destination, area)`. `Kind` is `pick_up`, `put_away` (to where it belongs),
+  `put` (to `destination`), `tidy` (everything out of place in `area`, or the room), `wipe`, `vacuum` (in `area`, or
+  the whole floor), `open`, `close`, `stop` or `come_here`. A `Target` is a `noun` (a class such as `"cup"`, a group
+  such as `"toys"`, or a kind of furniture such as `"table"`) with `colour`, `where` (a `Relation`), `nearest`, `other`
+  (not the one meant before) and `every`; `ids` is what it was resolved to. A `Relation(prep, place)` is `on`, `in`,
+  `by` or `under` a class of furniture, an area such as `"kitchen"`, or `"floor"`. `task.words()` says it in English.
+- A task names classes and places, never objects of one room. What the robot knows of a room is any `RoomView`:
+  `items()` (`Item(id, cls, at, colour, on, belongs, area, open)`: `at` is x and z on the floor, `on` the id of the
+  piece it is on or in, `belongs` the class of furniture where it belongs, `open` None if it can't be opened),
+  `dirt()` (`Dirt(id, at, radius_m, amount, on, area)`) and `robot_at()`. A room generator gives the truth, perception
+  what it has seen. `Room.of(items, dirt)` is one from lists.
+  `candidates(target, room, kind)` is what a target may mean, those that the task would change first (things out of
+  place, closed doors to open, dirty tables to wipe); `describe(item, room, kind)` the plainest target that means it
+  alone.
+- `robots_gym.vocabulary.Vocabulary`: the classes of things and furniture, groups, areas and colours, with the words
+  for each (`"mug"` for `cup`, `"sofa"` and `"settee"` for `couch`, `"telly"` for `tv`), and whether things go in or on
+  a piece. `WORDS` is the default; pass your own where the room generator has other classes.
+- `robots_gym.language.Dialogue(room=None).hear(sentence)` returns `Heard(tasks, drop, drop_all, question,
+  understood)`. It understands several tasks in a sentence ("pick up the cup and put it in the sink, then vacuum by the
+  door"), plurals and groups ("all the toys"), synonyms, "it", "them", "that one" and "the other one" from what was
+  said before, corrections ("no, the other cup", "sorry, I meant the shelf": the new tasks replace those in `drop`),
+  "never mind", "don't vacuum", "stop", politeness and filler. With a `room` it resolves targets and asks when it
+  can't tell which is meant ("Which cup: the red one or the one on the floor?"), and understands the answer. What it
+  doesn't know makes it ask, with `understood` false.
+- `Reply(kind, tasks, what, question)` is what the robot says back, `reply.words` in English. `Said` is `on_it`,
+  `done`, `cant_find`, `cant_reach`, `too_heavy`, `need_help`, `question` or `ok`.
+- `robots_gym.operator.ScriptedOperator(room, seed)`: a person standing in the room. It decides which doors and
+  windows it wants open, asks for the biggest visible mess first (things on the floor, then on furniture), then
+  doors and drawers, wiping and last vacuuming, and words it in many ways: casual and polite, several tasks at once,
+  sometimes too vague so that the robot has to ask (`vague`), sometimes with a correction or a change of mind
+  (`changes`). It answers the robot's questions, waits for its reports, and gives up on what the robot can't do.
+  `score()` is a `Score(tidy, dirt, doors)`: the share of things where they belong, of the dirt removed, and of
+  doors, windows and drawers as it wants them. The same seed gives the same exam. `misunderstood` lists what it
+  said that the robot did differently, and `unexpected` questions it didn't provoke.
+- `StubRobot(room)` does every task at once in a `Room` and reports, until the robot has skills; `random_room(seed)`
+  makes such a room. `converse(operator, robot)` lets them talk to the end, `Conversation` one `step()` at a time,
+  with a `caption()` for the window. `exam(seed)` is all of it for one room. Your robot needs `hear(sentence) ->
+  Reply` (at once) and `work() -> Reply | None` (a report, or None when it has nothing to do); an operator
+  `respond(reply) -> str | None`.
+- `robots_gym.chat.Typed()` is an operator who types, on a thread so that a window keeps running;
+  `python -m robots_gym.chat` talks to the stub robot in the terminal.
+- `examples/clean.py --operator script|human` runs either, in the terminal or with `--view` beside the viewer, which
+  shows what was said, the task and the robot's last reply.
+- In 3000 exams the stub robot understood every sentence of the script, and a list of sentences that it never says is
+  in `tests/test_language.py`. Not understood yet: "the second drawer", "the big one", times ("in five minutes") and
+  anything without a verb that isn't an answer, a correction or "mugs in the sink".
 
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
