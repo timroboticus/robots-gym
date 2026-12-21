@@ -14,7 +14,7 @@ from typing import Any, cast
 import numpy as np
 
 from robots_gym._sim import SimConfig
-from robots_gym.grasp import FIXED_PAD_M, PAD_HALF_M, UP, Box, Grasp, Grip, box, grasps
+from robots_gym.grasp import PAD_HALF_M, UP, Box, Grasp, Grip, box, grasps
 from robots_gym.language import Dialogue, Reply, Said
 from robots_gym.operator import Conversation, ScriptedOperator
 from robots_gym.reach import Arms, Floor, Vec, ahead_of, heading, rotate, wrap
@@ -43,6 +43,11 @@ STEP_IN_M = 0.25
 LIFT_M = 0.47
 """How far ahead a hand rises to table height."""
 HIGHEST_M = 0.9
+KNEEL_AT = 19
+STAND_AT = 23
+"""In the action: kneeling, then the place for the hand (ahead, left, up from the trunk), then
+standing still."""
+KNEELING, STANDING = 4, 5
 LOWEST_M = 0.12
 WIDEST_M = 0.098
 HEAVIEST_KG = 0.9
@@ -116,6 +121,13 @@ class CleanRule:
         """What it is doing now, in a few words."""
         self.grasp = ""
         """How it holds what it carries."""
+        self.kneel_at: Array | None = None
+        """Where the hand should go while it kneels (`kneel.bin`)."""
+        self.stand_at: Array | None = None
+        """Where the hand should go, pointing down, while it stands still (mode 5)."""
+        self.from_above = False
+        """Whether to try standing still with the hand pointing down when a grasp is out of reach.
+        Off: in 20 rooms it got nothing so and fell in 3."""
 
     def bind(self, view: RoomView) -> None:
         """The room as the operator and the robot's understanding of words see it."""
@@ -286,9 +298,6 @@ class CleanRule:
         if id.startswith("g"):
             raise Failed(Said.NEED_HELP, "clothes need two hands")
         thing = self._thing(id)
-        size = np.array(thing["size"])
-        if min(size[0], size[2]) > WIDEST_M or size[1] < 0.035:
-            raise Failed(Said.NEED_HELP, f"I can't hold {what}")
         if thing["mass_kg"] > HEAVIEST_KG:
             raise Failed(Said.TOO_HEAVY, what)
         if kind is Kind.PUT_AWAY:
@@ -331,70 +340,140 @@ class CleanRule:
         raise Failed(Said.CANT_FIND, f"the {where.place}")
 
     def _pick(self, id: str, what: str) -> Generator[Array, None, int]:
-        """Picks it off the furniture that it is on; returns the hand that holds it."""
+        """Picks it off the furniture that it is on, or off the floor kneeling; returns the hand
+        that holds it."""
         thing = self._thing(id)
         at = np.array(thing["at"])
         if at[1] - thing["low_m"] < LOWEST_M - 0.05:
-            raise Failed(Said.CANT_REACH, f"{what} on the floor")
+            return (yield from self._kneel_pick(id, what))
         if at[1] > HIGHEST_M:
             raise Failed(Said.CANT_REACH, what)
         under = self._under(at)
-        plan_ok = False
-        for attempt in range(3):
-            if attempt == 0 or not plan_ok:
-                yield from self._hang_arms()
-                if attempt:
-                    yield from self._back_off()
-                yield from self._approach(at[[0, 2]], under, what)
-            thing = self._thing(id)
-            at = np.array(thing["at"])
-            size = np.array(thing["size"])
-            bottom = at[1] - thing["low_m"]
-            middle = at.copy()
-            middle[1] = bottom + float(np.clip(size[1] * 0.45, 0.025, 0.06))
-            ahead = self._ahead()
-            up = np.array([0.0, 1.0, 0.0])
-            # Between the open jaws from above or from the robot's side, not across them.
-            over = bottom + size[1] + 0.07 - middle[1]
-            ways = [up * over, up * over - ahead * 0.04, up * (over - 0.02) - ahead * 0.06]
-            if self._hanging(LEFT) and self._hanging(RIGHT):
-                lateral = float((middle - np.array(self.room["robot_at"]))[[0, 2]] @ self._right())
-                plan_ok = yield from self._raise(
-                    RIGHT if lateral >= 0 else LEFT, middle + up * over
-                )
-                if not plan_ok:
-                    continue
-            plan = self._plan_reach(middle, ahead, [middle + w for w in ways])
-            if plan is None and not (self._hanging(LEFT) and self._hanging(RIGHT)):
-                yield from self._step_in(middle)
-                plan = self._plan_reach(middle, ahead, [middle + w for w in ways])
-            plan_ok = plan is not None
-            if plan is None:
-                continue
-            side, before = plan
-            if self._hanging(side):
-                yield from self._lower(1 - side)
-                yield from self._raise(side, before, step=False)
-            self.open[side] = 1.0
-            plan_ok = yield from self._reach(side, before, ahead, 2.0, near=0.05)
-            if not plan_ok:
-                continue
-            if np.linalg.norm(np.array(self._thing(id)["at"]) - at) > 0.02:
-                continue
-            plan_ok = yield from self._reach(side, middle + ahead * 0.01, ahead, 1.5)
-            if not plan_ok:
-                continue
-            self.open[side] = -1.0
-            yield from self._settle(0.8)
-            if self._holding(side):
-                yield from self._reach(side, middle + up * 0.1, ahead, 1.5)
-                if self._holding(side):
-                    self.carrying = id
+        failed = Failed(Said.CANT_REACH, what)
+        for attempt in range(2):
+            yield from self._hang_arms()
+            if attempt:
+                yield from self._back_off()
+            yield from self._approach(at[[0, 2]], under, what)
+            at = np.array(self._thing(id)["at"])
+            yield from self._step_in(at)
+            try:
+                side = yield from self._take(id, what, two_hands=False)
+                assert side is not None
+                return side
+            except Failed as f:
+                failed = f
+            if self.from_above and self.config.action_size > STAND_AT:
+                side = yield from self._from_above(id)
+                if side is not None:
                     return side
-            yield from self._let_go(side)
-        if not plan_ok:
-            raise Failed(Said.CANT_REACH, what)
-        raise Failed(Said.NEED_HELP, f"{what} slips from my hand")
+        raise failed
+
+    def _from_above(self, id: str) -> Generator[Array, None, int | None]:
+        """Standing still (mode 5), the hand pointing down over it, lowered onto it and closed: the
+        standing program leans and bends its knees to get there. Which way the jaw closes is the
+        program's, so it may not fit."""
+        b = box(self._thing(id))
+        lateral = float((b.middle - np.array(self.room["robot_at"]))[[0, 2]] @ self._right())
+        side = RIGHT if lateral >= 0 else LEFT
+        # The pads reach 3.25 cm below the middle of the grip.
+        grip = b.middle.copy()
+        grip[1] = b.bottom + max(0.036, 0.5 * b.height)
+        self.phase = "reaching from above"
+        for s in (LEFT, RIGHT):
+            yield from self._lower(s)
+        self.open[side] = 1.0
+        ok = yield from self._stand_to(side, grip + UP * 0.08, 5.0)
+        if ok:
+            ok = yield from self._stand_to(side, grip, 3.0)
+        held = False
+        if ok:
+            self.open[side] = -1.0
+            yield from self._settle(1.0)
+            low = box(self._thing(id)).bottom
+            yield from self._stand_to(side, grip + UP * 0.1, 3.0)
+            held = self._holding(side) and box(self._thing(id)).bottom > low + 0.05
+        if not held:
+            self.open[side] = 1.0
+            yield from self._settle(0.5)
+        yield from self._stand_down()
+        if held:
+            self.carrying = id
+            self.grasp = "from above"
+            return side
+        return None
+
+    def _stand_to(self, side: int, at: Array, seconds: float) -> Generator[Array, None, bool]:
+        """Standing still, the hand of `side` to `at`: whether it gets within 2 cm."""
+        self.stand_at = at
+        t0 = self.time_s
+        while self.time_s - t0 < seconds:
+            yield self.rest()
+            if self._mode() != STANDING and self.time_s - t0 > 1.0:
+                return False
+            if np.linalg.norm(self._hand(side) - at) < 0.02 and self.time_s - t0 > 0.5:
+                return True
+        return False
+
+    def _stand_down(self) -> Step:
+        """Back to walking with its arms as they are now."""
+        self.stand_at = None
+        t0 = self.time_s
+        while self.time_s - t0 < 4.0 and self._mode() == STANDING:
+            yield self.rest()
+        self.angles[:] = self._arm_now_all()
+        self.bias[:] = 0.0
+
+    def _kneel_pick(self, id: str, what: str) -> Generator[Array, None, int]:
+        """Walks up beside it, kneels with the hand on its side at it (`kneel.bin`), closes and
+        stands up again."""
+        if self.config.action_size <= STAND_AT:
+            raise Failed(Said.CANT_REACH, f"{what} on the floor")
+        for attempt in range(2):
+            b = box(self._thing(id))
+            at = b.middle[[0, 2]]
+            facing = math.atan2(-(at - self._here())[0], -(at - self._here())[1])
+            side = (RIGHT, LEFT)[attempt]
+            # Trained with things 0 to 20 cm ahead of the trunk and 15 to 30 cm to the side.
+            aside = right_of(facing) * (0.22 if side == RIGHT else -0.22)
+            stand = at - ahead_of(facing) * 0.08 - aside
+            if not (yield from self._walk_to(stand - ahead_of(facing) * 0.3, facing)):
+                continue
+            yield from self._creep(stand, facing)
+            self.phase = "kneeling"
+            self.open[side] = 0.53
+            # Its hand stops some 6 cm above where it is told: told the floor, the pads get as low
+            # as they can.
+            grip = b.middle.copy()
+            grip[1] = b.bottom
+            self.kneel_at = grip
+            t0 = near_t = self.time_s
+            while self.time_s - t0 < 6.0 and self.time_s - near_t < 0.5:
+                yield self.rest()
+                if np.linalg.norm(self._hand(side) - grip) > 0.03 + 0.4 * b.height:
+                    near_t = self.time_s
+            self.open[side] = -1.0
+            yield from self._settle(1.0)
+            self.kneel_at = None
+            t0 = self.time_s
+            while self.time_s - t0 < 8.0 and self._mode() != 0:
+                yield self.rest()
+            yield from self._settle(1.0)
+            self.angles[:] = self._arm_now_all()
+            self.bias[:] = 0.0
+            if self._holding(side) and box(self._thing(id)).bottom > b.bottom + 0.1:
+                self.carrying = id
+                self.grasp = "kneeling"
+                return side
+            self.open[side] = 1.0
+            yield from self._settle(0.5)
+        raise Failed(Said.NEED_HELP, f"I can't get {what} off the floor")
+
+    def _mode(self) -> int:
+        return int(self.signals["mode"][0])
+
+    def _hand(self, side: int) -> Array:
+        return np.array(self.signals["true_hands_m"][3 * side : 3 * side + 3])
 
     def _plan_reach(
         self, at: Array, points: Array, before: Sequence[Array], step_in: float = 0.0
@@ -424,12 +503,16 @@ class CleanRule:
             side, local_at, local_points, local_across, None, TURN_WEIGHT, MARGIN_RAD
         )[1]
 
-    def _take(self, id: str, what: str) -> Generator[Array, None, int | None]:
+    def _take(
+        self, id: str, what: str, two_hands: bool = True
+    ) -> Generator[Array, None, int | None]:
         """Takes hold of it where it stands, by its shape (`grasp.grasps`), without walking; returns
         the hand that holds it, or `None` for both."""
         thing = self._thing(id)
         tried = []
         for level in grasps(thing, self.room["robot_at"], self._ahead()):
+            if len(level.grips) > 1 and not two_hands:
+                continue
             way = self._tilted(level, box(thing))
             if way is None:
                 tried.append(f"{level.how}: too high to hold so low")
@@ -548,7 +631,8 @@ class CleanRule:
 
     def _over(self, side: int, grip: Grip) -> Step:
         """Raises a hanging arm beside the furniture to the height of the point before: its hands
-        reach table height only 0.4 m ahead or more, beyond the edge when it stands close."""
+        reach table height only 0.4 m ahead or more, beyond the edge when it stands close. It comes
+        down on the point before from 20 cm above: the arm sags on the way."""
         local_at, local_points, local_across = self._to_trunk(grip.before, grip.points, grip.across)
         outside = 0.37 if side == RIGHT else -0.37
         beside = np.array([outside, local_at[1] + 0.12, -0.4])
@@ -557,7 +641,7 @@ class CleanRule:
         )
         yield from self._move(side, q)
         yield from self._settle(0.5)
-        yield from self._reach(side, grip.before + UP * 0.12, grip.points, 1.0, across=grip.across)
+        yield from self._reach(side, grip.before + UP * 0.2, grip.points, 1.0, across=grip.across)
 
     def _up_and_away(self, side: int) -> Step:
         """Opens, rises and comes back toward the body, then hangs."""
@@ -702,12 +786,9 @@ class CleanRule:
                 break
             at, points, across = self._push_pose(part)
             if self._hanging(side):
-                # In front of the face first, outside the wedge that a door's leaf sweeps, or
-                # above, when the front is too near for the hand to get before it.
+                # In front of the face first, outside the wedge that a door's leaf sweeps.
                 out = np.array(part["out"])
                 before = at + out * 0.14
-                if self._off(side, before, points, across=across) > 0.03:
-                    before = at + out * 0.05 + UP * 0.12
                 yield from self._over(side, Grip(at, points, across, before))
                 yield from self._reach(side, before, points, 1.0, across=across)
             ok = yield from self._reach(side, at, points, 0.25, settle=False, across=across)
@@ -787,35 +868,27 @@ class CleanRule:
         return next(f for f in self.room["fixtures"] if f["cls"] == "bench")
 
     def _take_cloth(self) -> Generator[Array, None, int]:
-        """Takes the folded cloth by its edge that stands over the front of the bench: the lower
-        jaw under it, the jaw closing up and down."""
+        """Takes the cloth by the rib of its holder, from above, the jaw closing across the rib and
+        the fingers along it, away from the body."""
         cloth = self.room["cloth"]
         at = np.array(cloth["at"])
-        bench = self._bench()
-        front = np.array([math.sin(bench["yaw"]), 0.0, math.cos(bench["yaw"])])
-        size = np.array(cloth["size"], dtype=float)
-        out = sum(
-            abs(float(rotate(cloth["turn"], e) @ front)) * s / 2
-            for e, s in zip(np.eye(3), size, strict=True)
-        )
-        # The jaws end 3.25 cm past the middle of the pads, and the cloth stands out 4 cm: the
-        # middle of the grip at its edge. The fixed jaw's pad, 4 cm below that middle, slides in
-        # just under the cloth, and the moving one presses it down onto it.
-        edge = at + front * out
-        edge[1] = at[1] - size[1] / 2 + FIXED_PAD_M - 0.002
-        grip = Grip(edge, -front, UP.copy(), edge + front * 0.05, thin=True)
-        way = Grasp("lip", [grip], lift=UP * 0.06)
-        # The fixed jaw below the cloth, the moving one pressing from above.
-        self.arms.either_way = False
+        size, rib = np.array(cloth["size"]), np.array(cloth["rib_m"])
+        along = rotate(cloth["turn"], (1.0, 0.0, 0.0))
+        if float(along @ self._ahead()) < 0:
+            along = -along
+        middle = at + UP * (size[1] / 2 + rib[1] / 2 - 0.005)
+        across = rotate(cloth["turn"], (0.0, 0.0, 1.0))
+        grip = Grip(middle, along, across, middle + UP * 0.07, thin=True)
+        way = Grasp("rib", [grip], lift=UP * 0.06)
         hands = self._hands_for(way)
         if hands is None:
             raise Failed(Said.CANT_REACH, "the cloth")
+        low = float(at[1])
         for _ in range(2):
             ok = yield from self._grip(way, hands)
             if ok:
-                low = float(self.room["cloth"]["at"][1])
-                yield from self._reach(hands[0], grip.at + way.lift, grip.points, 1.0, across=UP)
-                if float(self.room["cloth"]["at"][1]) > low + 0.03:
+                yield from self._reach(hands[0], middle + way.lift, along, 1.0, across=across)
+                if float(self.room["cloth"]["at"][1]) > low + 0.015:
                     return hands[0]
             self.open[hands[0]] = 1.0
             yield from self._up_and_away(hands[0])
@@ -829,17 +902,19 @@ class CleanRule:
         right = np.array([-ahead[2], 0.0, ahead[0]])
         here = np.array(self.room["robot_at"])
         top = float(f["top_m"])
+        cloth = self.room["cloth"]
+        # The middle of the grip, on the rib, above the cloth's face.
+        above = float(cloth["size"][1] + cloth["rib_m"][1] / 2 - 0.005)
         press = 0.004
         lateral = 0.15 if side == RIGHT else -0.15
-        for row, depth in enumerate((0.42, 0.47, 0.52)):
+        for row, depth in enumerate((0.42, 0.47, 0.52, 0.57)):
             for k in range(9):
                 across = (k / 8 - 0.5) * 0.24 * (1 if row % 2 == 0 else -1)
                 p = here + ahead * depth + right * (lateral + across)
                 if not _inside(f, p[[0, 2]], -0.05):
                     continue
-                # The pad stands 1.25 cm below the middle of the grip.
-                p[1] = top + 0.0125 - press
-                yield from self._reach(side, p, ahead, 0.3, settle=False, across=UP)
+                p[1] = top + above - press
+                yield from self._reach(side, p, ahead, 0.3, settle=False, across=right)
                 pressure = float(self.room["cloth"]["pressure_pa"])
                 press = float(
                     np.clip(
@@ -854,7 +929,7 @@ class CleanRule:
                 ahead,
                 0.3,
                 settle=False,
-                across=UP,
+                across=right,
             )
 
     def _vacuum(self, task: Task) -> Step:
@@ -1264,6 +1339,14 @@ class CleanRule:
         action[6:8] = self.open
         action[8] = 1.0
         action[9:19] = self.arms.action(self.angles + self.bias)
+        held = self.kneel_at if self.kneel_at is not None else self.stand_at
+        if held is not None:
+            heading = self._heading()
+            off = held - np.array(self.room["robot_at"])
+            action[KNEEL_AT + 1] = float(off[[0, 2]] @ ahead_of(heading))
+            action[KNEEL_AT + 2] = float(off[[0, 2]] @ -right_of(heading))
+            action[KNEEL_AT + 3] = off[1]
+            action[KNEEL_AT if self.kneel_at is not None else STAND_AT] = 1.0
         return action
 
     def walk(self, ahead: float, turn: float) -> Array:
@@ -1272,6 +1355,10 @@ class CleanRule:
         if self.carrying is None:
             action[8] = -1.0
         return action
+
+
+def right_of(angle: float) -> Array:
+    return np.array([math.cos(angle), -math.sin(angle)])
 
 
 def _inside(f: dict, p: Array, margin: float = 0.0) -> bool:
@@ -1337,6 +1424,8 @@ class Outcome:
     damage: float
     seconds: float
     wall_s: float
+    fell_doing: str = ""
+    """What it was doing when it first fell."""
 
 
 class Cleaning(Task_):
@@ -1409,12 +1498,13 @@ def clean_room(
     task.bind(config, 1)
     signals = sim.signals()
     task.reset(signals, np.ones(1, np.bool_))
-    fell, damage, start = False, 0.0, time.time()
+    fell, damage, start, doing = False, 0.0, time.time(), ""
     while True:
         action = task(task.observe(signals), False)
         sim.step(action)
         signals = sim.signals()
-        fell |= bool(signals["true_up"][0, 0] < 0.7)
+        if not fell and signals["true_up"][0, 0] < 0.7:
+            fell, doing = True, task.rule.phase
         if "true_damage" in signals:
             damage = max(damage, float(np.max(signals["true_damage"][0])))
         if task.step(signals, action).terminated[0]:
@@ -1430,4 +1520,5 @@ def clean_room(
         damage,
         float(signals["time_s"][0, 0]),
         time.time() - start,
+        doing,
     )

@@ -398,17 +398,19 @@ repository). It is a first version: most tasks end in a report of what it can't 
   its hands without its walk: `rig="mug_ace"` (any object's id) puts that thing on a table 0.55 m wide and 0.4 to
   0.78 m high, 10 to 20 cm in from the edge, which is 0.31 m ahead of the robot's middle; `"cloth"` and `"vacuum"`
   put the bench with the tools before it (with crumbs on the bench); `"door"` a cupboard with its door open 0.55 m ahead and
-  `"drawer"` a dresser with a drawer out, its front 0.36 m ahead.
+  `"drawer"` a dresser 0.42 m ahead with a drawer out.
 - `signals["true_room"]` (only with `clean`) has one dict per simulation with the truth: `robot_at`, `robot_turn`,
   `touches`, `fixtures`, `free` (the floor clear of furniture, 5 cm cells), `things` (with their `home`), `moving`
   (doors and drawers with `handle`, `state`, `open` and `force_n`), `vacuum`, `cloth`, `dirt`, and `view`, what
   `GeneratedRoom.read` takes, in a room from a recipe.
 - `robots_gym.clean.CleanRule(config)` is a `Robot` for `Conversation`: `bind(room)`, then `hear` and `work` when
-  `ready`, and call it with the signals for the action of the first simulation. It picks things of 3.5 to 9.8 cm
-  across and up to 0.9 kg from 0.12 to 0.90 m high, puts them where they belong or where it is told, and opens and
-  closes doors and drawers by the handle. Each skill checks the grip with `hand_width_m` and `hand_load_nm` and
-  tries again or reports. It answers `cant_reach` for the floor (that needs kneeling), `need_help` for clothes,
-  wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
+  `ready`, and call it with the signals for the action of the first simulation. It picks things up to 0.9 kg from
+  0.12 to 0.90 m high by their shape (`robots_gym.grasp`: plates under the lip, bowls by the rim, cups by the body
+  away from the handle, the rest across their narrowest side, 1 to 9.3 cm), or else standing still with the hand
+  pointing down onto it (mode 5); off the floor it kneels (`kneel.bin`). It puts them where they belong or where it
+  is told, and opens and closes doors and drawers by the handle, pushing them shut with its closed hand. Each skill
+  checks the grip with `hand_width_m` and `hand_load_nm` and tries again or reports. It answers `need_help` for
+  clothes, wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
 - `robots_gym.reach`: `Arms(config)` with `grip(angles)` and `solve(side, at, points, across)` (the arms'
   kinematics, from `SimConfig.hand_grip` and `hand_limits_rad`), and `Floor(true_room["free"])` with
   `path(start, goal, radius)`.

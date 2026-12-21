@@ -9,6 +9,7 @@ Needs $ROBOTS_OBJECTS and $ROBOTS_BODIES.
 
 import argparse
 import collections
+import resource
 import time
 import warnings
 from concurrent.futures import ProcessPoolExecutor
@@ -64,7 +65,7 @@ if args.exam:
         score = o.score
         print(
             f"{o.kind:8} {o.seed:3}  tidy {score.tidy:.2f} dirt {score.dirt:.2f}"
-            f" doors {score.doors:.2f}  fell {o.fell!s:5} damage {o.damage:.2f}"
+            f" doors {score.doors:.2f}  fell {o.fell!s:5} {o.fell_doing:22} damage {o.damage:.2f}"
             f"  {o.seconds:5.0f} s simulated, {o.wall_s:5.0f} s"
         )
         for r in o.records:
@@ -80,9 +81,12 @@ if args.exam:
     falls = sum(o.fell for o in outcomes)
     damage = max(o.damage for o in outcomes)
     simulated = sum(o.seconds for o in outcomes)
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu_s = used.ru_utime + used.ru_stime
     print(
         f"\nScore {sum(total) / len(total):.2f}, falls {falls} of {len(outcomes)},"
-        f" damage {damage:.2f} at most, {simulated:.0f} s simulated in {time.time() - start:.0f} s"
+        f" damage {damage:.2f} at most, {simulated:.0f} s simulated in {time.time() - start:.0f} s,"
+        f" {cpu_s / simulated:.2f} s of processor time per simulated second"
     )
     raise SystemExit
 

@@ -64,10 +64,14 @@ pub mod vacuum {
 }
 
 /// A microfibre cloth of 40 x 30 cm (300 g/m², 36 g), folded twice each way into a pad of 10 x 7.5 cm, 16 layers
-/// thick. It holds what it wipes up until it is full: 5 g of dry dust (estimate).
+/// thick, clipped under a printed ABS holder: a 3 mm plate with a rib on top, 6 cm long along the pad, 4 cm high and
+/// 2.5 cm thick, for a jaw to close across (hollow, 20 g with the plate). It holds what it wipes up until it is full:
+/// 5 g of dry dust (estimate).
 pub mod cloth {
     pub const PAD_M: [f32; 3] = [0.10, 0.025, 0.075];
     pub const KG: f32 = 0.036;
+    pub const RIB_M: [f32; 3] = [0.06, 0.04, 0.025];
+    pub const HOLDER_KG: f32 = 0.02;
     pub const CAPACITY_KG: f32 = 0.005;
     pub const FRICTION: f32 = 0.5;
 }
@@ -351,7 +355,12 @@ impl Plan {
 
         for (n, (cls, build, size, top_m, against_wall)) in kinds.into_iter().enumerate() {
             let mut placed = None;
-            for _ in 0..60 {
+            // A table that has no space all around it goes against a wall, reached from its front.
+            for tries in 0..120 {
+                let against_wall = against_wall || tries >= 60;
+                if tries >= 60 && build != Build::Table {
+                    break;
+                }
                 let (at, yaw) = if against_wall {
                     let yaw = rng.random_range(0..4) as f32 * FRAC_PI_2;
                     let inward = Vec2::new(yaw.sin(), yaw.cos());
@@ -910,7 +919,7 @@ impl Plan {
             let mut fixtures = Vec::new();
             if fronts {
                 // Open, with a cupboard's front 0.55 m ahead of the robot (its door's leaf sweeps 0.46 m), and the
-                // front of a dresser's open drawer 0.36 m.
+                // front of a dresser 0.42 m, its drawer out toward the robot.
                 let (cls, build, size, front) = if what == "door" {
                     let build = Build::Cupboard {
                         hinge_right: rng.random_bool(0.5),
@@ -924,13 +933,12 @@ impl Plan {
                     )
                 } else {
                     let mut open_m = [0.0; 2];
-                    let out = rng.random_range(0.1..0.25);
-                    open_m[rng.random_range(0..2)] = out;
+                    open_m[rng.random_range(0..2)] = rng.random_range(0.1..0.25);
                     (
                         "dresser",
                         Build::Chest { open_m },
                         Vec3::new(0.6, rng.random_range(0.55..0.75), 0.4),
-                        0.36 + out,
+                        0.42,
                     )
                 };
                 let at = start + ahead * (front + size.z / 2.0);
@@ -1367,18 +1375,28 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
         ..default()
     };
     let size = Vec3::from(cloth::PAD_M);
-    // Its long side out from the bench, over the front edge by 4 cm, where the jaws, which end 3.25 cm past the middle
-    // of their pads, get under it.
+    // Its long side and its rib out from the bench, 2 cm in from the front edge.
     let at = Vec3::new(
         bench.size.x / 2.0 - 0.2,
         bench.size.y + size.y / 2.0 + 0.002,
-        bench.size.z / 2.0 - size.x / 2.0 + 0.04,
+        bench.size.z / 2.0 - size.x / 2.0 - 0.02,
     );
     let mut pad = BodyDef::new("cloth", JointDef::Free)
         .at(pose * Transform::from_translation(at).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
     pad.geoms.push(
         GeomDef::new("cloth", Shape::Box(size), cloth::KG, cloth_material)
             .colored(Color::srgb(0.2, 0.55, 0.85)),
+    );
+    let rib = Vec3::from(cloth::RIB_M);
+    pad.geoms.push(
+        GeomDef::new(
+            "cloth holder",
+            Shape::Box(rib),
+            cloth::HOLDER_KG,
+            parts::catalog().materials["abs"].clone(),
+        )
+        .at(Transform::from_xyz(0.0, (size.y + rib.y) / 2.0, 0.0))
+        .colored(Color::srgb(0.9, 0.9, 0.88)),
     );
     let wiper = Wiper::new(
         Transform::from_xyz(0.0, -size.y / 2.0, 0.0),
@@ -1606,6 +1624,7 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     c.set_item("at", v3(pad.translation))?;
     c.set_item("turn", pad.rotation.to_array())?;
     c.set_item("size", cloth::PAD_M)?;
+    c.set_item("rib_m", cloth::RIB_M)?;
     let area = cloth::PAD_M[0] * cloth::PAD_M[2];
     c.set_item("pressure_pa", physics.push_on(chores.cloth) / area)?;
     c.set_item(

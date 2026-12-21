@@ -155,8 +155,8 @@ class WorldConfig:
     should go, from the trunk's origin ahead, left and up (m), and 2 for standing: still on both
     feet (above 0; above 0.5 its hand goes to that place, at 1 leaning too) and a step (going
     above 0: ahead, left and a turn to the right from the same 3 numbers). Getting up and
-    kneeling take the arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint signals two columns
-    at their end."""
+    kneeling take the arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint
+    signals two columns at their end."""
     clean: bool = False
     """A room to clean, for `HUMANOID` with `hands` in a `furnished` room: tables with things on
     them, a shelf, a toy box and a bin where things belong, a cupboard with a door, a chest of
