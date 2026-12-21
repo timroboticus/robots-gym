@@ -52,6 +52,16 @@ the floor, `robot_radius_m` (space kept free for the robot), and a `target` that
 `"chair"`. It is always indoors. `vision_s` is the time that a
 vision model takes per picture on the onboard computer.
 
+`room_type` (with `furnished=True`) makes the room from one of the objects module's recipes instead:
+`living`, `kitchen`, `bedroom`, `child`, `hall` or `office` (`ROOM_TYPES`), with doors and drawers
+that open, things where they belong and out of place, clothes, and dirt as specks on the floor and on
+furniture. `mess` sets how messy, 0 (tidy) to 3, or is drawn per room if `None`; `room_size_m` and
+`things` don't apply. `RobotVectorEnv.room(index)` and `RobotEnv.room()` return a `GeneratedRoom`
+with what is there now: `items()` (`Item(id, cls, at, on, belongs, area, open)`, with `on` the id of
+the piece it is on, `None` on the floor and `robot` when held), `dirt()` (`Dirt(id, at, radius_m,
+amount, on, area)`, one per zone, from the specks left) and `robot_at()`; `refresh()` reads it again.
+Class names are those of the operator's vocabulary (`robots_gym.rooms.WORDS`).
+
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a
 robot with legs, so that it starts lying somehow. `fallen_where` says what is around it then: `open` (nothing),
@@ -351,6 +361,33 @@ it. No language model: a vocabulary, a small grammar and keyword rules, so the s
 - In 3000 exams the stub robot understood every sentence of the script, and a list of sentences that it never says is
   in `tests/test_language.py`. Not understood yet: "the second drawer", "the big one", times ("in five minutes") and
   anything without a verb that isn't an answer, a correction or "mugs in the sink".
+
+### Cleaning on spoken tasks
+The humanoid with hands cleans a room as an operator asks, with a rule and no training (ADR 0032 in the root
+repository). It is a first version: most tasks end in a report of what it can't do.
+
+- `WorldConfig(clean=True)` (with `HUMANOID`, `hands=True`, `furnished=True`) is a room to clean. With `room_type`
+  it is a room from a recipe; without, a simple one with tables, a shelf, a toy box, a bin, a cupboard with a door,
+  a chest of drawers and `dirt_specks` specks of dirt (100 000). Either has a bench by a wall with a cordless stick
+  vacuum (1.5 kg, 50 air watts, 20 minutes, a 0.6 m wand with the engine's `Nozzle`) and a microfibre cloth (the
+  engine's `Wiper`). The humanoid doesn't climb there, so that the edges of furniture don't look like steps to it.
+- `signals["true_room"]` (only with `clean`) has one dict per simulation with the truth: `robot_at`, `robot_turn`,
+  `touches`, `fixtures`, `free` (the floor clear of furniture, 5 cm cells), `things` (with their `home`), `moving`
+  (doors and drawers with `handle`, `state`, `open` and `force_n`), `vacuum`, `cloth`, `dirt`, and `view`, what
+  `GeneratedRoom.read` takes, in a room from a recipe.
+- `robots_gym.clean.CleanRule(config)` is a `Robot` for `Conversation`: `bind(room)`, then `hear` and `work` when
+  `ready`, and call it with the signals for the action of the first simulation. It picks things of 3.5 to 9.8 cm
+  across and up to 0.9 kg from 0.12 to 0.90 m high, puts them where they belong or where it is told, and opens and
+  closes doors and drawers by the handle. Each skill checks the grip with `hand_width_m` and `hand_load_nm` and
+  tries again or reports. It answers `cant_reach` for the floor (that needs kneeling), `need_help` for clothes,
+  wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
+- `robots_gym.reach`: `Arms(config)` with `grip(angles)` and `solve(side, at, points, across)` (the arms'
+  kinematics, from `SimConfig.hand_grip` and `hand_limits_rad`), and `Floor(true_room["free"])` with
+  `path(start, goal, radius)`.
+- `Cleaning(operator=None, seed=0)` is a task and policy at once for `view`: the operator (scripted by default)
+  talks whenever the robot is free, and the caption shows it. `clean_room(world, seed)` does the same without a
+  window and returns an `Outcome` with the score, records, whether it fell, damage and time.
+- `examples/clean_room.py [type] [seed] [--operator human|script]` shows it; `--exam 20` cleans 20 rooms.
 
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,

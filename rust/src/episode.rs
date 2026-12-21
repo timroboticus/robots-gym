@@ -8,7 +8,7 @@ use bevy::app::Main;
 use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
-use objects::{Objects, RoomConfig, RoomLayout};
+use objects::{FurnishConfig, Objects, Recipe, RoomConfig, RoomLayout};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
@@ -221,6 +221,24 @@ pub struct EpisodeConfig {
 pub struct Furnished {
     pub objects: Arc<Objects>,
     pub config: RoomConfig,
+    /// Rooms from a recipe instead of `config`.
+    pub recipe: Option<Arc<(Recipe, FurnishConfig)>>,
+}
+
+impl EpisodeConfig {
+    /// Rooms from recipes have dirt, as specks.
+    pub fn has_dirt(&self) -> bool {
+        self.room.as_ref().is_some_and(|r| r.recipe.is_some())
+    }
+}
+
+impl Furnished {
+    pub fn make(&self, seed: u64) -> Result<RoomLayout, String> {
+        match &self.recipe {
+            Some(recipe) => RoomLayout::furnish(seed, &recipe.0, &recipe.1, &self.objects),
+            None => RoomLayout::generate(seed, &self.config, &self.objects),
+        }
+    }
 }
 
 /// Light paths per pixel of a picture that a policy sees.
@@ -413,7 +431,10 @@ pub fn load_robot(
             let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
             return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
         }
-        let (build, walker) = walker::load(&design, bodies, &catalog, &extras, hands)?;
+        let (build, mut walker) = walker::load(&design, bodies, &catalog, &extras, hands)?;
+        if settings.clean {
+            walker.on_flat_floors();
+        }
         return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
     }
     let design = RobotDesign::from_ron(design).map_err(wrong)?;
@@ -529,7 +550,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
     if config.world.clean {
         return sample_chores(furnished, rng);
     }
-    let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+    let room = furnished.make(rng.random())?;
     Ok(Scene {
         start: room.start,
         heading: room.heading,
@@ -547,8 +568,12 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
 /// A room to clean.
 fn sample_chores(furnished: &Furnished, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
     for _ in 0..50 {
-        let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
-        if let Some(plan) = crate::clean::Plan::draw(&room, &furnished.objects, rng) {
+        let room = furnished.make(rng.random())?;
+        let plan = match furnished.recipe {
+            Some(_) => crate::clean::tool_plan(&room, rng),
+            None => crate::clean::Plan::draw(&room, &furnished.objects, rng),
+        };
+        if let Some(plan) = plan {
             return Ok(Scene {
                 start: plan.start,
                 heading: plan.heading,
@@ -574,7 +599,7 @@ fn sample_errand(
 ) -> Result<Scene, String> {
     let thing = config.thing.as_ref().expect("checked by the caller");
     for _ in 0..100 {
-        let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+        let room = furnished.make(rng.random())?;
         // Nobody could tell which one is meant.
         if room.pieces.iter().any(|p| thing.is_like(p.object)) {
             continue;
@@ -626,7 +651,7 @@ fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, 
         return Ok(scene(course, Some(arena), None));
     };
     for _ in 0..20 {
-        let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+        let room = furnished.make(rng.random())?;
         if let Some(course) = Course::in_room(&room, rng) {
             return Ok(scene(course, None, Some(Arc::new(room))));
         }
@@ -703,14 +728,17 @@ pub fn start(
     for entity in old {
         world.despawn(entity);
     }
-    reseed(world, seed);
-    if config.world.clean {
-        let specks: Vec<Entity> = world.query_filtered::<Entity, With<Speck>>().iter(world).collect();
+    if world.contains_resource::<Dirt>() {
+        let specks: Vec<Entity> = world
+            .query_filtered::<Entity, With<Speck>>()
+            .iter(world)
+            .collect();
         for entity in specks {
             world.despawn(entity);
         }
         world.insert_resource(Dirt::new(seed));
     }
+    reseed(world, seed);
 
     let ambient = AmbientTemperature(sample(&mut rng, config.world.ambient_c));
     let soc = sample(&mut rng, config.world.battery_soc);
@@ -808,9 +836,20 @@ pub fn start(
         ));
     }
     world.flush();
-    if let Some(chores) = &chores {
-        let mut dirt = world.resource_mut::<Dirt>();
-        crate::clean::scatter(&mut dirt, &chores.fixtures, config.world.dirt_specks, &mut rng);
+    let mut chores = chores;
+    if let (Some(chores), Some(room), Some(furnished)) = (&mut chores, &room, &config.room) {
+        if furnished.recipe.is_some() {
+            crate::clean::adopt(world, chores, room, &furnished.objects);
+        } else {
+            let mut dirt = world.resource_mut::<Dirt>();
+            crate::clean::scatter(
+                &mut dirt,
+                &chores.fixtures,
+                config.world.dirt_specks,
+                &mut rng,
+            );
+        }
+        crate::clean::mark_floor(chores, room);
     }
     // Drawn last, so that a seed keeps its arena, light and battery with and without wind.
     let weather = draw_weather(&config.world, &mut rng);
@@ -884,7 +923,11 @@ pub fn start(
         table,
         thing,
         chores,
-        objects: config.room.as_ref().map(|r| r.objects.clone()).filter(|_| config.world.clean),
+        objects: config
+            .room
+            .as_ref()
+            .map(|r| r.objects.clone())
+            .filter(|_| config.world.clean),
     });
     Ok(())
 }
@@ -994,6 +1037,8 @@ impl HeadlessSim {
         let mut app = headless_app(seed);
         if config.world.clean {
             app.add_plugins(crate::clean::CleanPlugin);
+        } else if config.has_dirt() {
+            app.add_plugins(DirtPlugin);
         }
         app.finish();
         app.cleanup();

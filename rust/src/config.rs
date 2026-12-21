@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
-use objects::{Objects, RoomConfig};
+use objects::{FurnishConfig, Objects, Recipe, RoomConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -51,6 +51,8 @@ pub struct Settings {
     pub robot_radius_m: f32,
     pub things: (usize, usize),
     pub target: Option<String>,
+    pub room_type: Option<String>,
+    pub mess: Option<u8>,
     pub vision_s: Option<f32>,
     pub thing: Option<String>,
     pub reach_m: (f32, f32),
@@ -234,6 +236,12 @@ impl SimConfig {
             }
         };
         let objects = objects.filter(|_| world.furnished);
+        if world.room_type.is_some() && !world.furnished {
+            return Err(PyValueError::new_err("`room_type` needs `furnished`"));
+        }
+        if world.mess.is_some_and(|m| m > 3) {
+            return Err(PyValueError::new_err("`mess` is 0 to 3"));
+        }
         if world.course {
             let problem = if matches!(machine, Machine::Wheels(..)) {
                 Some("`course` is for robots with legs".to_string())
@@ -281,6 +289,24 @@ impl SimConfig {
         let room = match objects {
             Some(folder) => Some(Furnished {
                 objects: load_objects(folder)?,
+                recipe: match &world.room_type {
+                    Some(name) => {
+                        let recipe = Recipe::named(name).map_err(PyValueError::new_err)?;
+                        let config = FurnishConfig {
+                            robot_radius_m: world.robot_radius_m,
+                            mess: world.mess,
+                            target: world.target.clone(),
+                            lighting: LightingConfig {
+                                kinds: indoors.clone(),
+                                margin_m: 0.0,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        };
+                        Some(Arc::new((recipe, config)))
+                    }
+                    None => None,
+                },
                 config: RoomConfig {
                     size_m: world.room_size_m,
                     robot_radius_m: world.robot_radius_m,
@@ -430,7 +456,10 @@ impl SimConfig {
     /// spans them.
     #[getter]
     fn hand_limits_rad(&self) -> Vec<(f32, f32)> {
-        self.humanoid_arms().iter().flat_map(|a| a.limits_rad()).collect()
+        self.humanoid_arms()
+            .iter()
+            .flat_map(|a| a.limits_rad())
+            .collect()
     }
 
     /// Of the humanoid with hands, its arms at these ten angles (left first): for each hand, where the middle between
@@ -438,34 +467,14 @@ impl SimConfig {
     fn hand_grip(&self, angles_rad: Vec<f32>) -> PyResult<[[[f32; 3]; 3]; 2]> {
         let arms = self.humanoid_arms();
         if arms.len() != 2 || angles_rad.len() != 10 {
-            return Err(PyValueError::new_err("needs the humanoid with hands, and ten angles"));
+            return Err(PyValueError::new_err(
+                "needs the humanoid with hands, and ten angles",
+            ));
         }
         Ok([0, 1].map(|i| {
             let grip = arms[i].grip(&angles_rad[5 * i..5 * i + 5]);
             [grip.at_m, grip.points, grip.across.expect("always known")].map(|v| v.to_array())
         }))
-    }
-
-    /// Of the humanoid with hands: angles of one arm (0 left, 1 right; five angles) that bring its hand to a place in the
-    /// frame of the trunk, found from `angles_rad`. Its place counts first, then where it points, then `across`.
-    #[pyo3(signature = (side, angles_rad, at_m, points, across = None))]
-    fn hand_reach(
-        &self,
-        side: usize,
-        angles_rad: Vec<f32>,
-        at_m: [f32; 3],
-        points: [f32; 3],
-        across: Option<[f32; 3]>,
-    ) -> PyResult<Vec<f32>> {
-        let arms = self.humanoid_arms();
-        let arm = arms.get(side).filter(|_| angles_rad.len() == 5);
-        let arm = arm.ok_or_else(|| PyValueError::new_err("needs the humanoid with hands, side 0 or 1, and five angles"))?;
-        let goal = Grip {
-            at_m: at_m.into(),
-            points: points.into(),
-            across: across.map(Into::into),
-        };
-        Ok(arm.reach(&angles_rad, goal))
     }
 
     /// A robot with joints for practice elsewhere, as a dictionary: `mjcf`, the robot alone on its

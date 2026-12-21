@@ -113,6 +113,12 @@ class WorldConfig:
     """Small things on the floor of a furnished room."""
     target: str | None = None
     """What has to be in a furnished room, such as `chair`. Any object if `None`."""
+    room_type: str | None = None
+    """A furnished room made from one of the objects module's recipes instead: `living`,
+    `kitchen`, `bedroom`, `child`, `hall` or `office`, with doors, drawers, things out of place and
+    dirt. `room_size_m` and `things` don't apply."""
+    mess: int | None = None
+    """How messy a room from a recipe is, 0 (tidy) to 3; drawn for each room if `None`."""
     vision_s: float | None = None
     """Time that a vision model takes per picture on the onboard computer, if it runs one: sets how
     late its results come, and the computer's load and heat. See `signals["seen"]`."""

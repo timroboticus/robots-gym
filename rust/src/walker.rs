@@ -595,12 +595,19 @@ fn arm_of(design: &JointedDesign, body: &Link, side: &str) -> Result<crate::arm:
     let mirror = if side == "left" { 1.0 } else { -1.0 };
     // The palm is 0.169 m down the hand's link, and its pads are 0.0875 m down that, 0.03 across.
     arm.hand = Some(Hand {
-        joint: arm.joints.last().map(|j| j.name.clone()).unwrap_or_default(),
+        joint: arm
+            .joints
+            .last()
+            .map(|j| j.name.clone())
+            .unwrap_or_default(),
         link: format!("arm_{side}_hand_link"),
         at_m: Vec3::new(0.002, -0.169 - 0.0875, 0.0025 + mirror * 0.0295),
         points: Vec3::NEG_Y,
         across: Vec3::Z * mirror,
-        fingers: [format!("arm_{side}_hand_link"), format!("arm_{side}_hand_link")],
+        fingers: [
+            format!("arm_{side}_hand_link"),
+            format!("arm_{side}_hand_link"),
+        ],
     });
     crate::arm::describe(&arm, body)
 }
@@ -684,6 +691,11 @@ impl Walker {
                 .collect(),
             speeds: joints.iter().map(|j| j.velocity_rad_s).collect(),
         })
+    }
+
+    /// Rooms without steps: it doesn't climb, so that it doesn't take the edges of furniture for steps.
+    pub fn on_flat_floors(&mut self) {
+        self.extras.stairs = None;
     }
 
     /// The next mode, given what it measures.
@@ -1299,6 +1311,8 @@ mod tests {
             keep_wear: false,
             hands,
             clean: false,
+            room_type: None,
+            mess: None,
             dirt_specks: 0,
         }
     }

@@ -10,6 +10,7 @@ mod explored;
 mod kiwi;
 mod look;
 mod places;
+mod room_view;
 mod signals;
 mod table;
 mod viewer;
@@ -140,6 +141,19 @@ impl VecSim {
         .map_err(PyValueError::new_err)
     }
 
+    /// The room of simulation `index` as it is now, if it is made from a recipe: a dict with
+    /// `kind`, `mess`, `items`, `dirt` and `robot_at`. See `robots_gym.rooms`.
+    fn room<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let sim = self
+            .sims
+            .get(index)
+            .ok_or_else(|| PyValueError::new_err("no simulation of that index"))?;
+        match &self.config.room {
+            Some(furnished) => room_view::room(py, sim.world(), &furnished.objects),
+            None => Ok(None),
+        }
+    }
+
     /// The current state of every simulation, as arrays with one row each.
     fn signals<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let columns = signals::columns(&self.config);
@@ -154,7 +168,7 @@ impl VecSim {
         }
         let dict = signals::to_dict(py, rows, &columns)?;
         signals::add_images(&dict, &self.config, self.sims.iter().map(|s| s.world()))?;
-        clean::add_room(&dict, self.config.world.clean, self.sims.iter().map(|s| s.world()))?;
+        clean::add_room(&dict, &self.config, self.sims.iter().map(|s| s.world()))?;
         Ok(dict)
     }
 }

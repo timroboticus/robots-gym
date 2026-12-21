@@ -4,14 +4,18 @@ across a room's floor. Frames are Bevy's: y up, the robot's forward is its -z.""
 import heapq
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from robots_gym._sim import SimConfig
 from robots_gym.task import Array
 
+Vec = Sequence[float] | NDArray[Any]
 
-def rotate(turn: Sequence[float], v: Sequence[float]) -> Array:
+
+def rotate(turn: Vec, v: Vec) -> Array:
     """`v` turned by the quaternion `turn` (x, y, z, w)."""
     q = np.asarray(turn, dtype=float)
     u, w = q[:3], q[3]
@@ -19,7 +23,7 @@ def rotate(turn: Sequence[float], v: Sequence[float]) -> Array:
     return v + 2.0 * np.cross(u, np.cross(u, v) + w * v)
 
 
-def heading(turn: Sequence[float]) -> float:
+def heading(turn: Vec) -> float:
     """Of a body whose forward is its -z: 0 looking along -z of the world, growing to the left."""
     f = rotate(turn, (0.0, 0.0, -1.0))
     return math.atan2(-f[0], -f[2])
@@ -37,16 +41,17 @@ def wrap(angle: float) -> float:
 class Arms:
     """The two arms of `HUMANOID` with hands, in the frame of its trunk."""
 
-    # Starting points for the search, for the left arm (the right one mirrors it): hanging, forward and bent,
-    # forward and up.
+    # Starting points for the search, for the left arm (the right one mirrors it): hanging, forward
+    # and bent, forward and up.
     STARTS = ((0.0, 0.0, 0.0, 0.0, 0.0), (-0.6, 0.2, 0.0, 0.9, 0.0), (-1.2, 0.2, 0.0, 0.5, 0.0))
 
     def __init__(self, config: SimConfig) -> None:
         self.config = config
         self.limits = np.array(config.hand_limits_rad)
 
-    def grip(self, angles: Sequence[float]) -> Array:
-        """(2, 3, 3): per hand, the middle between its pads, where its fingers point, and the way its jaw closes."""
+    def grip(self, angles: Vec) -> Array:
+        """(2, 3, 3): per hand, the middle between its pads, where its fingers point, and the way
+        its jaw closes."""
         return np.array(self.config.hand_grip([float(a) for a in angles]))
 
     def _one(self, side: int, q: Array) -> Array:
@@ -57,17 +62,17 @@ class Arms:
     def solve(
         self,
         side: int,
-        at: Sequence[float],
-        points: Sequence[float] | None = None,
-        across: Sequence[float] | None = None,
-        start: Sequence[float] | None = None,
+        at: Vec,
+        points: Vec | None = None,
+        across: Vec | None = None,
+        start: Vec | None = None,
         turn_weight: float = 0.1,
     ) -> tuple[Array, float]:
-        """Five angles that bring one hand to `at`, pointing as near as it can to `points` with the jaw closing
-        along `across` (either way), and how far from `at` it stays."""
+        """Five angles that bring one hand to `at`, pointing as near as it can to `points` with the
+        jaw closing along `across` (either way), and how far from `at` it stays."""
         low, high = self.limits[5 * side : 5 * side + 5].T
         starts = [np.asarray(start, dtype=float)] if start is not None else []
-        mirror = np.array([1, -1, 1, -1, 1]) if side else np.ones(5)
+        mirror = -np.ones(5) if side else np.ones(5)
         starts += [np.array(s) * mirror for s in self.STARTS]
         best, best_cost, best_off = np.zeros(5), math.inf, math.inf
         goal = np.asarray(at, dtype=float)
@@ -107,65 +112,76 @@ class Arms:
                     break
             off = float(np.linalg.norm(r[:3]))
             cost = float(r @ r)
-            if (off < 0.01 and best_off >= 0.01) or (cost < best_cost and (off < 0.01) == (best_off < 0.01)):
+            if (off < 0.01 and best_off >= 0.01) or (
+                cost < best_cost and (off < 0.01) == (best_off < 0.01)
+            ):
                 best, best_cost, best_off = q, cost, off
             if best_off < 0.005:
                 break
         return best, best_off
 
-    def action(self, angles: Sequence[float]) -> Array:
+    def action(self, angles: Vec) -> Array:
         """The ten numbers of an action that turn the arms to these angles."""
         low, high = self.limits.T
         return np.clip((np.asarray(angles) - low) / (high - low) * 2 - 1, -1, 1)
 
 
 class Floor:
-    """Where the robot can stand in a room to clean: a grid of cells clear of furniture by `radius`."""
+    """Where the robot can stand: the cells of the floor clear of furniture (`true_room["free"]`),
+    kept clear by a radius."""
 
-    def __init__(self, room: dict, radius: float = 0.26, cell: float = 0.05) -> None:
-        self.cell = cell
-        self.half = room["size_m"] / 2
-        n = int(math.ceil(2 * self.half / cell))
-        self.n = n
-        xs = (np.arange(n) + 0.5) * cell - self.half
-        gx, gz = np.meshgrid(xs, xs, indexing="ij")
-        blocked = (np.abs(gx) > self.half - radius) | (np.abs(gz) > self.half - radius)
-        for piece in room["fixtures"]:
-            blocked |= _near_box(gx, gz, piece["at"], piece["yaw"], piece["size"], radius)
-        for piece in room["furniture"]:
-            blocked |= _near_box(gx, gz, piece["at"], piece["yaw"], piece["size"], radius)
-        self.blocked = blocked
+    def __init__(self, free: dict) -> None:
+        self.cell = float(free["cell_m"])
+        self.low = np.array(free["low"], dtype=float)
+        nx, nz = free["n"]
+        self.n = (int(nx), int(nz))
+        grid = np.frombuffer(free["free"], dtype=np.uint8).reshape(nz, nx).T
+        self._blocked = grid == 0
+        self._grown: dict[float, Array] = {}
 
-    def index(self, p: Sequence[float]) -> tuple[int, int]:
-        i = int((p[0] + self.half) / self.cell)
-        j = int((p[1] + self.half) / self.cell)
-        return min(max(i, 0), self.n - 1), min(max(j, 0), self.n - 1)
+    def blocked(self, radius: float) -> Array:
+        if radius not in self._grown:
+            k = int(math.ceil(radius / self.cell))
+            pad = np.pad(self._blocked, k, constant_values=True)
+            out = np.zeros_like(self._blocked)
+            nx, nz = self.n
+            for di in range(-k, k + 1):
+                for dj in range(-k, k + 1):
+                    if math.hypot(di, dj) * self.cell <= radius:
+                        out |= pad[k + di : k + di + nx, k + dj : k + dj + nz]
+            self._grown[radius] = out
+        return self._grown[radius]
+
+    def index(self, p: Vec) -> tuple[int, int]:
+        i = int((p[0] - self.low[0]) / self.cell)
+        j = int((p[1] - self.low[1]) / self.cell)
+        return min(max(i, 0), self.n[0] - 1), min(max(j, 0), self.n[1] - 1)
 
     def point(self, ij: tuple[int, int]) -> Array:
-        return (np.array(ij) + 0.5) * self.cell - self.half
+        return self.low + (np.array(ij) + 0.5) * self.cell
 
-    def free(self, p: Sequence[float]) -> bool:
-        return not self.blocked[self.index(p)]
+    def free(self, p: Vec, radius: float = 0.0) -> bool:
+        return not self.blocked(radius)[self.index(p)]
 
-    def nearest_free(self, p: Sequence[float]) -> Array:
+    def nearest_free(self, p: Vec, radius: float) -> Array:
+        blocked = self.blocked(radius)
         i0, j0 = self.index(p)
-        for r in range(0, 30):
-            found = [
-                (i, j)
-                for i in range(i0 - r, i0 + r + 1)
-                for j in range(j0 - r, j0 + r + 1)
-                if 0 <= i < self.n and 0 <= j < self.n and not self.blocked[i, j]
-            ]
-            if found:
-                return self.point(min(found, key=lambda c: (c[0] - i0) ** 2 + (c[1] - j0) ** 2))
-        return np.asarray(p, dtype=float)
+        if not blocked[i0, j0]:
+            return np.asarray(p, dtype=float)
+        free = np.argwhere(~blocked)
+        if len(free) == 0:
+            return np.asarray(p, dtype=float)
+        k = int(np.argmin((free[:, 0] - i0) ** 2 + (free[:, 1] - j0) ** 2))
+        return self.point((int(free[k, 0]), int(free[k, 1])))
 
-    def path(self, start: Sequence[float], goal: Sequence[float]) -> list[Array] | None:
-        """Corners of a short way from `start` to `goal`, or None if there is none. A start inside furniture's
-        margin may leave it."""
+    def path(self, start: Vec, goal: Vec, radius: float) -> list[Array] | None:
+        """Corners of a short way from `start` to `goal`, or None if there is none. It may leave a
+        start that is too near furniture."""
+        blocked = self.blocked(radius)
         a, b = self.index(start), self.index(goal)
-        if self.blocked[b]:
+        if blocked[b]:
             return None
+        nx, nz = self.n
         came: dict[tuple[int, int], tuple[int, int]] = {}
         cost = {a: 0.0}
         todo = [(0.0, a)]
@@ -176,7 +192,10 @@ class Floor:
                 break
             for di, dj in steps:
                 nxt = (c[0] + di, c[1] + dj)
-                if not (0 <= nxt[0] < self.n and 0 <= nxt[1] < self.n) or self.blocked[nxt]:
+                if not (0 <= nxt[0] < nx and 0 <= nxt[1] < nz):
+                    continue
+                # Out of a blocked start, but not into blocked cells from free ones.
+                if blocked[nxt] and not blocked[c]:
                     continue
                 new = cost[c] + math.hypot(di, dj)
                 if new < cost.get(nxt, math.inf):
@@ -191,23 +210,13 @@ class Floor:
         cells.reverse()
         corners = [np.asarray(start, dtype=float)]
         for k in range(1, len(cells)):
-            if not self._clear(corners[-1], self.point(cells[k])):
+            if not self._clear(corners[-1], self.point(cells[k]), blocked):
                 corners.append(self.point(cells[k - 1]))
         corners.append(np.asarray(goal, dtype=float))
         return corners[1:]
 
-    def _clear(self, a: Array, b: Array) -> bool:
+    def _clear(self, a: Array, b: Array, blocked: Array) -> bool:
         steps = int(np.linalg.norm(b - a) / (self.cell / 2)) + 1
-        return all(self.free(a + (b - a) * t) for t in np.linspace(0, 1, steps))
-
-
-def _near_box(gx: Array, gz: Array, at: Sequence[float], yaw: float, size: Sequence[float], radius: float) -> Array:
-    """Cells within `radius` of a box on the floor, of width size[0] and depth size[2], turned by `yaw`."""
-    s, c = math.sin(yaw), math.cos(yaw)
-    dx, dz = gx - at[0], gz - at[1]
-    # Into the box's frame: its local x is (cos, -sin), its local z (sin, cos).
-    lx = c * dx - s * dz
-    lz = s * dx + c * dz
-    ox = np.maximum(np.abs(lx) - size[0] / 2, 0)
-    oz = np.maximum(np.abs(lz) - size[2] / 2, 0)
-    return np.hypot(ox, oz) < radius
+        cells = {self.index(a + (b - a) * t) for t in np.linspace(0, 1, steps)}
+        start = self.index(a)
+        return all(not blocked[c] or c == start for c in cells)

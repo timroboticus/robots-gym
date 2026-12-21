@@ -3,14 +3,16 @@
 //! vacuum and a microfibre cloth, and dirt on the floor and the tables. What is where goes to Python as
 //! `signals["true_room"]`, for scripted rules and judging only.
 
-use std::f32::consts::{FRAC_PI_2, PI};
 use bevy::prelude::*;
 use engine::prelude::*;
-use objects::{Objects, RoomLayout};
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use objects::{Listed, Motion, Objects, Rect, RoomLayout};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
-use rand::seq::IndexedRandom;
+use pyo3::types::{PyBytes, PyDict, PyList};
 use rand::Rng;
+use rand::seq::IndexedRandom;
 use rand_chacha::ChaCha8Rng;
 
 use crate::episode::Episode;
@@ -75,9 +77,16 @@ enum Build {
     Table,
     Shelf,
     Container,
-    Cupboard { hinge_right: bool, open_rad: f32 },
-    Chest { open_m: [f32; 2] },
+    Cupboard {
+        hinge_right: bool,
+        open_rad: f32,
+    },
+    Chest {
+        open_m: [f32; 2],
+    },
     Bench,
+    /// Furniture of a room made from a recipe, spawned by the objects module.
+    Recipe,
 }
 
 /// A piece of furniture of ours. Its front faces its local +Z, and its origin is on the floor in its middle.
@@ -98,7 +107,8 @@ pub struct Fixture {
 
 impl Fixture {
     fn pose(&self) -> Transform {
-        Transform::from_xyz(self.at.x, 0.0, self.at.y).with_rotation(Quat::from_rotation_y(self.yaw))
+        Transform::from_xyz(self.at.x, 0.0, self.at.y)
+            .with_rotation(Quat::from_rotation_y(self.yaw))
     }
 
     /// Half its footprint along x and z of the room, turned by a multiple of a quarter.
@@ -136,6 +146,8 @@ pub struct Moving {
     /// Open from here on (rad or m), and as far as it goes.
     pub open_from: f32,
     pub most: f32,
+    /// To open it at the handle, latches and seals included.
+    pub force_n: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -148,6 +160,49 @@ pub struct Placed {
     pub size: Vec3,
     pub low_m: f32,
     pub mass_kg: f32,
+    pub home: Option<Spot>,
+}
+
+/// Where a thing belongs: a surface or a container's opening, in the room.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    /// The fixture it is on.
+    pub on: Option<String>,
+    pub at: Vec3,
+    pub half: Vec2,
+    pub yaw: f32,
+    pub container: bool,
+    pub reachable: bool,
+}
+
+/// Which cells of the floor are clear of furniture, row by row along x.
+#[derive(Clone, Debug, Default)]
+pub struct FreeFloor {
+    pub cell_m: f32,
+    pub low: Vec2,
+    pub n: UVec2,
+    pub free: Vec<u8>,
+}
+
+impl FreeFloor {
+    fn of(half: Vec2, free: impl Fn(Vec2) -> bool) -> Self {
+        let cell_m = 0.05;
+        let n = (half * 2.0 / cell_m).ceil().as_uvec2();
+        let low = -half;
+        let mut cells = Vec::with_capacity((n.x * n.y) as usize);
+        for j in 0..n.y {
+            for i in 0..n.x {
+                let p = low + (Vec2::new(i as f32, j as f32) + 0.5) * cell_m;
+                cells.push(free(p) as u8);
+            }
+        }
+        Self {
+            cell_m,
+            low,
+            n,
+            free: cells,
+        }
+    }
 }
 
 /// Everything of a room to clean.
@@ -158,6 +213,7 @@ pub struct Chores {
     pub things: Vec<Placed>,
     pub vacuum: Entity,
     pub cloth: Entity,
+    pub floor: FreeFloor,
 }
 
 /// Before anything is spawned.
@@ -184,7 +240,9 @@ fn rect_free(at: Vec2, half: Vec2, taken: &[(Vec2, Vec2)], room: &RoomLayout) ->
     let steps = (half * 2.0 / 0.05).ceil().as_ivec2() + 1;
     (0..steps.x).all(|i| {
         (0..steps.y).all(|j| {
-            let p = at - half + Vec2::new(i as f32, j as f32) * (half * 2.0 / (steps - 1).max(IVec2::ONE).as_vec2());
+            let p = at - half
+                + Vec2::new(i as f32, j as f32)
+                    * (half * 2.0 / (steps - 1).max(IVec2::ONE).as_vec2());
             room.is_free(p, 0.0)
         })
     })
@@ -201,9 +259,30 @@ impl Plan {
         let mut kinds: Vec<(&str, Build, Vec3, f32, bool)> = Vec::new();
         let table = |rng: &mut ChaCha8Rng| -> (&'static str, Vec3) {
             match rng.random_range(0..3) {
-                0 => ("coffee table", Vec3::new(rng.random_range(0.8..1.1), rng.random_range(0.4..0.47), rng.random_range(0.5..0.6))),
-                1 => ("side table", Vec3::new(rng.random_range(0.5..0.6), rng.random_range(0.5..0.62), rng.random_range(0.45..0.55))),
-                _ => ("dining table", Vec3::new(rng.random_range(0.9..1.2), rng.random_range(0.72..0.76), rng.random_range(0.7..0.8))),
+                0 => (
+                    "coffee table",
+                    Vec3::new(
+                        rng.random_range(0.8..1.1),
+                        rng.random_range(0.4..0.47),
+                        rng.random_range(0.5..0.6),
+                    ),
+                ),
+                1 => (
+                    "side table",
+                    Vec3::new(
+                        rng.random_range(0.5..0.6),
+                        rng.random_range(0.5..0.62),
+                        rng.random_range(0.45..0.55),
+                    ),
+                ),
+                _ => (
+                    "dining table",
+                    Vec3::new(
+                        rng.random_range(0.9..1.2),
+                        rng.random_range(0.72..0.76),
+                        rng.random_range(0.7..0.8),
+                    ),
+                ),
             }
         };
         let (cls, size) = table(rng);
@@ -213,15 +292,40 @@ impl Plan {
             kinds.push((cls, Build::Table, size, size.y, false));
         }
         let h = rng.random_range(0.55..0.75);
-        kinds.push(("shelf", Build::Shelf, Vec3::new(rng.random_range(0.6..0.8), h, 0.3), h, true));
+        kinds.push((
+            "shelf",
+            Build::Shelf,
+            Vec3::new(rng.random_range(0.6..0.8), h, 0.3),
+            h,
+            true,
+        ));
         let h = rng.random_range(0.3..0.4);
-        kinds.push(("toy box", Build::Container, Vec3::new(0.45, h, 0.35), h, true));
+        kinds.push((
+            "toy box",
+            Build::Container,
+            Vec3::new(0.45, h, 0.35),
+            h,
+            true,
+        ));
         let h = rng.random_range(0.28..0.35);
         kinds.push(("bin", Build::Container, Vec3::new(0.28, h, 0.28), h, true));
-        let open = if rng.random_bool(0.4) { rng.random_range(0.5..1.6) } else { 0.0 };
+        let open = if rng.random_bool(0.4) {
+            rng.random_range(0.5..1.6)
+        } else {
+            0.0
+        };
         let h = rng.random_range(0.75..0.9);
-        let cupboard = Build::Cupboard { hinge_right: rng.random_bool(0.5), open_rad: open };
-        kinds.push(("cupboard", cupboard, Vec3::new(rng.random_range(0.42..0.5), h, 0.38), h, true));
+        let cupboard = Build::Cupboard {
+            hinge_right: rng.random_bool(0.5),
+            open_rad: open,
+        };
+        kinds.push((
+            "cupboard",
+            cupboard,
+            Vec3::new(rng.random_range(0.42..0.5), h, 0.38),
+            h,
+            true,
+        ));
         let mut open_m = [0.0; 2];
         for o in &mut open_m {
             if rng.random_bool(0.35) {
@@ -229,8 +333,20 @@ impl Plan {
             }
         }
         let h = rng.random_range(0.55..0.75);
-        kinds.push(("dresser", Build::Chest { open_m }, Vec3::new(0.6, h, 0.4), h, true));
-        kinds.push(("bench", Build::Bench, Vec3::new(1.1, 0.38, 0.35), 0.38, true));
+        kinds.push((
+            "dresser",
+            Build::Chest { open_m },
+            Vec3::new(0.6, h, 0.4),
+            h,
+            true,
+        ));
+        kinds.push((
+            "bench",
+            Build::Bench,
+            Vec3::new(1.1, 0.38, 0.35),
+            0.38,
+            true,
+        ));
 
         for (n, (cls, build, size, top_m, against_wall)) in kinds.into_iter().enumerate() {
             let mut placed = None;
@@ -245,7 +361,10 @@ impl Plan {
                     (at, yaw)
                 } else {
                     let reach = half_room - 1.0;
-                    let at = Vec2::new(rng.random_range(-reach..reach), rng.random_range(-reach..reach));
+                    let at = Vec2::new(
+                        rng.random_range(-reach..reach),
+                        rng.random_range(-reach..reach),
+                    );
                     (at, rng.random_range(0..4) as f32 * FRAC_PI_2)
                 };
                 let piece = Fixture {
@@ -261,8 +380,8 @@ impl Plan {
                 let half = piece.half();
                 // A table can be reached all around, other furniture from its front.
                 let front_half = if against_wall {
-                    let along = (piece.front().perp().abs() * size.x / 2.0) + piece.front().abs() * FRONT_M / 2.0;
-                    along
+                    (piece.front().perp().abs() * size.x / 2.0)
+                        + piece.front().abs() * FRONT_M / 2.0
                 } else {
                     half + FRONT_M
                 };
@@ -273,7 +392,9 @@ impl Plan {
                 };
                 let clear = rect_free(at, half, &bodies, room)
                     && rect_free(front_at, front_half, &bodies, room)
-                    && !fronts.iter().any(|(c, h)| (at - *c).abs().cmplt(half + *h).all());
+                    && !fronts
+                        .iter()
+                        .any(|(c, h)| (at - *c).abs().cmplt(half + *h).all());
                 if clear {
                     placed = Some((piece, (front_at, front_half)));
                     break;
@@ -296,7 +417,11 @@ impl Plan {
     }
 }
 
-fn place_things(fixtures: &[Fixture], objects: &Objects, rng: &mut ChaCha8Rng) -> Vec<(usize, usize, Vec2, f32)> {
+fn place_things(
+    fixtures: &[Fixture],
+    objects: &Objects,
+    rng: &mut ChaCha8Rng,
+) -> Vec<(usize, usize, Vec2, f32)> {
     let mut out: Vec<(usize, usize, Vec2, f32)> = Vec::new();
     let usable: Vec<(usize, &str)> = THINGS
         .iter()
@@ -306,7 +431,9 @@ fn place_things(fixtures: &[Fixture], objects: &Objects, rng: &mut ChaCha8Rng) -
             (size.x.min(size.z) <= WIDEST_M && size.y < 0.25).then_some((i, *home))
         })
         .collect();
-    let tables: Vec<usize> = (0..fixtures.len()).filter(|&i| fixtures[i].build == Build::Table).collect();
+    let tables: Vec<usize> = (0..fixtures.len())
+        .filter(|&i| fixtures[i].build == Build::Table)
+        .collect();
     if usable.is_empty() || tables.is_empty() {
         return out;
     }
@@ -325,7 +452,10 @@ fn place_things(fixtures: &[Fixture], objects: &Objects, rng: &mut ChaCha8Rng) -
         let piece = &fixtures[on];
         let inner = piece.size.xz() / 2.0 - if piece.container() { 0.08 } else { 0.07 };
         for _ in 0..30 {
-            let mut local = Vec2::new(rng.random_range(-inner.x..inner.x), rng.random_range(-inner.y..inner.y));
+            let mut local = Vec2::new(
+                rng.random_range(-inner.x..inner.x),
+                rng.random_range(-inner.y..inner.y),
+            );
             // Most within reach of an edge.
             if piece.build == Build::Table && rng.random_bool(0.8) {
                 let edge = rng.random_range(0..4);
@@ -355,7 +485,9 @@ fn find_start(room: &RoomLayout, bodies: &[(Vec2, Vec2)], rng: &mut ChaCha8Rng) 
     let half = room.size_m / 2.0 - 0.4;
     for _ in 0..300 {
         let p = Vec2::new(rng.random_range(-half..half), rng.random_range(-half..half));
-        let clear = bodies.iter().all(|(c, h)| ((p - *c).abs() - *h).max(Vec2::ZERO).length() > 0.4);
+        let clear = bodies
+            .iter()
+            .all(|(c, h)| ((p - *c).abs() - *h).max(Vec2::ZERO).length() > 0.4);
         if clear && room.is_free(p, 0.35) {
             return Some(p);
         }
@@ -368,12 +500,17 @@ fn wood() -> MaterialSpec {
 }
 
 fn board(name: &str, size: Vec3, at: Vec3, color: Color) -> GeomDef {
-    GeomDef::solid(name, Shape::Box(size), wood()).at(Transform::from_translation(at)).colored(color)
+    GeomDef::solid(name, Shape::Box(size), wood())
+        .at(Transform::from_translation(at))
+        .colored(color)
 }
 
 fn bar(name: &str, at: Vec3, along: Vec3, length: f32) -> GeomDef {
     let turn = Quat::from_rotation_arc(Vec3::Y, along);
-    let shape = Shape::Cylinder { radius: 0.006, length };
+    let shape = Shape::Cylinder {
+        radius: 0.006,
+        length,
+    };
     GeomDef::solid(name, shape, parts::catalog().materials["steel"].clone())
         .at(Transform::from_translation(at).with_rotation(turn))
         .colored(Color::srgb(0.75, 0.75, 0.78))
@@ -399,14 +536,26 @@ const WHITE: Color = Color::srgb(0.9, 0.9, 0.88);
 fn carcass(size: Vec3, open_front: bool) -> Vec<(Vec3, Vec3)> {
     let (w, h, d, t) = (size.x, size.y, size.z, BOARD_M);
     let mut boxes = vec![
-        (Vec3::new(t, h, d), Vec3::new(-w / 2.0 + t / 2.0, h / 2.0, 0.0)),
-        (Vec3::new(t, h, d), Vec3::new(w / 2.0 - t / 2.0, h / 2.0, 0.0)),
+        (
+            Vec3::new(t, h, d),
+            Vec3::new(-w / 2.0 + t / 2.0, h / 2.0, 0.0),
+        ),
+        (
+            Vec3::new(t, h, d),
+            Vec3::new(w / 2.0 - t / 2.0, h / 2.0, 0.0),
+        ),
         (Vec3::new(w, t, d), Vec3::new(0.0, h - t / 2.0, 0.0)),
         (Vec3::new(w - 2.0 * t, t, d), Vec3::new(0.0, 0.06, 0.0)),
-        (Vec3::new(w - 2.0 * t, h - t, t), Vec3::new(0.0, (h - t) / 2.0, -d / 2.0 + t / 2.0)),
+        (
+            Vec3::new(w - 2.0 * t, h - t, t),
+            Vec3::new(0.0, (h - t) / 2.0, -d / 2.0 + t / 2.0),
+        ),
     ];
     if !open_front {
-        boxes.push((Vec3::new(w - 2.0 * t, 0.05, t), Vec3::new(0.0, 0.025, d / 2.0 - t / 2.0)));
+        boxes.push((
+            Vec3::new(w - 2.0 * t, 0.05, t),
+            Vec3::new(0.0, 0.025, d / 2.0 - t / 2.0),
+        ));
     }
     boxes
 }
@@ -423,12 +572,27 @@ impl Plan {
             let (w, h, d, t) = (piece.size.x, piece.size.y, piece.size.z, BOARD_M);
             let mut statics: Vec<GeomDef> = Vec::new();
             match piece.build {
+                Build::Recipe => {}
                 Build::Table | Build::Bench => {
-                    let top = if piece.build == Build::Bench { 0.03 } else { 0.025 };
-                    let color = if piece.build == Build::Bench { DARK } else { LIGHT };
-                    statics.push(board("top", Vec3::new(w, top, d), Vec3::new(0.0, h - top / 2.0, 0.0), color));
+                    let top = if piece.build == Build::Bench {
+                        0.03
+                    } else {
+                        0.025
+                    };
+                    let color = if piece.build == Build::Bench {
+                        DARK
+                    } else {
+                        LIGHT
+                    };
+                    statics.push(board(
+                        "top",
+                        Vec3::new(w, top, d),
+                        Vec3::new(0.0, h - top / 2.0, 0.0),
+                        color,
+                    ));
                     for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                        let at = Vec3::new(x * (w / 2.0 - 0.04), (h - top) / 2.0, z * (d / 2.0 - 0.04));
+                        let at =
+                            Vec3::new(x * (w / 2.0 - 0.04), (h - top) / 2.0, z * (d / 2.0 - 0.04));
                         statics.push(board("leg", Vec3::new(0.04, h - top, 0.04), at, DARK));
                     }
                 }
@@ -436,24 +600,54 @@ impl Plan {
                     for (size, at) in carcass(piece.size, true) {
                         statics.push(board("board", size, at, WHITE));
                     }
-                    statics.push(board("shelf", Vec3::new(w - 2.0 * t, t, d - t), Vec3::new(0.0, h / 2.0, t / 2.0), WHITE));
+                    statics.push(board(
+                        "shelf",
+                        Vec3::new(w - 2.0 * t, t, d - t),
+                        Vec3::new(0.0, h / 2.0, t / 2.0),
+                        WHITE,
+                    ));
                 }
                 Build::Container => {
-                    let color = if piece.cls == "bin" { Color::srgb(0.3, 0.3, 0.32) } else { Color::srgb(0.85, 0.3, 0.25) };
-                    statics.push(board("bottom", Vec3::new(w, t, d), Vec3::new(0.0, t / 2.0, 0.0), color));
+                    let color = if piece.cls == "bin" {
+                        Color::srgb(0.3, 0.3, 0.32)
+                    } else {
+                        Color::srgb(0.85, 0.3, 0.25)
+                    };
+                    statics.push(board(
+                        "bottom",
+                        Vec3::new(w, t, d),
+                        Vec3::new(0.0, t / 2.0, 0.0),
+                        color,
+                    ));
                     for (size, at) in [
-                        (Vec3::new(t, h, d), Vec3::new(-w / 2.0 + t / 2.0, h / 2.0, 0.0)),
-                        (Vec3::new(t, h, d), Vec3::new(w / 2.0 - t / 2.0, h / 2.0, 0.0)),
-                        (Vec3::new(w - 2.0 * t, h, t), Vec3::new(0.0, h / 2.0, -d / 2.0 + t / 2.0)),
-                        (Vec3::new(w - 2.0 * t, h, t), Vec3::new(0.0, h / 2.0, d / 2.0 - t / 2.0)),
+                        (
+                            Vec3::new(t, h, d),
+                            Vec3::new(-w / 2.0 + t / 2.0, h / 2.0, 0.0),
+                        ),
+                        (
+                            Vec3::new(t, h, d),
+                            Vec3::new(w / 2.0 - t / 2.0, h / 2.0, 0.0),
+                        ),
+                        (
+                            Vec3::new(w - 2.0 * t, h, t),
+                            Vec3::new(0.0, h / 2.0, -d / 2.0 + t / 2.0),
+                        ),
+                        (
+                            Vec3::new(w - 2.0 * t, h, t),
+                            Vec3::new(0.0, h / 2.0, d / 2.0 - t / 2.0),
+                        ),
                     ] {
                         statics.push(board("wall", size, at, color));
                     }
                 }
-                Build::Cupboard { hinge_right, open_rad } => {
+                Build::Cupboard {
+                    hinge_right,
+                    open_rad,
+                } => {
                     let mut root = BodyDef::new(&piece.id, JointDef::Fixed).at(pose);
                     for (k, (size, at)) in carcass(piece.size, false).into_iter().enumerate() {
-                        root.geoms.push(board(&format!("board{k}"), size, at, WHITE));
+                        root.geoms
+                            .push(board(&format!("board{k}"), size, at, WHITE));
                     }
                     let side = if hinge_right { 1.0 } else { -1.0 };
                     let door_w = w - 0.004;
@@ -467,13 +661,24 @@ impl Plan {
                         limits_rad: Some((0.0, 1.92)),
                         start_rad: open_rad,
                     };
-                    let mut door = BodyDef::new("door", joint).at(Transform::from_xyz(side * (w / 2.0 - 0.002), 0.05, d / 2.0 + t / 2.0));
-                    door.geoms.push(board("door", Vec3::new(door_w, door_h, t), Vec3::new(-side * door_w / 2.0, door_h / 2.0, 0.0), WHITE));
+                    let mut door = BodyDef::new("door", joint).at(Transform::from_xyz(
+                        side * (w / 2.0 - 0.002),
+                        0.05,
+                        d / 2.0 + t / 2.0,
+                    ));
+                    door.geoms.push(board(
+                        "door",
+                        Vec3::new(door_w, door_h, t),
+                        Vec3::new(-side * door_w / 2.0, door_h / 2.0, 0.0),
+                        WHITE,
+                    ));
                     let handle_y = (h * 0.6).clamp(0.4, 0.55) - 0.05;
                     let face = Vec3::new(-side * (door_w - 0.045), handle_y, t / 2.0);
                     let middle = handle(&mut door.geoms, "handle", face, Vec3::Z, Vec3::Y);
                     root.children.push(door);
-                    let tree = commands.spawn((Name::new(piece.id.clone()), BodyTree(root))).id();
+                    let tree = commands
+                        .spawn((Name::new(piece.id.clone()), BodyTree(root)))
+                        .id();
                     piece.tree = Some(tree);
                     moving.push(Moving {
                         id: format!("{}_door", piece.id),
@@ -486,12 +691,14 @@ impl Plan {
                         bar: Vec3::Y,
                         open_from: 0.1,
                         most: 1.92,
+                        force_n: 1.0,
                     });
                 }
                 Build::Chest { open_m } => {
                     let mut root = BodyDef::new(&piece.id, JointDef::Fixed).at(pose);
                     for (k, (size, at)) in carcass(piece.size, true).into_iter().enumerate() {
-                        root.geoms.push(board(&format!("board{k}"), size, at, LIGHT));
+                        root.geoms
+                            .push(board(&format!("board{k}"), size, at, LIGHT));
                     }
                     let drawer_h = (h - 0.08) / 2.0;
                     let travel = d - 0.08;
@@ -507,14 +714,35 @@ impl Plan {
                             start_m: open,
                         };
                         let name = format!("drawer{k}");
-                        let mut drawer = BodyDef::new(&name, joint).at(Transform::from_xyz(0.0, low, 0.0));
+                        let mut drawer =
+                            BodyDef::new(&name, joint).at(Transform::from_xyz(0.0, low, 0.0));
                         let inner = Vec3::new(w - 2.0 * t - 0.03, drawer_h - 0.03, d - 0.04);
-                        drawer.geoms.push(board("front", Vec3::new(w - 2.0 * t - 0.004, drawer_h - 0.006, t), Vec3::new(0.0, drawer_h / 2.0, d / 2.0 - t / 2.0), LIGHT));
-                        drawer.geoms.push(board("bottom", Vec3::new(inner.x, 0.01, inner.z), Vec3::new(0.0, 0.01, 0.0), LIGHT));
+                        drawer.geoms.push(board(
+                            "front",
+                            Vec3::new(w - 2.0 * t - 0.004, drawer_h - 0.006, t),
+                            Vec3::new(0.0, drawer_h / 2.0, d / 2.0 - t / 2.0),
+                            LIGHT,
+                        ));
+                        drawer.geoms.push(board(
+                            "bottom",
+                            Vec3::new(inner.x, 0.01, inner.z),
+                            Vec3::new(0.0, 0.01, 0.0),
+                            LIGHT,
+                        ));
                         for x in [-1.0, 1.0] {
-                            drawer.geoms.push(board(&format!("side{x}"), Vec3::new(0.012, inner.y, inner.z), Vec3::new(x * inner.x / 2.0, inner.y / 2.0, 0.0), LIGHT));
+                            drawer.geoms.push(board(
+                                &format!("side{x}"),
+                                Vec3::new(0.012, inner.y, inner.z),
+                                Vec3::new(x * inner.x / 2.0, inner.y / 2.0, 0.0),
+                                LIGHT,
+                            ));
                         }
-                        drawer.geoms.push(board("back", Vec3::new(inner.x, inner.y, 0.012), Vec3::new(0.0, inner.y / 2.0, -inner.z / 2.0), LIGHT));
+                        drawer.geoms.push(board(
+                            "back",
+                            Vec3::new(inner.x, inner.y, 0.012),
+                            Vec3::new(0.0, inner.y / 2.0, -inner.z / 2.0),
+                            LIGHT,
+                        ));
                         let face = Vec3::new(0.0, drawer_h * 0.55, d / 2.0);
                         let middle = handle(&mut drawer.geoms, "handle", face, Vec3::Z, Vec3::X);
                         root.children.push(drawer);
@@ -529,9 +757,12 @@ impl Plan {
                             bar: Vec3::X,
                             open_from: 0.03,
                             most: travel,
+                            force_n: 2.0,
                         });
                     }
-                    let tree = commands.spawn((Name::new(piece.id.clone()), BodyTree(root))).id();
+                    let tree = commands
+                        .spawn((Name::new(piece.id.clone()), BodyTree(root)))
+                        .id();
                     piece.tree = Some(tree);
                     for m in moving.iter_mut().filter(|m| m.on == piece.id) {
                         m.tree = tree;
@@ -540,7 +771,14 @@ impl Plan {
             }
             for geom in statics {
                 let at = pose * geom.pose;
-                commands.spawn((Name::new(piece.id.clone()), StaticGeom(GeomDef { pose: Transform::IDENTITY, ..geom }), at));
+                commands.spawn((
+                    Name::new(piece.id.clone()),
+                    StaticGeom(GeomDef {
+                        pose: Transform::IDENTITY,
+                        ..geom
+                    }),
+                    at,
+                ));
             }
             if piece.build == Build::Bench {
                 let (stick, pad) = spawn_tools(commands, piece);
@@ -554,8 +792,15 @@ impl Plan {
             let piece = &fixtures[on];
             let spec = &objects.all[object];
             let (low, _) = spec.mesh.bounds();
-            let floor = if piece.container() { BOARD_M } else { piece.top_m };
-            let at = piece.pose().transform_point(Vec3::new(local.x, floor - low.y + 0.003, local.y));
+            let floor = if piece.container() {
+                BOARD_M
+            } else {
+                piece.top_m
+            };
+            let at =
+                piece
+                    .pose()
+                    .transform_point(Vec3::new(local.x, floor - low.y + 0.003, local.y));
             let pose = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(turn));
             let material = MaterialSpec {
                 id: spec.spec.id.clone(),
@@ -564,12 +809,28 @@ impl Plan {
                 source: "estimate".into(),
                 ..default()
             };
-            let geom = GeomDef::new("object", Shape::Mesh(spec.mesh.clone()), spec.spec.mass_kg, material);
+            let geom = GeomDef::new(
+                "object",
+                Shape::Mesh(spec.mesh.clone()),
+                spec.spec.mass_kg,
+                material,
+            );
             let id = format!("{}{n}", spec.spec.id);
             let mut body = BodyDef::new(&id, JointDef::Free).at(pose);
             body.geoms.push(geom);
             let entity = commands.spawn((Name::new(id.clone()), BodyTree(body))).id();
-            let belongs = THINGS.iter().find(|t| t.0 == spec.spec.id).map_or("", |t| t.1);
+            let belongs = THINGS
+                .iter()
+                .find(|t| t.0 == spec.spec.id)
+                .map_or("", |t| t.1);
+            let home = fixtures.iter().find(|f| f.cls == belongs).map(|f| Spot {
+                on: Some(f.id.clone()),
+                at: Vec3::new(f.at.x, f.top_m, f.at.y),
+                half: f.size.xz() / 2.0 - 0.06,
+                yaw: f.yaw,
+                container: f.container(),
+                reachable: true,
+            });
             things.push(Placed {
                 id,
                 cls: spec.spec.class.clone(),
@@ -578,6 +839,7 @@ impl Plan {
                 size: spec.size(),
                 low_m: -low.y,
                 mass_kg: spec.spec.mass_kg,
+                home,
             });
         }
         Chores {
@@ -586,29 +848,248 @@ impl Plan {
             things,
             vacuum: vacuum.expect("there is a bench"),
             cloth: cloth.expect("there is a bench"),
+            floor: FreeFloor::default(),
         }
     }
+}
+
+const BENCH_M: Vec3 = Vec3::new(1.0, 0.38, 0.35);
+
+/// For a room made from a recipe: a bench for the tools against a wall, with free floor in front, away from the
+/// room's doors and the robot. `None` if there is no such place.
+pub fn tool_plan(room: &RoomLayout, rng: &mut ChaCha8Rng) -> Option<Plan> {
+    let interior = room.interior.as_ref()?;
+    let walls = &interior.walls;
+    let mut tries = Vec::new();
+    for (w, wall) in walls.iter().enumerate() {
+        let mut s = BENCH_M.x / 2.0 + 0.05;
+        while s < wall.length() - BENCH_M.x / 2.0 - 0.05 {
+            tries.push((w, s));
+            s += 0.1;
+        }
+    }
+    use rand::seq::SliceRandom;
+    tries.shuffle(rng);
+    let clear = |rect: &Rect| {
+        rect.samples(0.05).iter().all(|&p| interior.is_free(p, 0.0))
+            && interior
+                .radiators
+                .iter()
+                .all(|(r, _, _)| !r.meets(rect, 0.02))
+            && interior.doors.iter().all(|d| {
+                !d.front(walls).meets(rect, 0.05)
+                    && d.sweep(walls).is_none_or(|sweep| !sweep.meets(rect))
+            })
+    };
+    for (w, s) in tries {
+        let inward = walls[w].inward();
+        let at = walls[w].at(s) + inward * (BENCH_M.z / 2.0 + 0.02);
+        let yaw = inward.x.atan2(inward.y);
+        let body = Rect::new(at, yaw, BENCH_M.xz() / 2.0);
+        let front_at = at + inward * (BENCH_M.z / 2.0 + FRONT_M / 2.0);
+        let front = Rect::new(
+            front_at,
+            yaw,
+            Vec2::new(BENCH_M.x / 2.0 + 0.2, FRONT_M / 2.0),
+        );
+        if body.distance(room.start) > 0.6 && clear(&body) && clear(&front) {
+            let bench = Fixture {
+                id: "bench".into(),
+                cls: "bench".into(),
+                at,
+                yaw,
+                size: BENCH_M,
+                top_m: BENCH_M.y,
+                build: Build::Bench,
+                tree: None,
+            };
+            return Some(Plan {
+                fixtures: vec![bench],
+                things: Vec::new(),
+                start: room.start,
+                heading: room.heading,
+            });
+        }
+    }
+    None
+}
+
+/// Adds the furniture, doors, drawers and things of a room made from a recipe, once spawned, to the bench and tools.
+pub fn adopt(world: &mut World, chores: &mut Chores, room: &RoomLayout, objects: &Objects) {
+    let Some(interior) = &room.interior else {
+        return;
+    };
+    let listed: HashMap<String, Entity> = world
+        .query::<(Entity, &Listed)>()
+        .iter(world)
+        .map(|(e, l)| (l.0.clone(), e))
+        .collect();
+    for (i, f) in interior.furniture.iter().enumerate() {
+        if f.is_mat() {
+            continue;
+        }
+        let id = format!("f{i}");
+        let top_m = f
+            .surfaces
+            .iter()
+            .filter(|s| s.behind.is_none())
+            .map(|s| f.base_m + s.at.y)
+            .fold(0.0, f32::max);
+        let container = interior
+            .homes
+            .iter()
+            .any(|h| h.on.is_some_and(|(k, _)| k == i) && h.volume_m3.is_some());
+        let tree = listed.get(&id).copied();
+        chores.fixtures.push(Fixture {
+            id: id.clone(),
+            cls: f.class.clone(),
+            at: f.rect.at,
+            yaw: f.rect.yaw,
+            size: Vec3::new(
+                f.rect.half.x * 2.0,
+                f.base_m + f.height_m,
+                f.rect.half.y * 2.0,
+            ),
+            top_m,
+            build: if container {
+                Build::Container
+            } else {
+                Build::Recipe
+            },
+            tree,
+        });
+        let (Some(built), Some(tree)) = (f.built(), tree) else {
+            continue;
+        };
+        for (k, m) in built.moving.iter().enumerate() {
+            if !m.reachable {
+                continue;
+            }
+            let (slides, cls) = match m.motion {
+                Motion::Slide { .. } => (true, "drawer"),
+                Motion::Hinge { axis } if axis.y.abs() > 0.5 => (false, "door"),
+                Motion::Hinge { .. } => (false, "lid"),
+            };
+            chores.moving.push(Moving {
+                id: format!("{id}.{k}"),
+                cls: cls.into(),
+                on: id.clone(),
+                tree,
+                body: m.name.clone(),
+                slides,
+                handle: m.handle,
+                bar: if slides { Vec3::X } else { Vec3::Y },
+                open_from: if slides {
+                    0.05
+                } else {
+                    0.17f32.min(m.limits.1 / 2.0)
+                },
+                most: m.limits.1,
+                force_n: m.force_n,
+            });
+        }
+    }
+    for (i, t) in interior.things.iter().enumerate() {
+        let id = format!("t{i}");
+        let Some(&entity) = listed.get(&id) else {
+            continue;
+        };
+        let object = &objects.all[t.object];
+        let home = &interior.homes[t.belongs];
+        let belongs = match home.on {
+            Some((f, _)) => interior.furniture[f].class.clone(),
+            None => home.name.clone(),
+        };
+        let (low, _) = object.mesh.bounds();
+        chores.things.push(Placed {
+            id,
+            cls: object.spec.class.clone(),
+            belongs,
+            entity,
+            size: object.size(),
+            low_m: -low.y,
+            mass_kg: object.spec.mass_kg,
+            home: Some(Spot {
+                on: home.on.map(|(f, _)| format!("f{f}")),
+                at: home.at,
+                half: home.half,
+                yaw: home.yaw,
+                container: home.volume_m3.is_some(),
+                reachable: home.reachable,
+            }),
+        });
+    }
+}
+
+/// Marks the floor that furniture, ours included, leaves free.
+pub fn mark_floor(chores: &mut Chores, room: &RoomLayout) {
+    let half = room
+        .interior
+        .as_ref()
+        .map_or(Vec2::splat(room.size_m / 2.0), |i| i.floor.size / 2.0);
+    let ours: Vec<Rect> = chores
+        .fixtures
+        .iter()
+        .filter(|f| f.build != Build::Recipe)
+        .map(|f| Rect::new(f.at, f.yaw, f.size.xz() / 2.0))
+        .collect();
+    chores.floor = FreeFloor::of(half, |p| {
+        let room_free = match &room.interior {
+            Some(interior) => {
+                interior.floor.holds(p, 0.0)
+                    && interior.clear_of_furniture(p, 0.0)
+                    && interior.radiators.iter().all(|(r, _, _)| !r.contains(p))
+            }
+            None => room.is_free(p, 0.0),
+        };
+        room_free && ours.iter().all(|r| !r.contains(p))
+    });
 }
 
 /// Dust, sand, hair and fluff over the floor and in a few dirtier patches, crumbs on the tables.
 pub fn scatter(dirt: &mut Dirt, fixtures: &[Fixture], specks: u32, rng: &mut ChaCha8Rng) {
     dirt.drop_from_m = 2.0;
     let kind = |name: &str| dirt.kind(name).expect("a preset");
-    let (dust, sand, crumb, hair, fluff) = (kind("dust"), kind("sand"), kind("crumb"), kind("hair"), kind("fluff"));
-    let tables: Vec<&Fixture> = fixtures.iter().filter(|f| f.build == Build::Table).collect();
+    let (dust, sand, crumb, hair, fluff) = (
+        kind("dust"),
+        kind("sand"),
+        kind("crumb"),
+        kind("hair"),
+        kind("fluff"),
+    );
+    let tables: Vec<&Fixture> = fixtures
+        .iter()
+        .filter(|f| f.build == Build::Table)
+        .collect();
     let on_tables = specks / 10;
     for table in &tables {
         let half = table.half() - 0.03;
-        dirt.scatter(crumb, on_tables / tables.len() as u32, table.at - half, table.at + half);
+        dirt.scatter(
+            crumb,
+            on_tables / tables.len() as u32,
+            table.at - half,
+            table.at + half,
+        );
     }
     let floor = specks - on_tables;
-    let half_room = fixtures.iter().map(|f| (f.at.abs() + f.half()).max_element()).fold(1.5f32, f32::max);
+    let half_room = fixtures
+        .iter()
+        .map(|f| (f.at.abs() + f.half()).max_element())
+        .fold(1.5f32, f32::max);
     let everywhere = floor * 4 / 10;
-    dirt.scatter(dust, everywhere, Vec2::splat(-half_room), Vec2::splat(half_room));
+    dirt.scatter(
+        dust,
+        everywhere,
+        Vec2::splat(-half_room),
+        Vec2::splat(half_room),
+    );
     let patches = rng.random_range(2..=3);
     for _ in 0..patches {
         let side = rng.random_range(0.6..1.0);
-        let middle = Vec2::new(rng.random_range(-half_room + 0.8..half_room - 0.8), rng.random_range(-half_room + 0.8..half_room - 0.8));
+        let middle = Vec2::new(
+            rng.random_range(-half_room + 0.8..half_room - 0.8),
+            rng.random_range(-half_room + 0.8..half_room - 0.8),
+        );
         let (low, high) = (middle - side / 2.0, middle + side / 2.0);
         let share = (floor - everywhere) / patches;
         dirt.scatter(dust, share * 6 / 10, low, high);
@@ -627,22 +1108,53 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
     let x = -bench.size.x / 2.0 + 0.2;
     let lean = 38f32.to_radians();
     let rests_at = 0.55;
-    let neck = Vec3::new(x, HEAD_M[1] + 0.015, bench.size.z / 2.0 + rests_at * lean.cos() + 0.01);
-    let mat = GeomDef::new("mat", Shape::Box(Vec3::new(0.26, 0.004, 0.18)), 0.1, rubber.clone())
-        .colored(Color::srgb(0.1, 0.1, 0.1));
-    commands.spawn((Name::new("vacuum mat"), StaticGeom(mat), pose * Transform::from_xyz(x, 0.002, neck.z + 0.02)));
+    let neck = Vec3::new(
+        x,
+        HEAD_M[1] + 0.015,
+        bench.size.z / 2.0 + rests_at * lean.cos() + 0.01,
+    );
+    let mat = GeomDef::new(
+        "mat",
+        Shape::Box(Vec3::new(0.26, 0.004, 0.18)),
+        0.1,
+        rubber.clone(),
+    )
+    .colored(Color::srgb(0.1, 0.1, 0.1));
+    commands.spawn((
+        Name::new("vacuum mat"),
+        StaticGeom(mat),
+        pose * Transform::from_xyz(x, 0.002, neck.z + 0.02),
+    ));
 
     let aluminium = parts::catalog().materials["aluminium-6061"].clone();
     let abs = parts::catalog().materials["abs"].clone();
     let tilt = Quat::from_rotation_x(-(FRAC_PI_2 - lean));
     let mut stick = BodyDef::new("vacuum", JointDef::Free)
         .at(pose * Transform::from_translation(neck + Vec3::Y * 0.004).with_rotation(tilt));
-    let wand = Shape::Cylinder { radius: WAND_RADIUS_M, length: WAND_M };
-    stick.geoms.push(GeomDef::new("wand", wand, WAND_KG, aluminium).at(Transform::from_xyz(0.0, WAND_M / 2.0 + 0.01, 0.0)).colored(Color::srgb(0.8, 0.3, 0.6)));
+    let wand = Shape::Cylinder {
+        radius: WAND_RADIUS_M,
+        length: WAND_M,
+    };
+    stick.geoms.push(
+        GeomDef::new("wand", wand, WAND_KG, aluminium)
+            .at(Transform::from_xyz(0.0, WAND_M / 2.0 + 0.01, 0.0))
+            .colored(Color::srgb(0.8, 0.3, 0.6)),
+    );
     let unit_y = WAND_M + 0.01 + UNIT_M[1] / 2.0;
-    stick.geoms.push(GeomDef::new("unit", Shape::Box(Vec3::from(UNIT_M)), UNIT_KG, abs.clone()).at(Transform::from_xyz(0.0, unit_y, 0.0)).colored(Color::srgb(0.6, 0.6, 0.65)));
-    let grip = Shape::Cylinder { radius: WAND_RADIUS_M, length: GRIP_M };
-    stick.geoms.push(GeomDef::new("grip", grip, GRIP_KG, abs.clone()).at(Transform::from_xyz(0.0, grip_middle_m(), 0.0)).colored(Color::srgb(0.25, 0.25, 0.28)));
+    stick.geoms.push(
+        GeomDef::new("unit", Shape::Box(Vec3::from(UNIT_M)), UNIT_KG, abs.clone())
+            .at(Transform::from_xyz(0.0, unit_y, 0.0))
+            .colored(Color::srgb(0.6, 0.6, 0.65)),
+    );
+    let grip = Shape::Cylinder {
+        radius: WAND_RADIUS_M,
+        length: GRIP_M,
+    };
+    stick.geoms.push(
+        GeomDef::new("grip", grip, GRIP_KG, abs.clone())
+            .at(Transform::from_xyz(0.0, grip_middle_m(), 0.0))
+            .colored(Color::srgb(0.25, 0.25, 0.28)),
+    );
     // The head turns on its neck to lie flat whatever the angle of the wand.
     let neck_joint = JointDef::Hinge {
         axis: Vec3::X,
@@ -654,7 +1166,16 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
     };
     let mut head = BodyDef::new("head", neck_joint).at(Transform::from_rotation(tilt.inverse()));
     let housing_y = -0.012 - HEAD_M[1] / 2.0;
-    head.geoms.push(GeomDef::new("housing", Shape::Box(Vec3::from(HEAD_M)), HEAD_KG - 0.02, abs.clone()).at(Transform::from_xyz(0.0, housing_y, 0.02)).colored(Color::srgb(0.8, 0.3, 0.6)));
+    head.geoms.push(
+        GeomDef::new(
+            "housing",
+            Shape::Box(Vec3::from(HEAD_M)),
+            HEAD_KG - 0.02,
+            abs.clone(),
+        )
+        .at(Transform::from_xyz(0.0, housing_y, 0.02))
+        .colored(Color::srgb(0.8, 0.3, 0.6)),
+    );
     let felt = MaterialSpec {
         id: "felt".into(),
         density_kg_m3: 300.0,
@@ -663,9 +1184,24 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
         ..default()
     };
     let bottom = housing_y - HEAD_M[1] / 2.0;
-    for (k, (gx, gz)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
-        let at = Vec3::new(gx * (HEAD_M[0] / 2.0 - 0.012), bottom - 0.0015, 0.02 + gz * (HEAD_M[2] / 2.0 - 0.01));
-        head.geoms.push(GeomDef::new(format!("glide{k}"), Shape::Box(Vec3::new(0.016, 0.003, 0.012)), 0.005, felt.clone()).at(Transform::from_translation(at)));
+    for (k, (gx, gz)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = Vec3::new(
+            gx * (HEAD_M[0] / 2.0 - 0.012),
+            bottom - 0.0015,
+            0.02 + gz * (HEAD_M[2] / 2.0 - 0.01),
+        );
+        head.geoms.push(
+            GeomDef::new(
+                format!("glide{k}"),
+                Shape::Box(Vec3::new(0.016, 0.003, 0.012)),
+                0.005,
+                felt.clone(),
+            )
+            .at(Transform::from_translation(at)),
+        );
     }
     stick.children.push(head);
     let nozzle = Nozzle {
@@ -679,8 +1215,15 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
         .spawn((
             Name::new("vacuum"),
             BodyTree(stick),
-            Mount { body: "head".into(), nozzle: Some(nozzle) },
-            Vacuum { left_j: BATTERY_WH * 3600.0, on: false, head: None },
+            Mount {
+                body: "head".into(),
+                nozzle: Some(nozzle),
+            },
+            Vacuum {
+                left_j: BATTERY_WH * 3600.0,
+                on: false,
+                head: None,
+            },
         ))
         .id();
 
@@ -692,11 +1235,25 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
         ..default()
     };
     let size = Vec3::from(cloth::PAD_M);
-    let at = Vec3::new(bench.size.x / 2.0 - 0.2, bench.size.y + size.y / 2.0 + 0.002, 0.0);
+    let at = Vec3::new(
+        bench.size.x / 2.0 - 0.2,
+        bench.size.y + size.y / 2.0 + 0.002,
+        0.0,
+    );
     let mut pad = BodyDef::new("cloth", JointDef::Free).at(pose * Transform::from_translation(at));
-    pad.geoms.push(GeomDef::new("cloth", Shape::Box(size), cloth::KG, cloth_material).colored(Color::srgb(0.2, 0.55, 0.85)));
-    let wiper = Wiper::new(Transform::from_xyz(0.0, -size.y / 2.0, 0.0), size.x, size.z, cloth::CAPACITY_KG);
-    let pad = commands.spawn((Name::new("cloth"), BodyTree(pad), wiper)).id();
+    pad.geoms.push(
+        GeomDef::new("cloth", Shape::Box(size), cloth::KG, cloth_material)
+            .colored(Color::srgb(0.2, 0.55, 0.85)),
+    );
+    let wiper = Wiper::new(
+        Transform::from_xyz(0.0, -size.y / 2.0, 0.0),
+        size.x,
+        size.z,
+        cloth::CAPACITY_KG,
+    );
+    let pad = commands
+        .spawn((Name::new("cloth"), BodyTree(pad), wiper))
+        .id();
     (stick, pad)
 }
 
@@ -724,7 +1281,10 @@ impl Plugin for CleanPlugin {
     }
 }
 
-fn mount(mut commands: Commands, mut trees: Query<(Entity, &TreeBodies, &mut Mount, Option<&mut Vacuum>)>) {
+fn mount(
+    mut commands: Commands,
+    mut trees: Query<(Entity, &TreeBodies, &mut Mount, Option<&mut Vacuum>)>,
+) {
     for (entity, bodies, mut mount, vacuum) in &mut trees {
         let Some(&body) = bodies.0.get(&mount.body) else {
             continue;
@@ -739,7 +1299,12 @@ fn mount(mut commands: Commands, mut trees: Query<(Entity, &TreeBodies, &mut Mou
     }
 }
 
-fn run_vacuum(episode: Option<Res<Episode>>, physics: Res<Physics>, mut vacuums: Query<(Entity, &mut Vacuum)>, mut nozzles: Query<&mut Nozzle>) {
+fn run_vacuum(
+    episode: Option<Res<Episode>>,
+    physics: Res<Physics>,
+    mut vacuums: Query<(Entity, &mut Vacuum)>,
+    mut nozzles: Query<&mut Nozzle>,
+) {
     let Some(episode) = episode else { return };
     for (entity, mut vacuum) in &mut vacuums {
         let held = physics.touching(episode.robot).any(|e| e == entity);
@@ -771,6 +1336,11 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     let robot = pose(episode.robot);
     out.set_item("robot_at", v3(robot.translation))?;
     out.set_item("robot_turn", robot.rotation.to_array())?;
+    let touches: Vec<String> = physics
+        .touching(episode.robot)
+        .filter_map(|e| world.get::<Name>(e).map(|n| n.to_string()))
+        .collect();
+    out.set_item("touches", touches)?;
     out.set_item("size_m", episode.room.as_ref().map_or(0.0, |r| r.size_m))?;
     let fixtures = PyList::empty(py);
     for f in &chores.fixtures {
@@ -799,6 +1369,12 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
         }
     }
     out.set_item("fixtures", fixtures)?;
+    let free = PyDict::new(py);
+    free.set_item("cell_m", chores.floor.cell_m)?;
+    free.set_item("low", chores.floor.low.to_array())?;
+    free.set_item("n", chores.floor.n.to_array())?;
+    free.set_item("free", PyBytes::new(py, &chores.floor.free))?;
+    out.set_item("free", free)?;
     out.set_item("furniture", others)?;
     let things = PyList::empty(py);
     for t in &chores.things {
@@ -812,7 +1388,24 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
         d.set_item("size", v3(t.size))?;
         d.set_item("low_m", t.low_m)?;
         d.set_item("mass_kg", t.mass_kg)?;
-        d.set_item("held", physics.touching(episode.robot).any(|e| e == t.entity))?;
+        let home = match &t.home {
+            Some(h) => {
+                let spot = PyDict::new(py);
+                spot.set_item("on", &h.on)?;
+                spot.set_item("at", v3(h.at))?;
+                spot.set_item("half", h.half.to_array())?;
+                spot.set_item("yaw", h.yaw)?;
+                spot.set_item("container", h.container)?;
+                spot.set_item("reachable", h.reachable)?;
+                Some(spot)
+            }
+            None => None,
+        };
+        d.set_item("home", home)?;
+        d.set_item(
+            "held",
+            physics.touching(episode.robot).any(|e| e == t.entity),
+        )?;
         things.append(d)?;
     }
     out.set_item("things", things)?;
@@ -824,7 +1417,9 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
         } else {
             physics.hinge(m.tree, &m.body).map_or(0.0, |s| s.0)
         };
-        let body = world.get::<TreeBodies>(m.tree).and_then(|b| b.0.get(&m.body).copied());
+        let body = world
+            .get::<TreeBodies>(m.tree)
+            .and_then(|b| b.0.get(&m.body).copied());
         let frame = body.map(pose).unwrap_or_default();
         d.set_item("id", &m.id)?;
         d.set_item("cls", &m.cls)?;
@@ -833,6 +1428,7 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
         d.set_item("state", state)?;
         d.set_item("open", state > m.open_from)?;
         d.set_item("most", m.most)?;
+        d.set_item("force_n", m.force_n)?;
         d.set_item("handle", v3(frame.transform_point(m.handle)))?;
         d.set_item("bar", v3(frame.rotation * m.bar))?;
         // Out of the face the handle is on.
@@ -845,18 +1441,30 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     let v = PyDict::new(py);
     v.set_item("at", v3(stick.translation))?;
     v.set_item("turn", stick.rotation.to_array())?;
-    v.set_item("hold", v3(stick.transform_point(Vec3::Y * vacuum::hold_m())))?;
+    v.set_item(
+        "hold",
+        v3(stick.transform_point(Vec3::Y * vacuum::hold_m())),
+    )?;
     v.set_item("axis", v3(stick.rotation * Vec3::Y))?;
     if let Some(state) = world.get::<Vacuum>(chores.vacuum) {
         v.set_item("on", state.on)?;
         v.set_item("battery_wh", state.left_j / 3600.0)?;
         if let Some(head) = state.head {
             let head_pose = pose(head);
-            v.set_item("nozzle", v3(head_pose.transform_point(Vec3::new(0.0, -0.06, 0.02))))?;
-            v.set_item("collected_kg", world.get::<Nozzle>(head).map_or(0.0, |n| n.collected_kg))?;
+            v.set_item(
+                "nozzle",
+                v3(head_pose.transform_point(Vec3::new(0.0, -0.06, 0.02))),
+            )?;
+            v.set_item(
+                "collected_kg",
+                world.get::<Nozzle>(head).map_or(0.0, |n| n.collected_kg),
+            )?;
         }
     }
-    v.set_item("held", physics.touching(episode.robot).any(|e| e == chores.vacuum))?;
+    v.set_item(
+        "held",
+        physics.touching(episode.robot).any(|e| e == chores.vacuum),
+    )?;
     out.set_item("vacuum", v)?;
     let pad = pose(chores.cloth);
     let c = PyDict::new(py);
@@ -865,8 +1473,14 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     c.set_item("size", cloth::PAD_M)?;
     let area = cloth::PAD_M[0] * cloth::PAD_M[2];
     c.set_item("pressure_pa", physics.push_on(chores.cloth) / area)?;
-    c.set_item("held_kg", world.get::<Wiper>(chores.cloth).map_or(0.0, |w| w.held_kg))?;
-    c.set_item("held", physics.touching(episode.robot).any(|e| e == chores.cloth))?;
+    c.set_item(
+        "held_kg",
+        world.get::<Wiper>(chores.cloth).map_or(0.0, |w| w.held_kg),
+    )?;
+    c.set_item(
+        "held",
+        physics.touching(episode.robot).any(|e| e == chores.cloth),
+    )?;
     out.set_item("cloth", c)?;
 
     // Specks on the floor in cells, and on each table's top.
@@ -887,7 +1501,9 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
                 continue;
             }
             for (i, f) in chores.fixtures.iter().enumerate() {
-                if (speck.at.y - f.top_m).abs() < 0.02 && (speck.at.xz() - f.at).abs().cmple(f.half()).all() {
+                if (speck.at.y - f.top_m).abs() < 0.02
+                    && (speck.at.xz() - f.at).abs().cmple(f.half()).all()
+                {
                     tops[i] += 1;
                 }
             }
@@ -910,16 +1526,24 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
 /// Adds `true_room`, one dictionary per world, to the signals of rooms to clean.
 pub fn add_room<'a>(
     signals: &Bound<'_, PyDict>,
-    clean: bool,
+    config: &crate::episode::EpisodeConfig,
     worlds: impl IntoIterator<Item = &'a World>,
 ) -> PyResult<()> {
-    if !clean {
+    if !config.world.clean {
         return Ok(());
     }
     let py = signals.py();
     let rooms = PyList::empty(py);
     for world in worlds {
-        rooms.append(describe(py, world)?)?;
+        let room = describe(py, world)?;
+        // As the operator sees a room from a recipe, so that a window's policy can have one too.
+        if let (Some(room), Some(furnished)) = (&room, &config.room) {
+            room.set_item(
+                "view",
+                crate::room_view::room(py, world, &furnished.objects)?,
+            )?;
+        }
+        rooms.append(room)?;
     }
     signals.set_item("true_room", rooms)
 }

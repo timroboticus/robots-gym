@@ -39,6 +39,7 @@ enum Next {
 pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResult<()> {
     let mut app = App::new();
     let seed = seeds.first().copied().unwrap_or(0);
+    let dirt = config.has_dirt() && !config.world.clean;
     app.add_plugins((DefaultPlugins, SimPlugin { seed }, ViewerPlugin))
         .add_plugins(CameraPlugin {
             preview: Some((640, 360)),
@@ -61,6 +62,9 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
             (spawn_caption, |world: &mut World| next_episode(world)),
         )
         .add_systems(FixedPostUpdate, update);
+    if dirt {
+        app.add_plugins(DirtPlugin);
+    }
     let error = app.world().resource::<LastError>().0.clone();
     app.run();
     let error = error.lock().ok().and_then(|mut e| e.take());
@@ -423,7 +427,7 @@ fn update(world: &mut World) {
             );
             let signals = signals::to_dict(py, rows, &columns)?;
             signals::add_images(&signals, &session.config, [&*world])?;
-            crate::clean::add_room(&signals, session.config.world.clean, [&*world])?;
+            crate::clean::add_room(&signals, &session.config, [&*world])?;
             type Decided<'py> = (
                 PyReadonlyArray2<'py, f32>,
                 bool,
