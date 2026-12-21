@@ -64,6 +64,7 @@ pub struct Settings {
     pub hands: bool,
     pub clean: bool,
     pub dirt_specks: u32,
+    pub rig: Option<String>,
 }
 
 impl Settings {
@@ -221,6 +222,10 @@ impl SimConfig {
         }
         if world.clean && (!world.hands || !world.furnished || world.course || world.fallen) {
             let message = "`clean` needs the humanoid with `hands=True` in a `furnished` room, without `course` or `fallen`";
+            return Err(PyValueError::new_err(message));
+        }
+        if world.rig.is_some() && (!world.clean || world.room_type.is_some()) {
+            let message = "`rig` needs `clean`, without `room_type`";
             return Err(PyValueError::new_err(message));
         }
         let thing = match (&world.thing, &objects) {

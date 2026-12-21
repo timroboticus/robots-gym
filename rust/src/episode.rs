@@ -431,9 +431,12 @@ pub fn load_robot(
             let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
             return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
         }
+        let mut design = design;
+        design.bolted = settings.rig.is_some();
         let (build, mut walker) = walker::load(&design, bodies, &catalog, &extras, hands)?;
         if settings.clean {
             walker.on_flat_floors();
+            walker.with_arms_at_peak();
         }
         return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
     }
@@ -548,7 +551,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         return sample_errand(config, furnished, rng);
     }
     if config.world.clean {
-        return sample_chores(furnished, rng);
+        return sample_chores(furnished, config.world.rig.as_deref(), rng);
     }
     let room = furnished.make(rng.random())?;
     Ok(Scene {
@@ -566,12 +569,17 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
 }
 
 /// A room to clean.
-fn sample_chores(furnished: &Furnished, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+fn sample_chores(
+    furnished: &Furnished,
+    rig: Option<&str>,
+    rng: &mut ChaCha8Rng,
+) -> Result<Scene, String> {
     for _ in 0..50 {
         let room = furnished.make(rng.random())?;
-        let plan = match furnished.recipe {
-            Some(_) => crate::clean::tool_plan(&room, rng),
-            None => crate::clean::Plan::draw(&room, &furnished.objects, rng),
+        let plan = match (furnished.recipe.as_ref(), rig) {
+            (Some(_), _) => crate::clean::tool_plan(&room, rng),
+            (None, Some(what)) => crate::clean::Plan::rig(&room, &furnished.objects, what, rng)?,
+            (None, None) => crate::clean::Plan::draw(&room, &furnished.objects, rng),
         };
         if let Some(plan) = plan {
             return Ok(Scene {
@@ -809,10 +817,18 @@ pub fn start(
         .and_then(|t| t.spawn(&mut commands, wood))
         .or(on_floor);
     let computer = &config.layout.computer_name;
+    // In a rig the trunk is bolted where it would stand.
+    let rig = config.world.rig.as_ref().map(|_| Posture {
+        trunk: pose * Transform::from_xyz(0.0, crate::clean::RIG_TRUNK_M, 0.0),
+        angles_rad: match &config.machine {
+            Machine::Legs(build, _) => build.design.joints.iter().map(|j| j.start_rad).collect(),
+            _ => Vec::new(),
+        },
+    });
     let robot = config.machine.spawn(
         &mut commands,
         pose,
-        fall.as_ref().map(|f| &f.posture),
+        fall.as_ref().map(|f| &f.posture).or(rig.as_ref()),
         computer,
     );
     if let Some(table) = &table {

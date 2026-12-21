@@ -155,8 +155,8 @@ class WorldConfig:
     should go, from the trunk's origin ahead, left and up (m), and 2 for standing: still on both
     feet (above 0; above 0.5 its hand goes to that place, at 1 leaning too) and a step (going
     above 0: ahead, left and a turn to the right from the same 3 numbers). Getting up and
-    kneeling take the arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint signals two columns
-    at their end."""
+    kneeling take the arms back. Signals add `hand_width_m` and `hand_load_nm`, and the joint
+    signals two columns at their end."""
     clean: bool = False
     """A room to clean, for `HUMANOID` with `hands` in a `furnished` room: tables with things on
     them, a shelf, a toy box and a bin where things belong, a cupboard with a door, a chest of
@@ -164,6 +164,11 @@ class WorldConfig:
     comes in `signals["true_room"]`."""
     dirt_specks: int = 100_000
     """Specks of dirt in a room to clean, on its floor and tables."""
+    rig: str | None = None
+    """With `clean`, without `room_type`: the humanoid's trunk bolted where it would stand, to try
+    its hands without its walk. Before it a table with this thing (an object's id, such as
+    `"mug_ace"`) on it, the bench with the tools (`"vacuum"`, `"cloth"`), a cupboard with its door
+    open (`"door"`) or a dresser with a drawer out (`"drawer"`)."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,

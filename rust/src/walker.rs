@@ -380,6 +380,8 @@ pub struct Walker {
     /// Kneels by a fixed sequence when there is no `kneel.bin`.
     kneeler: Option<Kneeler>,
     head_aim: [f32; 2],
+    /// Its joints may give their peak torque while the operator holds the arms up.
+    arms_peak: bool,
     imu: String,
     camera: Option<String>,
     last_action: Vec<f32>,
@@ -726,6 +728,7 @@ pub fn load(
         hands,
         arm_joints,
         arm_setpoint: None,
+        arms_peak: false,
         kneel_wish: [0.0; KNEEL_ACTIONS],
         stance_wish: [0.0; STANCE_ACTIONS],
         stepped: false,
@@ -872,6 +875,12 @@ impl Walker {
     /// Rooms without steps: it doesn't climb, so that it doesn't take the edges of furniture for steps.
     pub fn on_flat_floors(&mut self) {
         self.extras.stairs = None;
+    }
+
+    /// While the operator holds the arms, every joint may give its peak torque: the shoulders' 4 N·m that they
+    /// keep up for long nearly all go to holding the arm itself out at table height.
+    pub fn with_arms_at_peak(&mut self) {
+        self.arms_peak = true;
     }
 
     /// The next mode, given what it measures.
@@ -1565,6 +1574,9 @@ impl Walker {
         let standing =
             !matches!(self.mode, Mode::Fallen | Mode::GettingUp | Mode::Kneeling) && !reaching;
         let walking: Vec<f32> = self.arm_joints.iter().map(|&j| command[j]).collect();
+        if self.arms_peak && standing && told[0] > 0.0 {
+            command[PEAK_CHANNEL] = 1.0;
+        }
         let wanted: Vec<f32> = if standing && told[0] > 0.0 {
             let joints = self.arm_joints.iter().zip(&told[1..]);
             joints
@@ -1650,6 +1662,7 @@ mod tests {
             room_type: None,
             mess: None,
             dirt_specks: 0,
+            rig: None,
         }
     }
 

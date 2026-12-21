@@ -64,10 +64,14 @@ pub mod vacuum {
 }
 
 /// A microfibre cloth of 40 x 30 cm (300 g/m², 36 g), folded twice each way into a pad of 10 x 7.5 cm, 16 layers
-/// thick. It holds what it wipes up until it is full: 5 g of dry dust (estimate).
+/// thick, clipped under a printed ABS holder: a 3 mm plate with a rib on top, 6 cm long along the pad, 4 cm high and
+/// 2.5 cm thick, for a jaw to close across (hollow, 20 g with the plate). It holds what it wipes up until it is full:
+/// 5 g of dry dust (estimate).
 pub mod cloth {
     pub const PAD_M: [f32; 3] = [0.10, 0.025, 0.075];
     pub const KG: f32 = 0.036;
+    pub const RIB_M: [f32; 3] = [0.06, 0.04, 0.025];
+    pub const HOLDER_KG: f32 = 0.02;
     pub const CAPACITY_KG: f32 = 0.005;
     pub const FRICTION: f32 = 0.5;
 }
@@ -291,6 +295,14 @@ impl Plan {
             let (cls, size) = table(rng);
             kinds.push((cls, Build::Table, size, size.y, false));
         }
+        // The bench for the tools before the rest, which may be left out where there is no space.
+        kinds.push((
+            "bench",
+            Build::Bench,
+            Vec3::new(1.1, 0.38, 0.35),
+            0.38,
+            true,
+        ));
         let h = rng.random_range(0.55..0.75);
         kinds.push((
             "shelf",
@@ -340,17 +352,15 @@ impl Plan {
             h,
             true,
         ));
-        kinds.push((
-            "bench",
-            Build::Bench,
-            Vec3::new(1.1, 0.38, 0.35),
-            0.38,
-            true,
-        ));
 
         for (n, (cls, build, size, top_m, against_wall)) in kinds.into_iter().enumerate() {
             let mut placed = None;
-            for _ in 0..60 {
+            // A table that has no space all around it goes against a wall, reached from its front.
+            for tries in 0..120 {
+                let against_wall = against_wall || tries >= 60;
+                if tries >= 60 && build != Build::Table {
+                    break;
+                }
                 let (at, yaw) = if against_wall {
                     let yaw = rng.random_range(0..4) as f32 * FRAC_PI_2;
                     let inward = Vec2::new(yaw.sin(), yaw.cos());
@@ -400,7 +410,15 @@ impl Plan {
                     break;
                 }
             }
-            let (piece, front) = placed?;
+            // Only the first table and the bench for the tools must be there; a room without space for
+            // the rest has less to tidy.
+            let needed = n == 0 || build == Build::Bench;
+            let Some((piece, front)) = placed else {
+                if needed {
+                    return None;
+                }
+                continue;
+            };
             bodies.push((piece.at, piece.half()));
             fronts.push(front);
             fixtures.push(piece);
@@ -855,6 +873,124 @@ impl Plan {
 
 const BENCH_M: Vec3 = Vec3::new(1.0, 0.38, 0.35);
 
+/// From the robot's middle to the edge of what is before it in a rig.
+pub const RIG_EDGE_M: f32 = 0.31;
+/// The humanoid's trunk above the floor where it stands.
+pub const RIG_TRUNK_M: f32 = 0.512;
+
+impl Plan {
+    /// A rig, where the robot is bolted: a table 0.55 m wide and 0.4 to 0.78 m high before it, narrow enough for the
+    /// hands to rise beside it, with `what` (an object's id) on it 10 to 20 cm in from the edge, and the bench to its
+    /// side; for `"vacuum"` and `"cloth"` the bench before it; for `"door"` a cupboard with its door open, for
+    /// `"drawer"` a dresser with a drawer out. `None` if it doesn't fit.
+    pub fn rig(
+        room: &RoomLayout,
+        objects: &Objects,
+        what: &str,
+        rng: &mut ChaCha8Rng,
+    ) -> Result<Option<Self>, String> {
+        let tools = matches!(what, "vacuum" | "cloth");
+        let fronts = matches!(what, "door" | "drawer");
+        let object = if tools || fronts {
+            None
+        } else {
+            let found = objects.all.iter().position(|o| o.spec.id == what);
+            Some(found.ok_or_else(|| format!("no object `{what}` for the rig"))?)
+        };
+        let half_room = room.size_m / 2.0 - 0.8;
+        for _ in 0..200 {
+            let start = Vec2::new(
+                rng.random_range(-half_room..half_room),
+                rng.random_range(-half_room..half_room),
+            );
+            let heading = rng.random_range(0..4) as f32 * FRAC_PI_2;
+            let ahead = Vec2::new(-heading.sin(), -heading.cos());
+            let right = Vec2::new(heading.cos(), -heading.sin());
+            let piece = |cls: &str, build: Build, size: Vec3, at: Vec2| Fixture {
+                id: cls.replace(' ', "_"),
+                cls: cls.into(),
+                at,
+                yaw: heading,
+                size,
+                top_m: size.y,
+                build,
+                tree: None,
+            };
+            let mut fixtures = Vec::new();
+            if fronts {
+                // Open, with a cupboard's front 0.55 m ahead of the robot (its door's leaf sweeps 0.46 m), and the
+                // front of a dresser 0.42 m, its drawer out toward the robot.
+                let (cls, build, size, front) = if what == "door" {
+                    let build = Build::Cupboard {
+                        hinge_right: rng.random_bool(0.5),
+                        open_rad: rng.random_range(0.5..1.4),
+                    };
+                    (
+                        "cupboard",
+                        build,
+                        Vec3::new(0.46, rng.random_range(0.75..0.9), 0.38),
+                        0.55,
+                    )
+                } else {
+                    let mut open_m = [0.0; 2];
+                    open_m[rng.random_range(0..2)] = rng.random_range(0.1..0.25);
+                    (
+                        "dresser",
+                        Build::Chest { open_m },
+                        Vec3::new(0.6, rng.random_range(0.55..0.75), 0.4),
+                        0.42,
+                    )
+                };
+                let at = start + ahead * (front + size.z / 2.0);
+                fixtures.push(piece(cls, build, size, at));
+                fixtures.push(piece(
+                    "bench",
+                    Build::Bench,
+                    BENCH_M,
+                    start - ahead * 0.6 + right * 1.2,
+                ));
+            } else if tools {
+                // The vacuum leans at the bench's left end, the cloth lies at its right end: the robot stands before
+                // either.
+                let aside = if what == "vacuum" { 0.2 } else { -0.15 };
+                let at = start + ahead * (RIG_EDGE_M + BENCH_M.z / 2.0) + right * aside;
+                fixtures.push(piece("bench", Build::Bench, BENCH_M, at));
+            } else {
+                let size = Vec3::new(0.55, rng.random_range(0.4..0.78), 0.7);
+                let at = start + ahead * (RIG_EDGE_M + size.z / 2.0);
+                fixtures.push(piece("table", Build::Table, size, at));
+                let bench = start - ahead * 0.6 + right * 1.2;
+                fixtures.push(piece("bench", Build::Bench, BENCH_M, bench));
+            }
+            let robot = (start, Vec2::splat(0.3));
+            let mut taken = vec![robot];
+            let fits = fixtures.iter().all(|f| {
+                let ok = rect_free(f.at, f.half(), &taken, room);
+                taken.push((f.at, f.half()));
+                ok
+            }) && room.is_free(start, 0.35);
+            if !fits {
+                continue;
+            }
+            let things = object.map_or_else(Vec::new, |i| {
+                let table = &fixtures[0];
+                let local = Vec2::new(
+                    rng.random_range(-0.1..0.1),
+                    table.size.z / 2.0 - rng.random_range(0.1..0.2),
+                );
+                vec![(i, 0, local, rng.random_range(-PI..PI))]
+            });
+            return Ok(Some(Self {
+                fixtures,
+                things,
+                start,
+                heading,
+            }));
+        }
+        Ok(None)
+    }
+}
+
 /// For a room made from a recipe: a bench for the tools against a wall, with free floor in front, away from the
 /// room's doors and the robot. `None` if there is no such place.
 pub fn tool_plan(room: &RoomLayout, rng: &mut ChaCha8Rng) -> Option<Plan> {
@@ -1057,10 +1193,14 @@ pub fn scatter(dirt: &mut Dirt, fixtures: &[Fixture], specks: u32, rng: &mut Cha
         kind("hair"),
         kind("fluff"),
     );
-    let tables: Vec<&Fixture> = fixtures
+    // Crumbs on the tables; in a rig for the tools, which has only the bench, on the bench.
+    let mut tables: Vec<&Fixture> = fixtures
         .iter()
         .filter(|f| f.build == Build::Table)
         .collect();
+    if fixtures.len() == 1 {
+        tables = fixtures.iter().collect();
+    }
     let on_tables = specks / 10;
     for table in &tables {
         let half = table.half() - 0.03;
@@ -1106,8 +1246,8 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
     let pose = bench.pose();
     let rubber = parts::catalog().materials["rubber"].clone();
     let x = -bench.size.x / 2.0 + 0.2;
-    let lean = 38f32.to_radians();
-    let rests_at = 0.55;
+    let lean = 75f32.to_radians();
+    let rests_at = (bench.size.y - HEAD_M[1] - 0.015) / lean.sin();
     let neck = Vec3::new(
         x,
         HEAD_M[1] + 0.015,
@@ -1235,15 +1375,28 @@ fn spawn_tools(commands: &mut Commands, bench: &Fixture) -> (Entity, Entity) {
         ..default()
     };
     let size = Vec3::from(cloth::PAD_M);
+    // Its long side and its rib out from the bench, 2 cm in from the front edge.
     let at = Vec3::new(
         bench.size.x / 2.0 - 0.2,
         bench.size.y + size.y / 2.0 + 0.002,
-        0.0,
+        bench.size.z / 2.0 - size.x / 2.0 - 0.02,
     );
-    let mut pad = BodyDef::new("cloth", JointDef::Free).at(pose * Transform::from_translation(at));
+    let mut pad = BodyDef::new("cloth", JointDef::Free)
+        .at(pose * Transform::from_translation(at).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
     pad.geoms.push(
         GeomDef::new("cloth", Shape::Box(size), cloth::KG, cloth_material)
             .colored(Color::srgb(0.2, 0.55, 0.85)),
+    );
+    let rib = Vec3::from(cloth::RIB_M);
+    pad.geoms.push(
+        GeomDef::new(
+            "cloth holder",
+            Shape::Box(rib),
+            cloth::HOLDER_KG,
+            parts::catalog().materials["abs"].clone(),
+        )
+        .at(Transform::from_xyz(0.0, (size.y + rib.y) / 2.0, 0.0))
+        .colored(Color::srgb(0.9, 0.9, 0.88)),
     );
     let wiper = Wiper::new(
         Transform::from_xyz(0.0, -size.y / 2.0, 0.0),
@@ -1471,6 +1624,7 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     c.set_item("at", v3(pad.translation))?;
     c.set_item("turn", pad.rotation.to_array())?;
     c.set_item("size", cloth::PAD_M)?;
+    c.set_item("rib_m", cloth::RIB_M)?;
     let area = cloth::PAD_M[0] * cloth::PAD_M[2];
     c.set_item("pressure_pa", physics.push_on(chores.cloth) / area)?;
     c.set_item(
