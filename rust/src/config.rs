@@ -60,6 +60,8 @@ pub struct Settings {
     pub broken_parts: Vec<String>,
     pub keep_wear: bool,
     pub hands: bool,
+    pub clean: bool,
+    pub dirt_specks: u32,
 }
 
 impl Settings {
@@ -214,6 +216,10 @@ impl SimConfig {
             return Err(PyValueError::new_err(message));
         } else if world.thing.is_some() {
             return Err(PyValueError::new_err("`thing` is for robot arms"));
+        }
+        if world.clean && (!world.hands || !world.furnished || world.course || world.fallen) {
+            let message = "`clean` needs the humanoid with `hands=True` in a `furnished` room, without `course` or `fallen`";
+            return Err(PyValueError::new_err(message));
         }
         let thing = match (&world.thing, &objects) {
             (None, _) => None,
@@ -420,6 +426,48 @@ impl SimConfig {
         Ok(self.arm(&angles_rad)?.reach(&angles_rad, goal))
     }
 
+    /// Of the humanoid with hands: lowest and highest angle of the ten joints of its arms, left first, as its action
+    /// spans them.
+    #[getter]
+    fn hand_limits_rad(&self) -> Vec<(f32, f32)> {
+        self.humanoid_arms().iter().flat_map(|a| a.limits_rad()).collect()
+    }
+
+    /// Of the humanoid with hands, its arms at these ten angles (left first): for each hand, where the middle between
+    /// its pads is, where the fingers point and the way the moving jaw closes, in the frame of the trunk (`base`).
+    fn hand_grip(&self, angles_rad: Vec<f32>) -> PyResult<[[[f32; 3]; 3]; 2]> {
+        let arms = self.humanoid_arms();
+        if arms.len() != 2 || angles_rad.len() != 10 {
+            return Err(PyValueError::new_err("needs the humanoid with hands, and ten angles"));
+        }
+        Ok([0, 1].map(|i| {
+            let grip = arms[i].grip(&angles_rad[5 * i..5 * i + 5]);
+            [grip.at_m, grip.points, grip.across.expect("always known")].map(|v| v.to_array())
+        }))
+    }
+
+    /// Of the humanoid with hands: angles of one arm (0 left, 1 right; five angles) that bring its hand to a place in the
+    /// frame of the trunk, found from `angles_rad`. Its place counts first, then where it points, then `across`.
+    #[pyo3(signature = (side, angles_rad, at_m, points, across = None))]
+    fn hand_reach(
+        &self,
+        side: usize,
+        angles_rad: Vec<f32>,
+        at_m: [f32; 3],
+        points: [f32; 3],
+        across: Option<[f32; 3]>,
+    ) -> PyResult<Vec<f32>> {
+        let arms = self.humanoid_arms();
+        let arm = arms.get(side).filter(|_| angles_rad.len() == 5);
+        let arm = arm.ok_or_else(|| PyValueError::new_err("needs the humanoid with hands, side 0 or 1, and five angles"))?;
+        let goal = Grip {
+            at_m: at_m.into(),
+            points: points.into(),
+            across: across.map(Into::into),
+        };
+        Ok(arm.reach(&angles_rad, goal))
+    }
+
     /// A robot with joints for practice elsewhere, as a dictionary: `mjcf`, the robot alone on its
     /// floor, or an arm with its table and the block, in MuJoCo's XML format, and `joints`, a list of what
     /// each drive does. For the humanoid also `walking`, the file of the policy that walks, and for a small robot with legs
@@ -516,6 +564,13 @@ impl SimConfig {
 }
 
 impl SimConfig {
+    fn humanoid_arms(&self) -> &[Arm] {
+        match &self.inner.machine {
+            Machine::Legs(_, walker) => &walker.arms,
+            _ => &[],
+        }
+    }
+
     /// The arm, if it has as many joints as there are `numbers`.
     fn arm(&self, numbers: &[f32]) -> PyResult<&Arm> {
         let arm = self.inner.machine.arm();

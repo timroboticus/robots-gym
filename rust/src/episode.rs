@@ -443,6 +443,9 @@ pub struct Episode {
     pub table: Option<Table>,
     /// What lies on the table, or on the floor for a robot that drives to it.
     pub thing: Option<Entity>,
+    /// Of a room to clean.
+    pub chores: Option<crate::clean::Chores>,
+    pub objects: Option<Arc<Objects>>,
 }
 
 pub fn heading_of(pose: &Transform) -> f32 {
@@ -462,6 +465,7 @@ struct Scene {
     table: Option<Table>,
     /// A thing on the floor.
     thing: Option<Transform>,
+    chores: Option<crate::clean::Plan>,
 }
 
 fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
@@ -481,6 +485,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
             way_m: None,
             table: Some(table),
             thing: None,
+            chores: None,
         });
     }
     if config.world.course {
@@ -515,10 +520,14 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
             way_m: None,
             table: None,
             thing: None,
+            chores: None,
         });
     };
     if config.machine.kiwi().is_some() && config.world.thing.is_some() {
         return sample_errand(config, furnished, rng);
+    }
+    if config.world.clean {
+        return sample_chores(furnished, rng);
     }
     let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
     Ok(Scene {
@@ -531,7 +540,30 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         way_m: None,
         table: None,
         thing: None,
+        chores: None,
     })
+}
+
+/// A room to clean.
+fn sample_chores(furnished: &Furnished, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+    for _ in 0..50 {
+        let room = RoomLayout::generate(rng.random(), &furnished.config, &furnished.objects)?;
+        if let Some(plan) = crate::clean::Plan::draw(&room, &furnished.objects, rng) {
+            return Ok(Scene {
+                start: plan.start,
+                heading: plan.heading,
+                goal: plan.start,
+                arena: None,
+                stairs: None,
+                room: Some(Arc::new(room)),
+                way_m: None,
+                table: None,
+                thing: None,
+                chores: Some(plan),
+            });
+        }
+    }
+    Err("found no room with space for everything to clean: use rooms of 5 m or more".into())
 }
 
 /// A thing on the floor, to bring back to the start.
@@ -563,6 +595,7 @@ fn sample_errand(
                 way_m: None,
                 table: None,
                 thing: Some(thing.stands(at, Quat::from_rotation_y(turned))),
+                chores: None,
             });
         }
     }
@@ -580,6 +613,7 @@ fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, 
         way_m: Some(course.way_m),
         table: None,
         thing: None,
+        chores: None,
     };
     let Some(furnished) = &config.room else {
         let course = Course::slalom(rng)?;
@@ -654,6 +688,7 @@ pub fn start(
         way_m,
         table,
         thing,
+        chores,
     } = sample_scene(config, &mut rng)?;
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
@@ -669,6 +704,13 @@ pub fn start(
         world.despawn(entity);
     }
     reseed(world, seed);
+    if config.world.clean {
+        let specks: Vec<Entity> = world.query_filtered::<Entity, With<Speck>>().iter(world).collect();
+        for entity in specks {
+            world.despawn(entity);
+        }
+        world.insert_resource(Dirt::new(seed));
+    }
 
     let ambient = AmbientTemperature(sample(&mut rng, config.world.ambient_c));
     let soc = sample(&mut rng, config.world.battery_soc);
@@ -708,6 +750,10 @@ pub fn start(
             .expect("set in SimConfig");
         room.spawn(&mut commands, &furnished.objects, floor);
     }
+    let chores = match (&chores, &config.room) {
+        (Some(plan), Some(furnished)) => Some(plan.spawn(&mut commands, &furnished.objects)),
+        _ => None,
+    };
     let wood = config.arena.obstacle_material.as_ref();
     let wood = wood.expect("set in SimConfig");
     let on_floor = thing.zip(config.thing.as_ref());
@@ -762,6 +808,10 @@ pub fn start(
         ));
     }
     world.flush();
+    if let Some(chores) = &chores {
+        let mut dirt = world.resource_mut::<Dirt>();
+        crate::clean::scatter(&mut dirt, &chores.fixtures, config.world.dirt_specks, &mut rng);
+    }
     // Drawn last, so that a seed keeps its arena, light and battery with and without wind.
     let weather = draw_weather(&config.world, &mut rng);
     world.insert_resource(weather);
@@ -833,6 +883,8 @@ pub fn start(
         picture: None,
         table,
         thing,
+        chores,
+        objects: config.room.as_ref().map(|r| r.objects.clone()).filter(|_| config.world.clean),
     });
     Ok(())
 }
@@ -940,6 +992,9 @@ pub struct HeadlessSim {
 impl HeadlessSim {
     pub fn new(config: &EpisodeConfig, seed: u64) -> Result<Self, String> {
         let mut app = headless_app(seed);
+        if config.world.clean {
+            app.add_plugins(crate::clean::CleanPlugin);
+        }
         app.finish();
         app.cleanup();
         let mut sim = Self {

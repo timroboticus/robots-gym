@@ -1,6 +1,7 @@
 //! Python bindings: many headless simulations stepped in parallel, and a viewer for one.
 
 mod arm;
+mod clean;
 mod config;
 mod course;
 mod duck;
@@ -153,6 +154,7 @@ impl VecSim {
         }
         let dict = signals::to_dict(py, rows, &columns)?;
         signals::add_images(&dict, &self.config, self.sims.iter().map(|s| s.world()))?;
+        clean::add_room(&dict, self.config.world.clean, self.sims.iter().map(|s| s.world()))?;
         Ok(dict)
     }
 }

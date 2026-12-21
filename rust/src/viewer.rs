@@ -43,6 +43,7 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
         .add_plugins(CameraPlugin {
             preview: Some((640, 360)),
         })
+        .add_plugins(ClearIf(config.world.clean))
         .insert_resource(Session {
             config,
             seeds: seeds.into(),
@@ -64,6 +65,17 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
     app.run();
     let error = error.lock().ok().and_then(|mut e| e.take());
     error.map_or(Ok(()), Err)
+}
+
+/// The room to clean, if it is one.
+struct ClearIf(bool);
+
+impl Plugin for ClearIf {
+    fn build(&self, app: &mut App) {
+        if self.0 {
+            app.add_plugins(crate::clean::CleanPlugin);
+        }
+    }
 }
 
 /// A line of text that the policy sets, at the bottom of the window.
@@ -411,6 +423,7 @@ fn update(world: &mut World) {
             );
             let signals = signals::to_dict(py, rows, &columns)?;
             signals::add_images(&signals, &session.config, [&*world])?;
+            crate::clean::add_room(&signals, session.config.world.clean, [&*world])?;
             type Decided<'py> = (
                 PyReadonlyArray2<'py, f32>,
                 bool,

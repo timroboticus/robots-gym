@@ -306,6 +306,8 @@ pub struct Walker {
     pub hands: Vec<HandJoint>,
     /// Places of the arms' joints in `joints`, when it has hands.
     arm_joints: Vec<usize>,
+    /// The left and the right arm, from the shoulder to the middle between the pads, when it has hands.
+    pub arms: Vec<crate::arm::Arm>,
     /// What the arms are told while a policy of ours holds them, or until they are back where walking wants them.
     arm_setpoint: Option<Vec<f32>>,
     head_aim: [f32; 2],
@@ -527,7 +529,16 @@ pub fn load(
             .map_err(|e| format!("{}: {e}", extras.join(name).display())),
         Err(_) => Ok(None),
     };
+    let arms = if hands.is_empty() {
+        Vec::new()
+    } else {
+        ["left", "right"]
+            .into_iter()
+            .map(|side| arm_of(design, &plain_body, side))
+            .collect::<Result<_, _>>()?
+    };
     let walker = Walker {
+        arms,
         network,
         extras: Extras {
             getup: trained("getup.bin", FRAMES * (6 + 3 * count) + WAYS, count)?,
@@ -573,6 +584,25 @@ pub fn load(
         plain,
     };
     Ok((build, walker))
+}
+
+/// One arm as an arm on a base, the trunk: its five joints, and the place between the pads of its gripper when they
+/// are parallel, where the fingers point and the way they close.
+fn arm_of(design: &JointedDesign, body: &Link, side: &str) -> Result<crate::arm::Arm, String> {
+    let mut arm = design.clone();
+    arm.joints
+        .retain(|j| j.name.starts_with(&format!("arm_{side}_")));
+    let mirror = if side == "left" { 1.0 } else { -1.0 };
+    // The palm is 0.169 m down the hand's link, and its pads are 0.0875 m down that, 0.03 across.
+    arm.hand = Some(Hand {
+        joint: arm.joints.last().map(|j| j.name.clone()).unwrap_or_default(),
+        link: format!("arm_{side}_hand_link"),
+        at_m: Vec3::new(0.002, -0.169 - 0.0875, 0.0025 + mirror * 0.0295),
+        points: Vec3::NEG_Y,
+        across: Vec3::Z * mirror,
+        fingers: [format!("arm_{side}_hand_link"), format!("arm_{side}_hand_link")],
+    });
+    crate::arm::describe(&arm, body)
 }
 
 pub(crate) fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
@@ -1268,6 +1298,8 @@ mod tests {
             broken_parts: Vec::new(),
             keep_wear: false,
             hands,
+            clean: false,
+            dirt_specks: 0,
         }
     }
 

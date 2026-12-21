@@ -147,6 +147,13 @@ class WorldConfig:
     legs' network wants, and the angles of the 10 joints of the arms, left first, where -1 to 1
     spans what each can do. Getting up takes the arms back. Signals add `hand_width_m` and
     `hand_load_nm`, and the joint signals two columns at their end."""
+    clean: bool = False
+    """A room to clean, for `HUMANOID` with `hands` in a `furnished` room: tables with things on
+    them, a shelf, a toy box and a bin where things belong, a cupboard with a door, a chest of
+    drawers, a bench with a cordless stick vacuum and a microfibre cloth, and dirt. What is where
+    comes in `signals["true_room"]`."""
+    dirt_specks: int = 100_000
+    """Specks of dirt in a room to clean, on its floor and tables."""
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
