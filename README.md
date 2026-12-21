@@ -216,13 +216,14 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   signals and `joint_temperatures_c` get the two grippers as their last columns. `walker::HOLDING` in `rust/src/walker.rs`
   is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
   the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
-  on. Without `hands`, everything is as before, to the last bit.
-- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s), elbows at 45° in 1 of 20;
-  hanging they don't.
+  on. Without `hands`, everything is as before, but for the walking corrections of `legs.bin` (below).
+- `legs.bin` was practised with arms that an operator moves and up to 0.5 kg in each hand: walking 10 s at 0.4 m/s
+  and stopping, with the elbows at 45° or the forearms held in front, none of 20 fell (with the earlier `legs.bin` 3
+  and 14 of 20 did), and it walks as before without hands.
   Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 1.57 N·m, about 13 to 18 N.
   With the arms hanging it carries a mug of 0.5 kg for 10 s of walking and it slips 1 mm; standing still it holds it for
-  minutes, with the servo at 48 °C after 3. With the elbows at 45° it carries 0.3 kg, but falls with 0.5 kg, and falls
-  when it stops.
+  minutes, with the servo at 48 °C after 3. Before that `legs.bin`, with the elbows at 45° it carried 0.3 kg, but
+  fell with 0.5 kg, and when it stopped; the mug hasn't been tried again.
   With hands it gets up with a network of its own, `getup-hands.bin`.
 - **Kneeling** (`hands=True`): numbers 20 to 23 of the action are whether to kneel (above 0) and where the
   hand should go from the origin of the trunk: ahead and left as the trunk is turned (not tilted), and up, in metres. The hand
@@ -430,7 +431,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
-| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide) |
+| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide), `true_feet_m` (the middle of each sole of the humanoid, left then right, 6 wide) |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |

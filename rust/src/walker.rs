@@ -143,6 +143,15 @@ impl Gripper {
     }
 }
 
+fn find_link<'a>(link: &'a Link, name: &str) -> Option<&'a Link> {
+    if link.name == name {
+        return Some(link);
+    }
+    link.children
+        .iter()
+        .find_map(|child| find_link(child, name))
+}
+
 /// The pads of the jaw that `joint` turns, from the link that holds it: see [`HandJoint::pads`].
 fn pads(link: &Link, joint: &str) -> Option<[(String, Vec3); 2]> {
     let pad = |link: &Link| {
@@ -346,6 +355,8 @@ pub struct Walker {
     arm_joints: Vec<usize>,
     /// The left and the right arm, from the shoulder to the middle between the pads, when it has hands.
     pub arms: Vec<crate::arm::Arm>,
+    /// The middle of each sole, left then right, on the link that holds it.
+    pub soles: Vec<(String, Vec3)>,
     /// What the arms are told while a policy of ours holds them, or until they are back where walking wants them.
     arm_setpoint: Option<Vec<f32>>,
     /// What the operator asks of kneeling, as in [`KNEEL_ACTIONS`].
@@ -647,8 +658,16 @@ pub fn load(
     } else {
         None
     };
+    let soles = ["left", "right"]
+        .iter()
+        .filter_map(|side| {
+            let link = find_link(&plain_body, &format!("leg_{side}_ankle_roll"))?;
+            Some((link.name.clone(), link.shapes.first()?.position_m))
+        })
+        .collect();
     let walker = Walker {
         arms,
+        soles,
         network,
         extras: Extras {
             // The grippers and knee pads change how it gets up, so it has a network of its own for that.
