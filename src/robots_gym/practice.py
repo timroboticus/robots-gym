@@ -16,7 +16,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--robot", type=Path, default=HUMANOID)
-    parser.add_argument("--hands", action="store_true", help="the humanoid with grippers and knee pads")
+    parser.add_argument("--hands", action="store_true", help="with grippers and knee pads")
     args = parser.parse_args()
     ours = ROBOTS / f"{args.robot}.ron"
     robot = ours if ours.exists() else args.robot

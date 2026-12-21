@@ -318,6 +318,8 @@ def test_humanoid_opens_and_closes_its_hands() -> None:
         sim.step(action)
     width = sim.signals()["hand_width_m"]
     assert np.all(width[0] > 0.09) and np.all(width[1] < 0.02)
+    hands = sim.signals()["true_hands_m"].reshape(2, 2, 3)
+    assert np.all((hands[..., 1] > 0.1) & (hands[..., 1] < 0.4)), "they hang by its sides"
 
 
 @pytest.mark.skipif(
