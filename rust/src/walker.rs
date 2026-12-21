@@ -1415,7 +1415,7 @@ mod tests {
         if ahead {
             action[8] = 1.0;
             let elbow = 0.8 / 1.57;
-            action[9..].copy_from_slice(&[
+            action[9..19].copy_from_slice(&[
                 0.333,
                 -0.667,
                 0.0,
