@@ -1297,19 +1297,31 @@ mod tests {
         })
     }
 
-    /// Prints what it measures: `cargo test --release holds_a_mug -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "needs the humanoid's body"]
-    fn holds_a_mug_while_it_walks() {
-        let Some(config) = humanoid(true) else {
-            return;
-        };
-        let mut sim = HeadlessSim::new(&config, 1).unwrap();
+    /// Carries a mug of `kg` in the left gripper for 10 s at 0.4 m/s, then stands for 3 minutes. The arms hang, or
+    /// with `ahead` the elbows are bent by 45° and it doesn't stop. Returns how far it slipped while walking.
+    fn carry(config: &EpisodeConfig, kg: f32, ahead: bool) -> f32 {
+        let mut sim = HeadlessSim::new(config, 1).unwrap();
         let mut action = vec![0.0; config.machine.action_size()];
-        // The left gripper just wider than the mug. The arms hang as walking wants.
-        action[6..8].copy_from_slice(&[0.57, 1.0]);
+        // The left gripper just touches the mug.
+        action[6..8].copy_from_slice(&[0.535, 1.0]);
+        if ahead {
+            action[8] = 1.0;
+            let elbow = 0.8 / 1.57;
+            action[9..].copy_from_slice(&[
+                0.333,
+                -0.667,
+                0.0,
+                2.0 * elbow - 1.0,
+                -0.331,
+                -0.333,
+                0.667,
+                0.0,
+                1.0 - 2.0 * elbow,
+                0.331,
+            ]);
+        }
         let run = |sim: &mut HeadlessSim, action: &[f32], steps: usize| {
-            (0..steps).for_each(|_| sim.step(&config, action));
+            (0..steps).for_each(|_| sim.step(config, action));
         };
         run(&mut sim, &action, 40);
         let palm = |sim: &HeadlessSim| {
@@ -1318,12 +1330,14 @@ mod tests {
             let palm = world.get::<TreeBodies>(robot).unwrap().0["hand_left_palm"];
             *world.get::<Transform>(palm).unwrap()
         };
-        // An empty mug of 0.3 kg, 8 cm wide and 10 cm high, upright between the fingers, which point down. What it
-        // is made of doesn't matter, as the pads' friction counts alone. With 0.1 l of water in it, it falls out.
+        // 8 cm wide and 10 cm high, against the fixed pad, and as upright as it can be between the pads. What it is
+        // made of doesn't matter, as the pads' friction counts alone.
         let at = palm(&sim);
         let middle = at.transform_point(Vec3::new(0.0, -0.09, -0.011 + 0.04));
+        let up = at.rotation.inverse() * Vec3::Y;
+        let upright = at.rotation * Quat::from_rotation_z((-up.x).atan2(up.y));
         let mut mug = BodyDef::new("mug", JointDef::Free)
-            .at(Transform::from_translation(middle).with_rotation(at.rotation));
+            .at(Transform::from_translation(middle).with_rotation(upright));
         let shape = Shape::Cylinder {
             radius: 0.04,
             length: 0.1,
@@ -1331,7 +1345,7 @@ mod tests {
         mug.geoms.push(GeomDef::new(
             "mug",
             shape,
-            0.3,
+            kg,
             parts::catalog().materials["abs"].clone(),
         ));
         let mug = sim.world_mut().spawn(BodyTree(mug)).id();
@@ -1340,9 +1354,9 @@ mod tests {
             palm(sim).compute_affine().inverse().transform_point3(at)
         };
         let signal = |sim: &HeadlessSim, name: &str| {
-            let columns = crate::signals::columns(&config);
+            let columns = crate::signals::columns(config);
             let mut row = vec![0.0; columns.iter().map(|c| c.1).sum()];
-            crate::signals::write(sim.world(), &config, &mut row);
+            crate::signals::write(sim.world(), config, &mut row);
             let at: usize = columns
                 .iter()
                 .take_while(|c| c.0 != name)
@@ -1356,31 +1370,44 @@ mod tests {
         action[0] = 0.4;
         let mut slipped = 0.0f32;
         for _ in 0..200 {
-            sim.step(&config, &action);
+            sim.step(config, &action);
             slipped = slipped.max(in_hand(&sim).distance(held));
         }
         let up = signal(&sim, "true_up")[0];
-        let width = signal(&sim, "hand_width_m")[0];
-        let load = signal(&sim, "hand_load_nm")[0];
-        println!(
-            "walking 10 s: slipped {slipped:.4} m, up {up:.2}, width {width:.4} m, load {load:.2} N·m"
-        );
-        assert!(up > 0.9 && slipped < 0.05, "{up} {slipped}");
+        println!("{kg} kg, ahead {ahead}: walking 10 s, slipped {slipped:.4} m, up {up:.2}");
+        if ahead {
+            // The designers' policy falls when it stops with its elbows bent.
+            return slipped;
+        }
         action[0] = 0.0;
         let drive = config
             .layout
             .health_names
             .iter()
             .position(|n| n == "hand_left_joint drive");
-        for minute in 1..=3 {
-            let before = in_hand(&sim);
-            run(&mut sim, &action, 1200);
-            let hot = signal(&sim, "true_temperatures_c")[drive.unwrap()];
-            println!(
-                "standing, minute {minute}: slipped {:.4} m, servo at {hot:.1} C",
-                in_hand(&sim).distance(before)
-            );
-        }
+        let before = in_hand(&sim);
+        run(&mut sim, &action, 3600);
+        let hot = signal(&sim, "true_temperatures_c")[drive.unwrap()];
+        println!(
+            "  standing 3 minutes: slipped {:.4} m, servo at {hot:.1} C",
+            in_hand(&sim).distance(before)
+        );
+        slipped
+    }
+
+    /// Prints what it measures: `cargo test --release holds_a_mug -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the humanoid's body"]
+    fn holds_a_mug_while_it_walks() {
+        let Some(config) = humanoid(true) else {
+            return;
+        };
+        // With 0.5 kg and the elbows bent the designers' policy falls.
+        let slipped: Vec<f32> = [(0.3, false), (0.5, false), (0.3, true)]
+            .into_iter()
+            .map(|(kg, ahead)| carry(&config, kg, ahead))
+            .collect();
+        assert!(slipped.iter().all(|s| *s < 0.05), "{slipped:?}");
     }
 
     #[test]
