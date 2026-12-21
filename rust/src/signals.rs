@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use crate::arm::{Arm, Grip};
 use crate::episode::{Doing, Episode, EpisodeConfig, Looking, Machine, heading_of, unusable};
 use crate::look::{self, Seen};
-use crate::walker::{DEPTH_PIXELS, smaller};
+use crate::walker::{DEPTH_PIXELS, HandJoint, smaller};
 
 /// What signals are read from.
 struct Robot<'a> {
@@ -93,6 +93,10 @@ impl Robot<'_> {
         let others = physics.bodies_touching(thing);
         let alone = others.iter().all(|(_, other)| *other == self.episode.robot);
         Some(alone && arm.fingers.iter().all(holds))
+    }
+
+    fn hand_drive(&self, hand: &HandJoint) -> Option<usize> {
+        Some(self.config.machine.netlist().part(&hand.drive)?.0)
     }
 
     fn computer(&self) -> &ComputerState {
@@ -250,6 +254,33 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         "hand_points",
         |config| arm_only(config, 3),
         |r, out| r.grip(out, |g| g.points),
+    ),
+    // Of the grippers of a robot on legs with `hands=True`, left and right: between the middles of their pads, as
+    // worked out from the angle of the moving jaw.
+    (
+        "hand_width_m",
+        |config| config.machine.hands().len(),
+        |r, out| {
+            for (out, hand) in out.iter_mut().zip(r.config.machine.hands()) {
+                let angle = r.hand_drive(hand).and_then(|d| r.state.joints.get(&d));
+                *out = angle.map_or(f32::NAN, |j| hand.gripper.width_m(j.angle_rad));
+            }
+        },
+    ),
+    // What their servos tell of their load, in N·m: above 0 while they squeeze.
+    (
+        "hand_load_nm",
+        |config| config.machine.hands().len(),
+        |r, out| {
+            let netlist = r.config.machine.netlist();
+            for (out, hand) in out.iter_mut().zip(r.config.machine.hands()) {
+                let drive = r
+                    .hand_drive(hand)
+                    .filter(|d| r.state.joints.contains_key(d));
+                let motor = drive.and_then(|d| r.state.motors.get(&netlist.drives[&d].motor));
+                *out = motor.map_or(f32::NAN, |m| -m.torque_nm);
+            }
+        },
     ),
     // Told to the robot.
     (

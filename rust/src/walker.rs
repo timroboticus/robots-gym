@@ -7,9 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use engine::bevy::math::{Mat3, Quat, Vec2, Vec3};
+#[cfg(test)]
+use engine::bevy::prelude::Transform;
 use engine::prelude::*;
 use framework::prelude::*;
 use rand::Rng;
+use serde::Deserialize;
 
 /// What the actions ask for at 1, within what the policy manages: speed ahead (m/s), turning right
 /// (rad/s) and speed to the right (m/s).
@@ -72,6 +75,91 @@ const STEP_UP_M: std::ops::Range<f32> = 0.03..0.17;
 const STEP_DOWN_M: std::ops::Range<f32> = 0.03..0.4;
 /// Nearer than this are its own feet.
 const STEP_FROM_M: f32 = 0.15;
+
+/// How fast a program of ours turns the arms when it holds them itself.
+const ARM_RAD_S: f32 = 2.0;
+/// A gripper is told to close this much past where its tips meet, so that they press on what they hold.
+const SQUEEZE_M: f32 = 0.003;
+
+/// Arms that hold something in front, for the left arm and then the right, as actions: shoulder pitch, roll, yaw,
+/// elbow pitch and roll. The upper arms hang, the forearms point ahead, and the jaws close across.
+pub const HOLDING: [f32; 10] = [
+    0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
+];
+
+/// What a design adds for `hands=True`: grippers, with what turns, feeds and joins them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Hands {
+    parts: Vec<PartInstance>,
+    wires: Vec<(String, String)>,
+    servos: BTreeMap<String, Servo>,
+    /// Of the grippers, left first.
+    joints: Vec<DrivenJoint>,
+    grippers: Vec<Gripper>,
+    additions: Vec<Addition>,
+}
+
+/// A jaw that turns towards one that is fixed.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Gripper {
+    joint: String,
+    /// Along the fixed jaw and across it, from the hinge to the middle of the moving pad's face at 0.
+    pad_m: (f32, f32),
+    /// Across from the hinge to the face of the fixed pad.
+    face_m: f32,
+}
+
+impl Gripper {
+    /// Between the pads, at an angle of its joint.
+    pub fn width_m(&self, angle_rad: f32) -> f32 {
+        let (along, across) = self.pad_m;
+        along * angle_rad.sin() + across * angle_rad.cos() + self.face_m
+    }
+
+    /// The angle for a width, which may be below 0 to press.
+    fn angle_rad(&self, width_m: f32, (low, high): (f32, f32)) -> f32 {
+        let (mut low, mut high) = (low - 0.5, high);
+        for _ in 0..30 {
+            let middle = (low + high) / 2.0;
+            if self.width_m(middle) < width_m {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (low + high) / 2.0
+    }
+}
+
+impl Hands {
+    /// The design with them.
+    pub fn add_to(&self, design: &JointedDesign) -> Result<JointedDesign, String> {
+        let names: Vec<_> = self.joints.iter().map(|j| &j.name).collect();
+        let told: Vec<_> = self.grippers.iter().map(|g| &g.joint).collect();
+        if names.len() != 2 || names != told {
+            return Err(
+                "`hands` needs two `joints`, left and right, and a `gripper` for each".into(),
+            );
+        }
+        let mut design = design.clone();
+        design.electronics.parts.extend(self.parts.iter().cloned());
+        design.electronics.wires.extend(self.wires.iter().cloned());
+        design.servos.extend(self.servos.clone());
+        design.joints.extend(self.joints.iter().cloned());
+        design.additions.extend(self.additions.iter().cloned());
+        Ok(design)
+    }
+}
+
+#[derive(Clone)]
+pub struct HandJoint {
+    pub drive: String,
+    pub gripper: Gripper,
+    ends: (f32, f32),
+    speed_rad_s: f32,
+    setpoint: f32,
+    start: f32,
+}
 
 /// Below this, the trunk leans so far that walking is over.
 const FALLEN_UP: f32 = 0.6;
@@ -214,6 +302,12 @@ pub struct Walker {
     joints: Vec<Joint>,
     /// Turns it left, and tilts it up. The policies don't know of it.
     head: Vec<Joint>,
+    /// Grippers, left and right, if it has them.
+    pub hands: Vec<HandJoint>,
+    /// Places of the arms' joints in `joints`, when it has hands.
+    arm_joints: Vec<usize>,
+    /// What the arms are told while a policy of ours holds them, or until they are back where walking wants them.
+    arm_setpoint: Option<Vec<f32>>,
     head_aim: [f32; 2],
     imu: String,
     camera: Option<String>,
@@ -257,6 +351,16 @@ impl Walker {
     /// (below 0), and the head to the right and up, from where it rests. When it goes to a place, the
     /// first three can say where that is; see [`Walker::hear`].
     pub const ACTIONS: usize = 6;
+
+    /// With hands, the width of each gripper, whether the arms do as told (above 0), and an angle for each joint
+    /// of the arms.
+    pub fn action_size(&self) -> usize {
+        if self.hands.is_empty() {
+            Self::ACTIONS
+        } else {
+            Self::ACTIONS + self.hands.len() + 1 + self.arm_joints.len()
+        }
+    }
 
     pub fn macs(&self) -> f64 {
         let macs = |network: &Option<Network>| network.as_ref().map_or(0.0, Network::macs);
@@ -326,7 +430,10 @@ pub fn load(
     bodies: &Path,
     catalog: &PartCatalog,
     extras: &Path,
+    hands: Option<&Hands>,
 ) -> Result<(JointedBuild, Walker), String> {
+    let with_hands = hands.map(|h| h.add_to(design)).transpose()?;
+    let design = with_hands.as_ref().unwrap_or(design);
     let folder = bodies.join(&design.body);
     let read = |name: &str| {
         std::fs::read(folder.join(name)).map_err(|e| {
@@ -365,13 +472,38 @@ pub fn load(
             }
         })
         .collect();
+    let grippers = hands.map_or(&[][..], |h| &h.grippers[..]);
+    let gripping = joints.split_off(joints.len() - grippers.len());
+    let hands: Vec<_> = gripping
+        .into_iter()
+        .zip(&design.joints[design.joints.len() - grippers.len()..])
+        .zip(grippers)
+        .map(|((joint, own), gripper)| HandJoint {
+            drive: joint.drive,
+            gripper: gripper.clone(),
+            ends: joint.ends,
+            speed_rad_s: own.max_speed_rad_s.unwrap_or(f32::INFINITY),
+            setpoint: joint.start,
+            start: joint.start,
+        })
+        .collect();
     let is_head = |j: &DrivenJoint| j.name.starts_with("head_");
     let first = design.joints.iter().position(is_head);
     let first = first.unwrap_or(joints.len());
-    if !matches!(joints.len() - first, 0 | 2) || !design.joints[first..].iter().all(is_head) {
+    if !matches!(joints.len() - first, 0 | 2)
+        || !design.joints[first..joints.len()].iter().all(is_head)
+    {
         return Err("the last two joints have to be the ones that turn and tilt the head".into());
     }
     let head = joints.split_off(first);
+    let arm_joints = if hands.is_empty() {
+        Vec::new()
+    } else {
+        let arms = design.joints[..first].iter().enumerate();
+        arms.filter(|(_, j)| j.name.starts_with("arm_"))
+            .map(|(i, _)| i)
+            .collect()
+    };
     let camera = build
         .netlist
         .parts
@@ -410,6 +542,9 @@ pub fn load(
         },
         joints,
         head,
+        hands,
+        arm_joints,
+        arm_setpoint: None,
         head_aim: [0.0; 2],
         imu,
         camera,
@@ -961,6 +1096,10 @@ impl Program for Walker {
         self.switch(Mode::Walking, 0.0);
         self.track.clear();
         self.post = None;
+        self.arm_setpoint = None;
+        for hand in &mut self.hands {
+            hand.setpoint = hand.start;
+        }
     }
 
     fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
@@ -1021,13 +1160,228 @@ impl Program for Walker {
             };
             command[first + i] = joint.start + aim * way;
         }
+        if !self.hands.is_empty() {
+            self.use_hands(io, &mut command);
+        }
         command
+    }
+}
+
+impl Walker {
+    /// Grippers and, if told so while it is on its feet, the arms, no faster than [`ARM_RAD_S`].
+    fn use_hands(&mut self, io: &ProgramIo, command: &mut PolicyCommand) {
+        let first = self.joints.len() + self.head.len();
+        let told = &io.operator[Self::ACTIONS..];
+        for (i, hand) in self.hands.iter_mut().enumerate() {
+            // Not quite open, where it would push against its stop.
+            let widest = hand.gripper.width_m(hand.ends.1 - 0.03);
+            let narrowest = hand.gripper.width_m(hand.ends.0) - SQUEEZE_M;
+            let share = (told[i].clamp(-1.0, 1.0) + 1.0) / 2.0;
+            let width = narrowest + share * (widest - narrowest);
+            let wanted = hand.gripper.angle_rad(width, hand.ends);
+            let most = hand.speed_rad_s / RATE_HZ;
+            hand.setpoint += (wanted - hand.setpoint).clamp(-most, most);
+            command[first + i] = hand.setpoint;
+        }
+        let told = &told[self.hands.len()..];
+        // Whatever network moves the legs, the arms are the operator's, except while getting up, which needs them.
+        let standing = !matches!(self.mode, Mode::Fallen | Mode::GettingUp);
+        let walking: Vec<f32> = self.arm_joints.iter().map(|&j| command[j]).collect();
+        let wanted: Vec<f32> = if standing && told[0] > 0.0 {
+            let joints = self.arm_joints.iter().zip(&told[1..]);
+            joints
+                .map(|(&j, a)| {
+                    let (low, high) = self.joints[j].ends;
+                    low + (high - low) * (a.clamp(-1.0, 1.0) + 1.0) / 2.0
+                })
+                .collect()
+        } else if standing && self.arm_setpoint.is_some() {
+            walking.clone()
+        } else {
+            self.arm_setpoint = None;
+            return;
+        };
+        let most = ARM_RAD_S / RATE_HZ;
+        let setpoint = self.arm_setpoint.get_or_insert(walking);
+        let mut there = true;
+        for ((setpoint, wanted), &j) in setpoint.iter_mut().zip(&wanted).zip(&self.arm_joints) {
+            let by = wanted - *setpoint;
+            there &= by.abs() <= most;
+            *setpoint += by.clamp(-most, most);
+            command[j] = *setpoint;
+        }
+        if there && told[0] <= 0.0 {
+            self.arm_setpoint = None;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Settings;
+    use crate::episode::{Episode, EpisodeConfig, HeadlessSim, RobotLayout, load_robot};
+    use crate::places::Place;
+    use engine::prelude::{BodyDef, BodyTree, GeomDef, JointDef, Shape, TreeBodies};
+
+    fn settings(hands: bool) -> Settings {
+        let robots = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/robots_gym/robots");
+        Settings {
+            robot: robots.join("humanoid.ron"),
+            parts_dirs: Vec::new(),
+            control_hz: 20,
+            macs: 10_000.0,
+            max_steer: 0.3,
+            arena_size_m: 4.0,
+            obstacles: 0,
+            obstacle_size_m: (0.1, 0.4),
+            spawn_clearance_m: 0.4,
+            goal_distance_m: (1.0, 2.5),
+            goal_clearance_m: 0.25,
+            ambient_c: (25.0, 25.0),
+            battery_soc: (1.0, 1.0),
+            floor: "concrete".into(),
+            wind_mps: None,
+            wind_gusts: 0.2,
+            visibility_m: None,
+            floor_friction: None,
+            marker: false,
+            picture_px: None,
+            picture_hz: None,
+            fallen: false,
+            fallen_where: "open".into(),
+            stairs_m: None,
+            course: false,
+            fine_depth: false,
+            lighting: None,
+            furnished: false,
+            room_size_m: (4.0, 6.0),
+            robot_radius_m: 0.3,
+            things: (0, 0),
+            target: None,
+            vision_s: None,
+            thing: None,
+            reach_m: (0.15, 0.26),
+            damage: false,
+            wear: None,
+            broken: (0, 0),
+            broken_parts: Vec::new(),
+            keep_wear: false,
+            hands,
+        }
+    }
+
+    /// Needs the humanoid in `$ROBOTS_BODIES`: `python -m robots_gym.get humanoid`.
+    fn humanoid(hands: bool) -> Option<EpisodeConfig> {
+        let bodies = PathBuf::from(std::env::var("ROBOTS_BODIES").ok()?);
+        let world = settings(hands);
+        let text = std::fs::read_to_string(&world.robot).unwrap();
+        let machine = load_robot(&world.robot, &text, &world, &bodies).unwrap();
+        let layout = RobotLayout::new(&machine).unwrap();
+        let arena = engine::prelude::ArenaConfig {
+            obstacle_count: 0,
+            ..Default::default()
+        };
+        let arena = arena
+            .with_materials(&parts::catalog(), "concrete", "plywood")
+            .unwrap();
+        Some(EpisodeConfig {
+            machine,
+            layout,
+            arena,
+            room: None,
+            thing: None,
+            place: Place::Open,
+            updates_per_action: 3,
+            world,
+        })
+    }
+
+    /// Prints what it measures: `cargo test --release holds_a_mug -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the humanoid's body"]
+    fn holds_a_mug_while_it_walks() {
+        let Some(config) = humanoid(true) else {
+            return;
+        };
+        let mut sim = HeadlessSim::new(&config, 1).unwrap();
+        let mut action = vec![0.0; config.machine.action_size()];
+        // The left gripper just wider than the mug. The arms hang as walking wants.
+        action[6..8].copy_from_slice(&[0.57, 1.0]);
+        let run = |sim: &mut HeadlessSim, action: &[f32], steps: usize| {
+            (0..steps).for_each(|_| sim.step(&config, action));
+        };
+        run(&mut sim, &action, 40);
+        let palm = |sim: &HeadlessSim| {
+            let world = sim.world();
+            let robot = world.resource::<Episode>().robot;
+            let palm = world.get::<TreeBodies>(robot).unwrap().0["hand_left_palm"];
+            *world.get::<Transform>(palm).unwrap()
+        };
+        // An empty mug of 0.3 kg, 8 cm wide and 10 cm high, upright between the fingers, which point down. What it
+        // is made of doesn't matter, as the pads' friction counts alone. With 0.1 l of water in it, it falls out.
+        let at = palm(&sim);
+        let middle = at.transform_point(Vec3::new(0.0, -0.09, -0.011 + 0.04));
+        let mut mug = BodyDef::new("mug", JointDef::Free)
+            .at(Transform::from_translation(middle).with_rotation(at.rotation));
+        let shape = Shape::Cylinder {
+            radius: 0.04,
+            length: 0.1,
+        };
+        mug.geoms.push(GeomDef::new(
+            "mug",
+            shape,
+            0.3,
+            parts::catalog().materials["abs"].clone(),
+        ));
+        let mug = sim.world_mut().spawn(BodyTree(mug)).id();
+        let in_hand = |sim: &HeadlessSim| {
+            let at = sim.world().get::<Transform>(mug).unwrap().translation;
+            palm(sim).compute_affine().inverse().transform_point3(at)
+        };
+        let signal = |sim: &HeadlessSim, name: &str| {
+            let columns = crate::signals::columns(&config);
+            let mut row = vec![0.0; columns.iter().map(|c| c.1).sum()];
+            crate::signals::write(sim.world(), &config, &mut row);
+            let at: usize = columns
+                .iter()
+                .take_while(|c| c.0 != name)
+                .map(|c| c.1)
+                .sum();
+            row[at..].to_vec()
+        };
+        action[6] = -1.0;
+        run(&mut sim, &action, 20);
+        let held = in_hand(&sim);
+        action[0] = 0.4;
+        let mut slipped = 0.0f32;
+        for _ in 0..200 {
+            sim.step(&config, &action);
+            slipped = slipped.max(in_hand(&sim).distance(held));
+        }
+        let up = signal(&sim, "true_up")[0];
+        let width = signal(&sim, "hand_width_m")[0];
+        let load = signal(&sim, "hand_load_nm")[0];
+        println!(
+            "walking 10 s: slipped {slipped:.4} m, up {up:.2}, width {width:.4} m, load {load:.2} N·m"
+        );
+        assert!(up > 0.9 && slipped < 0.05, "{up} {slipped}");
+        action[0] = 0.0;
+        let drive = config
+            .layout
+            .health_names
+            .iter()
+            .position(|n| n == "hand_left_joint drive");
+        for minute in 1..=3 {
+            let before = in_hand(&sim);
+            run(&mut sim, &action, 1200);
+            let hot = signal(&sim, "true_temperatures_c")[drive.unwrap()];
+            println!(
+                "standing, minute {minute}: slipped {:.4} m, servo at {hot:.1} C",
+                in_hand(&sim).distance(before)
+            );
+        }
+    }
 
     #[test]
     fn a_mug_stands_out_from_the_floor() {

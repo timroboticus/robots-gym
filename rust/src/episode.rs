@@ -107,6 +107,14 @@ impl Machine {
         matches!(self, Machine::Arm(..))
     }
 
+    /// Grippers of a robot on legs, with `hands=True`.
+    pub fn hands(&self) -> &[walker::HandJoint] {
+        match self {
+            Machine::Legs(_, walker) => &walker.hands,
+            _ => &[],
+        }
+    }
+
     pub fn kiwi(&self) -> Option<&Kiwi> {
         match self {
             Machine::Kiwi(_, kiwi) => Some(kiwi),
@@ -135,7 +143,7 @@ impl Machine {
     pub fn action_size(&self) -> usize {
         match self {
             Machine::Wheels(_, wheeled) => wheeled.actions().len(),
-            Machine::Legs(..) => Walker::ACTIONS,
+            Machine::Legs(_, walker) => walker.action_size(),
             Machine::Duck(..) => Duck::ACTIONS,
             Machine::Arm(_, arm) => arm.action_size(),
             Machine::Kiwi(_, kiwi) => kiwi.action_size(),
@@ -361,6 +369,8 @@ struct Kind {
     omni: Option<Omni>,
     #[serde(default)]
     gait: Option<Gait>,
+    #[serde(default)]
+    hands: Option<walker::Hands>,
 }
 
 /// `design` is the contents of `file`, whose folder may have one with the same name that holds
@@ -383,6 +393,13 @@ pub fn load_robot(
     let kind: Kind = options.from_str(design).map_err(|e| wrong(e.to_string()))?;
     if kind.body.is_some() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
+        let hands = match (&kind.hands, settings.hands) {
+            (_, false) => None,
+            (Some(hands), true) if kind.omni.is_none() && kind.gait.is_none() && !design.bolted => {
+                Some(hands)
+            }
+            _ => return Err(format!("{}: this robot has no `hands`", file.display())),
+        };
         let extras = file.with_extension("");
         if let Some(omni) = kind.omni {
             let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras)?;
@@ -396,7 +413,7 @@ pub fn load_robot(
             let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
             return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
         }
-        let (build, walker) = walker::load(&design, bodies, &catalog, &extras)?;
+        let (build, walker) = walker::load(&design, bodies, &catalog, &extras, hands)?;
         return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
     }
     let design = RobotDesign::from_ron(design).map_err(wrong)?;

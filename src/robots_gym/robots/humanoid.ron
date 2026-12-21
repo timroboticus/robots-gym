@@ -166,4 +166,111 @@
         (part: "imu", link: "imu_2"),
         (part: "camera", link: "head_tilt", outside: (position_m: (0, 0, -0.0435))),
     ],
+    // Grippers, only with `hands=True` in the world's settings: a jaw that an STS3215 turns, against one that is
+    // fixed, on the end of each forearm. Printed in ABS, which stands the servo's heat and blows better than PLA,
+    // with pads of 2 mm rubber sheet. A 12 V regulator of their own keeps their peaks away from the computer's supply.
+    // Their servos share the head's bus, whose servos are set to protocol 1.0, which Feetech's servos speak too; a
+    // cable of three cores runs from it along each arm. Also to buy, and not simulated: two M3 shoulder screws for the
+    // bearings, eight M3x10 screws with inserts, and the servos' horns, which come with them.
+    hands: (
+        parts: [(name: "hand_supply", part: "pololu-d42v110f12")],
+        wires: [("battery.+", "hand_supply.VIN")],
+        servos: { "gripper": (part: "feetech-sts3215-12v", wires: [("hand_supply.OUT", "VIN")]) },
+        // Gains of the SO-101's servos; rated torque, which they can keep up for long.
+        joints: [
+            (name: "hand_left_joint", actuator: "gripper", bus: "servo_bus.BUS", can_id: 3, stiffness_nm_per_rad: 18.0,
+                damping_nm_s_per_rad: 1.2, torque_limit_nm: 0.98, max_speed_rad_s: 3.0),
+            (name: "hand_right_joint", actuator: "gripper", bus: "servo_bus.BUS", can_id: 4, stiffness_nm_per_rad: 18.0,
+                damping_nm_s_per_rad: 1.2, torque_limit_nm: 0.98, max_speed_rad_s: 3.0),
+        ],
+        // Between the middles of the pads, at angle a: along sin(a) + across cos(a) + `face_m`, where `pad_m` is (along,
+        // across) from the hinge to the moving one at 0, and `face_m` across to the fixed one.
+        grippers: [
+            (joint: "hand_left_joint", pad_m: (0.0875, 0.07), face_m: 0.011),
+            (joint: "hand_right_joint", pad_m: (0.0875, 0.07), face_m: 0.011),
+        ],
+        additions: [
+            (on: "arm_left_hand_link", link: (
+                name: "hand_left_palm", position_m: (0.002, -0.169, 0.0025), rotation: (0, 0, 0, 1),
+                shapes: [
+                    // Sleeve over the end of the forearm, clamped by two M3 screws. Screws, inserts and the
+                    // end of the cable are in its fill.
+                    (position_m: (0, 0.056, 0), shape: Box((0.038, 0.04, 0.043)), made_of: "abs", fill: 0.32),
+                    // Housing of the servo, and the fixed jaw with its rubber pad.
+                    (position_m: (0, 0.011, 0), shape: Box((0.04, 0.05, 0.032)), made_of: "abs", fill: 0.3),
+                    (position_m: (0, -0.0665, -0.016), shape: Box((0.02, 0.107, 0.006)), made_of: "abs", fill: 0.6),
+                    (position_m: (0, -0.0875, -0.012), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.004),
+                    // The cable along the forearm.
+                    (position_m: (0.022, 0.119, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.1), made_of: "pvc",
+                        collides: false),
+                ],
+                parts: [(part: "feetech-sts3215-12v", position_m: (0, 0.011, 0), rotation: (0, 0.7071068, 0, 0.7071068))],
+                children: [(
+                    name: "hand_left_jaw", position_m: (0, 0, 0), rotation: (0, 0, 0, 1),
+                    // At 0 its pad is parallel to the fixed one, 8.1 cm from it, as wide as a mug. It opens away from it, and the tips meet at
+                    // the lower limit. Dry friction of the bearing and the servo's horn.
+                    joint: (name: "hand_left_joint", axis: (-1, 0, 0), limits_rad: (-0.63, 0.3), frictionloss_nm: 0.01),
+                    shapes: [
+                        // A yoke around the housing, on the servo's horn on one side and on a bearing on the other, and an
+                        // arm out to the finger.
+                        (position_m: (0.0245, -0.017, 0), shape: Box((0.003, 0.04, 0.016)), made_of: "abs"),
+                        (position_m: (-0.0235, -0.017, 0), shape: Box((0.003, 0.04, 0.016)), made_of: "abs"),
+                        (position_m: (0.0005, -0.03, 0), shape: Box((0.051, 0.008, 0.016)), made_of: "abs", fill: 0.6),
+                        (position_m: (0, -0.03, 0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "abs", fill: 0.6),
+                        (position_m: (0, -0.077, 0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "abs", fill: 0.6),
+                        (position_m: (0, -0.0875, 0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.004),
+                    ],
+                    parts: [(part: "skf-623-2z", position_m: (-0.0235, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068))],
+                )],
+            )),
+            (on: "arm_right_hand_link", link: (
+                name: "hand_right_palm", position_m: (0.002, -0.169, 0.0025), rotation: (0, 0, 0, 1),
+                shapes: [
+                    // Sleeve over the end of the forearm, clamped by two M3 screws. Screws, inserts and the
+                    // end of the cable are in its fill.
+                    (position_m: (0, 0.056, 0), shape: Box((0.038, 0.04, 0.043)), made_of: "abs", fill: 0.32),
+                    // Housing of the servo, and the fixed jaw with its rubber pad.
+                    (position_m: (0, 0.011, 0), shape: Box((0.04, 0.05, 0.032)), made_of: "abs", fill: 0.3),
+                    (position_m: (0, -0.0665, 0.016), shape: Box((0.02, 0.107, 0.006)), made_of: "abs", fill: 0.6),
+                    (position_m: (0, -0.0875, 0.012), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.004),
+                    // The cable along the forearm.
+                    (position_m: (0.022, 0.119, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.1), made_of: "pvc",
+                        collides: false),
+                ],
+                parts: [(part: "feetech-sts3215-12v", position_m: (0, 0.011, 0), rotation: (0, 0.7071068, 0, 0.7071068))],
+                children: [(
+                    name: "hand_right_jaw", position_m: (0, 0, 0), rotation: (0, 0, 0, 1),
+                    // At 0 its pad is parallel to the fixed one, 8.1 cm from it, as wide as a mug. It opens away from it, and the tips meet at
+                    // the lower limit. Dry friction of the bearing and the servo's horn.
+                    joint: (name: "hand_right_joint", axis: (1, 0, 0), limits_rad: (-0.63, 0.3), frictionloss_nm: 0.01),
+                    shapes: [
+                        // A yoke around the housing, on the servo's horn on one side and on a bearing on the other, and an
+                        // arm out to the finger.
+                        (position_m: (0.0245, -0.017, 0), shape: Box((0.003, 0.04, 0.016)), made_of: "abs"),
+                        (position_m: (-0.0235, -0.017, 0), shape: Box((0.003, 0.04, 0.016)), made_of: "abs"),
+                        (position_m: (0.0005, -0.03, 0), shape: Box((0.051, 0.008, 0.016)), made_of: "abs", fill: 0.6),
+                        (position_m: (0, -0.03, -0.041), shape: Box((0.02, 0.008, 0.07)), made_of: "abs", fill: 0.6),
+                        (position_m: (0, -0.077, -0.075), shape: Box((0.02, 0.086, 0.006)), made_of: "abs", fill: 0.6),
+                        (position_m: (0, -0.0875, -0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.004),
+                    ],
+                    parts: [(part: "skf-623-2z", position_m: (-0.0235, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068))],
+                )],
+            )),
+            // The cables from the bus adapter in the neck to the shoulders, inside the trunk, and along the upper arms.
+            (on: "base", link: (name: "hand_cables", position_m: (0, 0, 0), rotation: (0, 0, 0, 1), shapes: [
+                (position_m: (-0.07, 0.207, 0.015), rotation: (0, 0, 0.7071068, 0.7071068),
+                    shape: Cylinder(radius_m: 0.0015, length_m: 0.13), made_of: "pvc", collides: false),
+                (position_m: (0.07, 0.207, 0.015), rotation: (0, 0, 0.7071068, 0.7071068),
+                    shape: Cylinder(radius_m: 0.0015, length_m: 0.13), made_of: "pvc", collides: false),
+            ])),
+            (on: "arm_left_shoulder_yaw", link: (name: "hand_left_cable", position_m: (0, 0, 0), rotation: (0, 0, 0, 1), shapes: [
+                (position_m: (0.041, -0.035, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.15), made_of: "pvc",
+                    collides: false),
+            ])),
+            (on: "arm_right_shoulder_yaw", link: (name: "hand_right_cable", position_m: (0, 0, 0), rotation: (0, 0, 0, 1), shapes: [
+                (position_m: (0.041, -0.035, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.15), made_of: "pvc",
+                    collides: false),
+            ])),
+        ],
+    ),
 )

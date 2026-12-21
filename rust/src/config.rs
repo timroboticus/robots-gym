@@ -59,6 +59,7 @@ pub struct Settings {
     pub broken: (usize, usize),
     pub broken_parts: Vec<String>,
     pub keep_wear: bool,
+    pub hands: bool,
 }
 
 impl Settings {

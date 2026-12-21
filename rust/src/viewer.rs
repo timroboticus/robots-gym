@@ -13,6 +13,7 @@ use crate::arm::{Arm, Grip};
 use crate::episode::{Episode, EpisodeConfig, Machine, act, observe_update, start};
 use crate::kiwi::MOVES;
 use crate::signals;
+use crate::walker::Walker;
 
 #[derive(Resource)]
 struct Session {
@@ -88,6 +89,7 @@ fn begin(world: &mut World) {
     world.resource_scope(|world, mut session: Mut<Session>| {
         session.updates = 0;
         session.by_hand.aim = None;
+        session.by_hand.holds = None;
         let seed = session.seed;
         if let Err(error) = start(world, &session.config, seed, session.config.world.keep_wear) {
             fail(world, PyValueError::new_err(error));
@@ -113,8 +115,14 @@ fn begin(world: &mut World) {
 const SHOVE_MPS: f32 = 1.2;
 
 /// Arrow keys or WASD take over from the policy while they are held. H lights a headlight, and Q and
-/// E step sideways on legs, where I, J, K and L turn the head.
-fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f32]) {
+/// E step sideways on legs, where I, J, K and L turn the head. With hands, Z and X close and open the left
+/// and the right gripper, and F holds both arms out in front or lets them go.
+fn steer_by_hand(
+    machine: &Machine,
+    keys: &ButtonInput<KeyCode>,
+    by_hand: &mut ByHand,
+    action: &mut [f32],
+) {
     let axis = |plus: [KeyCode; 2], minus: [KeyCode; 2]| {
         f32::from(keys.any_pressed(plus)) - f32::from(keys.any_pressed(minus))
     };
@@ -132,7 +140,10 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
         }
         let head = [axis([KeyL; 2], [KeyJ; 2]), axis([KeyI; 2], [KeyK; 2])];
         if head != [0.0; 2] {
-            action[4..].copy_from_slice(&head);
+            action[4..6].copy_from_slice(&head);
+        }
+        if action.len() > Walker::ACTIONS {
+            hold_by_hand(keys, by_hand, &mut action[Walker::ACTIONS..]);
         }
         return;
     }
@@ -147,9 +158,34 @@ fn steer_by_hand(machine: &Machine, keys: &ButtonInput<KeyCode>, action: &mut [f
     }
 }
 
+/// Each key toggles once while it is down. The first one takes over from the policy until the episode restarts.
+fn hold_by_hand(keys: &ButtonInput<KeyCode>, by_hand: &mut ByHand, action: &mut [f32]) {
+    use KeyCode::*;
+    let down = [KeyZ, KeyX, KeyF].map(|key| keys.pressed(key));
+    let was = std::mem::replace(&mut by_hand.holds_down, down);
+    let keys: [bool; 3] = std::array::from_fn(|i| down[i] && !was[i]);
+    if by_hand.holds.is_none() && !keys.contains(&true) {
+        return;
+    }
+    let held = by_hand.holds.get_or_insert([true, true, false]);
+    for (held, pressed) in held.iter_mut().zip(keys) {
+        *held ^= pressed;
+    }
+    let [left, right, arms] = *held;
+    let open = |is: bool| if is { 1.0 } else { -1.0 };
+    action[..3].copy_from_slice(&[open(left), open(right), open(arms)]);
+    // Upper arms down and forearms ahead, with the jaws closing across, as if carrying something.
+    if arms {
+        action[3..].copy_from_slice(&crate::walker::HOLDING);
+    }
+}
+
 /// What a person makes an arm do.
 #[derive(Default)]
 struct ByHand {
+    /// Of a robot on legs with hands: whether its left and right gripper are open, and whether it holds its arms out.
+    holds: Option<[bool; 3]>,
+    holds_down: [bool; 3],
     /// Keys turn joints instead of moving the hand. On a robot that drives, they move the hand instead of driving.
     joints: bool,
     tab_down: bool,
@@ -354,7 +390,7 @@ fn update(world: &mut World) {
             match &config.machine {
                 Machine::Arm(_, arm) => move_by_hand(arm, by_hand, keys, dt, &mut action),
                 Machine::Kiwi(_, kiwi) => drive_or_move(&kiwi.arm, by_hand, keys, dt, &mut action),
-                machine => steer_by_hand(machine, keys, &mut action),
+                machine => steer_by_hand(machine, keys, by_hand, &mut action),
             }
             act(world, &session.config, &action);
             if let Some(panels) = panels {
