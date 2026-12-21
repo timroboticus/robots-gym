@@ -20,7 +20,7 @@ use crate::duck::{self, Duck, Gait};
 use crate::explored::Explored;
 use crate::kiwi::{self, Kiwi, Omni, lies_on_floor};
 use crate::look;
-use crate::places::{Fall, Place, spawn_stairs, stairs_ahead};
+use crate::places::{FALL_CLEAR_M, FALL_TRIES, Fall, Place, spawn_stairs, stairs_ahead};
 use crate::table::{Table, Thing};
 use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
 use crate::wheeled::{Odometry, Wheeled};
@@ -678,8 +678,26 @@ pub fn start(
         Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
     let pose = table.as_ref().map_or(pose, |t| t.base);
     let fall = match &config.machine {
-        Machine::Legs(_, walker) if config.world.fallen => {
-            Some(Fall::random(config.place, walker, start, &mut rng))
+        Machine::Legs(build, walker) if config.world.fallen => {
+            // A random posture can put a hand into the robot's legs or below the floor, which MuJoCo then pushes
+            // out with hundreds of newtons before it has even fallen.
+            let hands: Vec<&str> = walker
+                .hands
+                .iter()
+                .flat_map(|h| h.pads.iter().map(|p| p.0.as_str()))
+                .collect();
+            let mut fall = Fall::random(config.place, walker, start, &mut rng);
+            for _ in 0..FALL_TRIES {
+                if hands.is_empty() || !build.overlaps(&fall.posture, &hands) {
+                    break;
+                }
+                fall = Fall::random(config.place, walker, start, &mut rng);
+            }
+            let low = build.lowest(&fall.posture);
+            if low < 0.0 {
+                fall.posture.trunk.translation.y += FALL_CLEAR_M - low;
+            }
+            Some(fall)
         }
         _ => None,
     };

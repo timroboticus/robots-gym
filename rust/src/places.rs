@@ -47,6 +47,11 @@ impl Place {
     }
 }
 
+/// Height of a robot's lowest point when it would have started in the floor.
+pub const FALL_CLEAR_M: f32 = 0.01;
+/// Postures to draw at most until the hands are clear of the rest of the robot.
+pub const FALL_TRIES: usize = 50;
+
 /// A robot in the air, and what it lands between.
 pub struct Fall {
     pub posture: Posture,

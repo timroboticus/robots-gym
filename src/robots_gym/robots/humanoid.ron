@@ -226,8 +226,8 @@
                         (position_m: (0, -0.0875, 0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     ],
                     parts: [
-                        (part: "skf-626-2z", position_m: (-0.025, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068)),
-                        (part: "skf-626-2z", position_m: (0.026, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068)),
+                        (part: "skf-626-2z", position_m: (-0.025, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
+                        (part: "skf-626-2z", position_m: (0.026, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
                     ],
                 )],
             )),
@@ -263,8 +263,8 @@
                         (position_m: (0, -0.0875, -0.071), shape: Box((0.02, 0.065, 0.002)), made_of: "rubber-pad", pad_m: 0.0225, touches_parent: true),
                     ],
                     parts: [
-                        (part: "skf-626-2z", position_m: (-0.025, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068)),
-                        (part: "skf-626-2z", position_m: (0.026, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068)),
+                        (part: "skf-626-2z", position_m: (-0.025, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
+                        (part: "skf-626-2z", position_m: (0.026, 0, 0), rotation: (0, 0, 0.7071068, 0.7071068), carried: true),
                     ],
                 )],
             )),
