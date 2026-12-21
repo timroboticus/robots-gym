@@ -993,8 +993,18 @@ impl Plan {
 
 /// For a room made from a recipe: a bench for the tools against a wall, with free floor in front, away from the
 /// room's doors and the robot. `None` if there is no such place.
+/// Where a room made from a recipe keeps a wall free for the bench and the robot before it.
+pub fn wall_space() -> Vec2 {
+    Vec2::new(BENCH_M.x + 0.4, BENCH_M.z + 0.02 + FRONT_M)
+}
+
 pub fn tool_plan(room: &RoomLayout, rng: &mut ChaCha8Rng) -> Option<Plan> {
     let interior = room.interior.as_ref()?;
+    if let Some(space) = interior.wall_space {
+        let inward = Vec2::new(space.yaw.sin(), space.yaw.cos());
+        let at = space.at + inward * (BENCH_M.z / 2.0 + 0.02 - space.half.y);
+        return Some(bench_plan(room, at, space.yaw));
+    }
     let walls = &interior.walls;
     let mut tries = Vec::new();
     for (w, wall) in walls.iter().enumerate() {
@@ -1029,25 +1039,29 @@ pub fn tool_plan(room: &RoomLayout, rng: &mut ChaCha8Rng) -> Option<Plan> {
             Vec2::new(BENCH_M.x / 2.0 + 0.2, FRONT_M / 2.0),
         );
         if body.distance(room.start) > 0.6 && clear(&body) && clear(&front) {
-            let bench = Fixture {
-                id: "bench".into(),
-                cls: "bench".into(),
-                at,
-                yaw,
-                size: BENCH_M,
-                top_m: BENCH_M.y,
-                build: Build::Bench,
-                tree: None,
-            };
-            return Some(Plan {
-                fixtures: vec![bench],
-                things: Vec::new(),
-                start: room.start,
-                heading: room.heading,
-            });
+            return Some(bench_plan(room, at, yaw));
         }
     }
     None
+}
+
+fn bench_plan(room: &RoomLayout, at: Vec2, yaw: f32) -> Plan {
+    let bench = Fixture {
+        id: "bench".into(),
+        cls: "bench".into(),
+        at,
+        yaw,
+        size: BENCH_M,
+        top_m: BENCH_M.y,
+        build: Build::Bench,
+        tree: None,
+    };
+    Plan {
+        fixtures: vec![bench],
+        things: Vec::new(),
+        start: room.start,
+        heading: room.heading,
+    }
 }
 
 /// Adds the furniture, doors, drawers and things of a room made from a recipe, once spawned, to the bench and tools.

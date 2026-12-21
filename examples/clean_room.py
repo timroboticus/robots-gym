@@ -68,6 +68,9 @@ if args.exam:
             f" doors {score.doors:.2f}  fell {o.fell!s:5} {o.fell_doing:22} damage {o.damage:.2f}"
             f"  {o.seconds:5.0f} s simulated, {o.wall_s:5.0f} s"
         )
+        if o.overlap:
+            a, b, depth = o.overlap
+            print(f"    {depth * 1000:.0f} mm inside each other: {a} | {b}")
         for r in o.records:
             kinds[r.task.kind.value][r.said.value] += 1
     print("\nTasks by kind and how they ended:")

@@ -301,6 +301,7 @@ impl SimConfig {
                             robot_radius_m: world.robot_radius_m,
                             mess: world.mess,
                             target: world.target.clone(),
+                            wall_space: world.clean.then(crate::clean::wall_space),
                             lighting: LightingConfig {
                                 kinds: indoors.clone(),
                                 margin_m: 0.0,

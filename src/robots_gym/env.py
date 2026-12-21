@@ -124,6 +124,14 @@ class RobotVectorEnv(VectorEnv):
             raise RuntimeError("call reset() first")
         return GeneratedRoom(self._sim, index)
 
+    def overlaps(
+        self, index: int = 0, depth_m: float = 0.005
+    ) -> list[tuple[str, str, float, bool]]:
+        """Solid shapes of simulation `index` inside each other by more than `depth_m`."""
+        if self._sim is None:
+            raise RuntimeError("call reset() first")
+        return self._sim.overlaps(index, depth_m)
+
 
 class RobotEnv(gym.Env[Observation, Array]):
     """One simulation with the standard Gymnasium interface."""
@@ -179,6 +187,12 @@ class RobotEnv(gym.Env[Observation, Array]):
         if self._sim is None:
             raise RuntimeError("call reset() first")
         return GeneratedRoom(self._sim)
+
+    def overlaps(self, depth_m: float = 0.005) -> list[tuple[str, str, float, bool]]:
+        """Solid shapes inside each other by more than `depth_m`."""
+        if self._sim is None:
+            raise RuntimeError("call reset() first")
+        return self._sim.overlaps(0, depth_m)
 
 
 def view(

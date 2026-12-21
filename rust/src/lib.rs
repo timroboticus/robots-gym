@@ -157,6 +157,23 @@ impl VecSim {
         }
     }
 
+    /// Solid shapes of simulation `index` inside each other by more than `depth_m`, robot or thing
+    /// against furniture or another thing: (shape, shape, depth in m, whether they have a contact),
+    /// deepest first.
+    #[pyo3(signature = (index, depth_m = 0.005))]
+    fn overlaps(
+        &mut self,
+        index: usize,
+        depth_m: f64,
+    ) -> PyResult<Vec<(String, String, f64, bool)>> {
+        let sim = self
+            .sims
+            .get_mut(index)
+            .ok_or_else(|| PyValueError::new_err("no simulation of that index"))?;
+        let mut physics = sim.world_mut().resource_mut::<engine::prelude::Physics>();
+        Ok(physics.overlaps(depth_m))
+    }
+
     /// The current state of every simulation, as arrays with one row each.
     fn signals<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let columns = signals::columns(&self.config);

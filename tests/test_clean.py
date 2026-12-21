@@ -40,3 +40,4 @@ def test_the_humanoid_answers_every_task_of_the_operator() -> None:
     outcome = clean_room(world, 2, most_s=120.0)
     assert outcome.records
     assert all(r.said is not Said.ON_IT for r in outcome.records)
+    assert outcome.overlap is None, outcome.overlap

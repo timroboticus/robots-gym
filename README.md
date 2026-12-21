@@ -62,6 +62,11 @@ the piece it is on, `None` on the floor and `robot` when held), `dirt()` (`Dirt(
 amount, on, area)`, one per zone, from the specks left) and `robot_at()`; `refresh()` reads it again.
 Class names are those of the operator's vocabulary (`robots_gym.rooms.WORDS`).
 
+`RobotVectorEnv.overlaps(index, depth_m=0.005)` and `RobotEnv.overlaps(depth_m=0.005)` list solid shapes
+inside each other by more than `depth_m`, a robot or thing against furniture or another thing, deepest
+first: `(shape, shape, depth_m, contact)`, `contact` saying whether the simulator had a contact between them.
+Solid things must never pass through each other, so a test can check any world with it.
+
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a
 robot with legs, so that it starts lying somehow; never in the floor, and with its grippers outside the rest of it. `fallen_where` says what is around it then: `open` (nothing),

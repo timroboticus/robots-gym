@@ -1479,6 +1479,8 @@ class Outcome:
     wall_s: float
     fell_doing: str = ""
     """What it was doing when it first fell."""
+    overlap: tuple[str, str, float] | None = None
+    """The deepest two solid shapes were inside each other, over 5 mm, sampled each 0.5 s."""
 
 
 class Cleaning(Task_):
@@ -1552,10 +1554,17 @@ def clean_room(
     signals = sim.signals()
     task.reset(signals, np.ones(1, np.bool_))
     fell, damage, start, doing = False, 0.0, time.time(), ""
+    overlap: tuple[str, str, float] | None = None
+    steps = 0
     while True:
         action = task(task.observe(signals), False)
         sim.step(action)
         signals = sim.signals()
+        steps += 1
+        if steps % 30 == 0:
+            for a, b, depth, _ in sim.overlaps(0, 0.005)[:1]:
+                if overlap is None or depth > overlap[2]:
+                    overlap = (a, b, depth)
         if not fell and signals["true_up"][0, 0] < 0.7:
             fell, doing = True, task.rule.phase
         if "true_damage" in signals:
@@ -1574,4 +1583,5 @@ def clean_room(
         float(signals["time_s"][0, 0]),
         time.time() - start,
         doing,
+        overlap,
     )
