@@ -195,7 +195,7 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
   `kneel.bin`). A robot file without such a folder only walks.
-- With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns against a printed one, with rubber pads,
+- With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns through a slip clutch of 1.8 N·m against a printed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
   The action then has 23 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
   whether the arms do as told (above 0) or as walking wants, the angles of the 10 joints of the arms (left shoulder pitch,
