@@ -271,6 +271,25 @@
                 (position_m: (0.041, -0.035, 0), shape: Cylinder(radius_m: 0.0015, length_m: 0.15), made_of: "pvc",
                     collides: false),
             ])),
+            // Knee pads, to kneel on: a sleeve printed in TPU 95A over the upper 6 cm of each shin, from 4 cm below the
+            // knee's axis. Walls of 5 mm at about a quarter density (two perimeters and 15 % gyroid), 25 g. It is printed
+            // open along its back, and two cable ties of 4.8 x 300 mm (2 g each) close it in grooves.
+            (on: "leg_left_knee_pitch", link: (name: "knee_left_pad", position_m: (0, 0, 0), rotation: (0, 0, 0, 1), shapes: [
+                (position_m: (0.07, 0.022, 0), rotation: (-0.5, 0.5, 0.5, 0.5), shape: Cylinder(radius_m: 0.045, length_m: 0.06),
+                    made_of: "tpu", fill: 0.054),
+                (position_m: (0.055, 0.022, 0), rotation: (-0.5, 0.5, 0.5, 0.5), shape: Cylinder(radius_m: 0.046, length_m: 0.0048),
+                    made_of: "nylon-66", fill: 0.057, collides: false),
+                (position_m: (0.085, 0.022, 0), rotation: (-0.5, 0.5, 0.5, 0.5), shape: Cylinder(radius_m: 0.046, length_m: 0.0048),
+                    made_of: "nylon-66", fill: 0.057, collides: false),
+            ])),
+            (on: "leg_right_knee_pitch", link: (name: "knee_right_pad", position_m: (0, 0, 0), rotation: (0, 0, 0, 1), shapes: [
+                (position_m: (-0.07, -0.022, 0), rotation: (-0.5, -0.5, -0.5, 0.5), shape: Cylinder(radius_m: 0.045, length_m: 0.06),
+                    made_of: "tpu", fill: 0.054),
+                (position_m: (-0.055, -0.022, 0), rotation: (-0.5, -0.5, -0.5, 0.5), shape: Cylinder(radius_m: 0.046, length_m: 0.0048),
+                    made_of: "nylon-66", fill: 0.057, collides: false),
+                (position_m: (-0.085, -0.022, 0), rotation: (-0.5, -0.5, -0.5, 0.5), shape: Cylinder(radius_m: 0.046, length_m: 0.0048),
+                    made_of: "nylon-66", fill: 0.057, collides: false),
+            ])),
         ],
     ),
 )

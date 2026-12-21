@@ -203,8 +203,9 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   from the jaw's angle) and `hand_load_nm` (what the servo tells, above 0 while it squeezes) are 2 wide, and the joint
   signals and `joint_temperatures_c` get the two grippers as their last columns. `walker::HOLDING` in `rust/src/walker.rs`
   is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
-  the arms in front. Without `hands`, everything is as before, to the last bit.
-- Forearms held straight ahead make the designers' policy fall (14 of 20 walks at 0.4 m/s); hanging or at 45° they don't.
+  the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
+  on. Without `hands`, everything is as before, to the last bit.
+- Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s); hanging or at 45° they don't.
   Its pads are finger pads of the engine (friction 0.5) and it squeezes with the servo's rated 0.98 N·m, about 8 to 11 N.
   With the fingers pointing down it carries an empty mug (0.3 kg) while it walks, which slips about 3 cm in 10 s; with
   0.1 l of water in it the mug falls out. Standing still it holds 0.3 kg for minutes, with the servo at 42 °C after 3.
