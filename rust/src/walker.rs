@@ -120,40 +120,25 @@ pub struct Hands {
     servos: BTreeMap<String, Servo>,
     /// Of the grippers, left first.
     joints: Vec<DrivenJoint>,
-    grippers: Vec<Gripper>,
+    /// Their roles, left first, for the arms in the design's `roles`.
+    hands: Vec<Hand>,
+    /// What the legs kneel on, left first.
+    knees: Vec<String>,
     additions: Vec<Addition>,
 }
 
-/// A jaw that turns towards one that is fixed.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Gripper {
-    joint: String,
-    /// Along the fixed jaw and across it, from the hinge to the middle of the moving pad's face at 0.
-    pad_m: (f32, f32),
-    /// Across from the hinge to the face of the fixed pad.
-    face_m: f32,
-}
-
-impl Gripper {
-    /// Between the pads, at an angle of its joint.
-    pub fn width_m(&self, angle_rad: f32) -> f32 {
-        let (along, across) = self.pad_m;
-        along * angle_rad.sin() + across * angle_rad.cos() + self.face_m
-    }
-
-    /// The angle for a width, which may be below 0 to press.
-    fn angle_rad(&self, width_m: f32, (low, high): (f32, f32)) -> f32 {
-        let (mut low, mut high) = (low - 0.5, high);
-        for _ in 0..30 {
-            let middle = (low + high) / 2.0;
-            if self.width_m(middle) < width_m {
-                low = middle;
-            } else {
-                high = middle;
-            }
+/// A gripper's jaw angle for a width, which may be below 0 to press.
+fn jaw_angle_rad(gripper: &Width, width_m: f32, (low, high): (f32, f32)) -> f32 {
+    let (mut low, mut high) = (low - 0.5, high);
+    for _ in 0..30 {
+        let middle = (low + high) / 2.0;
+        if gripper.width_m(middle) < width_m {
+            low = middle;
+        } else {
+            high = middle;
         }
-        (low + high) / 2.0
     }
+    (low + high) / 2.0
 }
 
 fn find_link<'a>(link: &'a Link, name: &str) -> Option<&'a Link> {
@@ -165,34 +150,51 @@ fn find_link<'a>(link: &'a Link, name: &str) -> Option<&'a Link> {
         .find_map(|child| find_link(child, name))
 }
 
-/// The pads of the jaw that `joint` turns, from the link that holds it: see [`HandJoint::pads`].
-fn pads(link: &Link, joint: &str) -> Option<[(String, Vec3); 2]> {
-    let pad = |link: &Link| {
-        let shape = link.shapes.iter().find(|s| s.pad_m.is_some())?;
-        Some((link.name.clone(), shape.position_m))
-    };
-    for child in &link.children {
-        if child.joint.as_ref().is_some_and(|j| j.name == joint) {
-            return Some([pad(link)?, pad(child)?]);
+/// The middle of the first pad of `finger`, in the frame of the link it is on.
+fn pad_of(body: &Link, finger: &str) -> Option<(String, Vec3)> {
+    let (link, index) = framework::roles::pads(body, finger).into_iter().next()?;
+    let shape = find_link(body, &link)?.shapes.get(index)?;
+    Some((link, shape.position_m))
+}
+
+/// The body with what was built onto it.
+fn with_additions(body: &Link, additions: &[Addition]) -> Link {
+    fn attach(link: &mut Link, addition: &Addition) -> bool {
+        if link.name == addition.on {
+            link.children.push(addition.link.clone());
+            return true;
         }
-        if let Some(found) = pads(child, joint) {
-            return Some(found);
-        }
+        link.children.iter_mut().any(|c| attach(c, addition))
     }
-    None
+    let mut body = body.clone();
+    for addition in additions {
+        attach(&mut body, addition);
+    }
+    body
 }
 
 impl Hands {
     /// The design with them.
     pub fn add_to(&self, design: &JointedDesign) -> Result<JointedDesign, String> {
         let names: Vec<_> = self.joints.iter().map(|j| &j.name).collect();
-        let told: Vec<_> = self.grippers.iter().map(|g| &g.joint).collect();
-        if names.len() != 2 || names != told {
+        let told: Vec<_> = self.hands.iter().map(|g| &g.joint).collect();
+        if names.len() != 2 || names != told || self.knees.len() != 2 {
             return Err(
-                "`hands` needs two `joints`, left and right, and a `gripper` for each".into(),
+                "`hands` needs two `joints`, left and right, a hand for each and two `knees`"
+                    .into(),
             );
         }
         let mut design = design.clone();
+        let roles = &mut design.roles;
+        if roles.arms.len() != 2 || roles.legs.len() != 2 {
+            return Err("`hands` needs two arms and two legs in the design's `roles`".into());
+        }
+        for (arm, hand) in roles.arms.iter_mut().zip(&self.hands) {
+            arm.hand = Some(hand.clone());
+        }
+        for (leg, knee) in roles.legs.iter_mut().zip(&self.knees) {
+            leg.knee = Some(knee.clone());
+        }
         design.electronics.parts.extend(self.parts.iter().cloned());
         design.electronics.wires.extend(self.wires.iter().cloned());
         design.servos.extend(self.servos.clone());
@@ -205,7 +207,7 @@ impl Hands {
 #[derive(Clone)]
 pub struct HandJoint {
     pub drive: String,
-    pub gripper: Gripper,
+    pub width: Width,
     /// The middles of the fixed pad and of the moving one, each in the frame of the link it is on.
     pub pads: [(String, Vec3); 2],
     ends: (f32, f32),
@@ -578,25 +580,40 @@ pub fn load(
             }
         })
         .collect();
-    let grippers = hands.map_or(&[][..], |h| &h.grippers[..]);
+    let whole = with_additions(&plain_body, &design.additions);
+    let roles = &design.roles;
+    let grippers: Vec<&Hand> = roles.arms.iter().filter_map(|a| a.hand.as_ref()).collect();
     let gripping = joints.split_off(joints.len() - grippers.len());
+    let own = &design.joints[design.joints.len() - grippers.len()..];
+    if own.iter().zip(&grippers).any(|(j, g)| j.name != g.joint) {
+        return Err("the joints of the hands have to be the last, left first".into());
+    }
     let hands: Vec<_> = gripping
         .into_iter()
-        .zip(&design.joints[design.joints.len() - grippers.len()..])
-        .zip(grippers)
+        .zip(own)
+        .zip(&grippers)
         .map(|((joint, own), gripper)| HandJoint {
-            pads: hands
-                .and_then(|h| h.additions.iter().find_map(|a| pads(&a.link, &own.name)))
-                .unwrap_or_default(),
+            pads: gripper
+                .fingers
+                .clone()
+                .map(|f| pad_of(&whole, &f).unwrap_or_default()),
             drive: joint.drive,
-            gripper: gripper.clone(),
+            width: gripper.width.unwrap_or(Width {
+                pad_m: (0.0, 0.0),
+                face_m: 0.0,
+            }),
             ends: joint.ends,
             speed_rad_s: own.max_speed_rad_s.unwrap_or(f32::INFINITY),
             setpoint: joint.start,
             start: joint.start,
         })
         .collect();
-    let is_head = |j: &DrivenJoint| j.name.starts_with("head_");
+    let head_joints: Vec<&String> = roles
+        .head
+        .iter()
+        .flat_map(|h| h.pan.iter().chain(&h.tilt))
+        .collect();
+    let is_head = |j: &DrivenJoint| head_joints.contains(&&j.name);
     let first = design.joints.iter().position(is_head);
     let first = first.unwrap_or(joints.len());
     if !matches!(joints.len() - first, 0 | 2)
@@ -609,7 +626,8 @@ pub fn load(
         Vec::new()
     } else {
         let arms = design.joints[..first].iter().enumerate();
-        arms.filter(|(_, j)| j.name.starts_with("arm_"))
+        let ours = |name: &String| roles.arms.iter().any(|a| a.joints.contains(name));
+        arms.filter(|(_, j)| ours(&j.name))
             .map(|(i, _)| i)
             .collect()
     };
@@ -639,9 +657,10 @@ pub fn load(
     let arms = if hands.is_empty() {
         Vec::new()
     } else {
-        ["left", "right"]
-            .into_iter()
-            .map(|side| arm_of(design, &plain_body, side))
+        roles
+            .arms
+            .iter()
+            .map(|arm| arm_of(design, &whole, arm))
             .collect::<Result<_, _>>()?
     };
     let kneeler = match &hands[..] {
@@ -653,6 +672,7 @@ pub fn load(
             Kneeler::new(
                 &plain_body,
                 &design.additions,
+                roles,
                 &names,
                 joints.iter().map(|j| j.start).collect(),
                 joints.iter().map(|j| j.ends).collect(),
@@ -674,6 +694,7 @@ pub fn load(
         let own = &design.joints[..first];
         Stance::new(
             skeleton,
+            roles,
             &names,
             arms.clone(),
             joints.iter().map(|j| j.ends).collect(),
@@ -683,10 +704,11 @@ pub fn load(
     } else {
         None
     };
-    let soles = ["left", "right"]
+    let soles = roles
+        .legs
         .iter()
-        .filter_map(|side| {
-            let link = find_link(&plain_body, &format!("leg_{side}_ankle_roll"))?;
+        .filter_map(|leg| {
+            let link = find_link(&plain_body, &leg.foot)?;
             Some((link.name.clone(), link.shapes.first()?.position_m))
         })
         .collect();
@@ -777,30 +799,20 @@ pub fn load(
     Ok((build, walker))
 }
 
-/// One arm as an arm on a base, the trunk: its five joints, and the place between the pads of its gripper when they
-/// are parallel, where the fingers point and the way they close.
-fn arm_of(design: &JointedDesign, body: &Link, side: &str) -> Result<crate::arm::Arm, String> {
+/// One arm as an arm on a base, the trunk: its joints, and the place between the pads of its gripper when they are
+/// parallel, where the fingers point and the way they close.
+fn arm_of(
+    design: &JointedDesign,
+    body: &Link,
+    role: &framework::roles::Arm,
+) -> Result<crate::arm::Arm, String> {
+    let hand = role
+        .hand
+        .clone()
+        .ok_or("each arm with hands needs a `hand`")?;
     let mut arm = design.clone();
-    arm.joints
-        .retain(|j| j.name.starts_with(&format!("arm_{side}_")));
-    let mirror = if side == "left" { 1.0 } else { -1.0 };
-    // The palm is 0.169 m down the hand's link, and its pads are 0.0875 m down that, 0.03 across.
-    arm.hand = Some(Hand {
-        joint: arm
-            .joints
-            .last()
-            .map(|j| j.name.clone())
-            .unwrap_or_default(),
-        link: format!("arm_{side}_hand_link"),
-        at_m: Vec3::new(0.002, -0.169 - 0.0875, 0.0025 + mirror * 0.0295),
-        points: Vec3::NEG_Y,
-        across: Vec3::Z * mirror,
-        fingers: [
-            format!("arm_{side}_hand_link"),
-            format!("arm_{side}_hand_link"),
-        ],
-    });
-    crate::arm::describe(&arm, body)
+    arm.joints.retain(|j| role.joints.contains(&j.name));
+    crate::arm::describe(&arm, body, hand)
 }
 
 pub(crate) fn joint_limits(link: &Link, limits: &mut BTreeMap<String, (f32, f32)>) {
@@ -1634,15 +1646,15 @@ impl Walker {
         let lying = matches!(self.mode, Mode::Fallen | Mode::GettingUp);
         for (i, hand) in self.hands.iter_mut().enumerate() {
             // Not quite open, where it would push against its stop.
-            let widest = hand.gripper.width_m(hand.ends.1 - 0.03);
-            let narrowest = hand.gripper.width_m(hand.ends.0) - SQUEEZE_M;
+            let widest = hand.width.width_m(hand.ends.1 - 0.03);
+            let narrowest = hand.width.width_m(hand.ends.0) - SQUEEZE_M;
             let share = (told[i].clamp(-1.0, 1.0) + 1.0) / 2.0;
             let width = narrowest + share * (widest - narrowest);
             // On the floor the jaws are shut, tips together without pressing, as getting up was practised.
             let wanted = if lying {
                 hand.ends.0
             } else {
-                hand.gripper.angle_rad(width, hand.ends)
+                jaw_angle_rad(&hand.width, width, hand.ends)
             };
             let most = hand.speed_rad_s / RATE_HZ;
             hand.setpoint += (wanted - hand.setpoint).clamp(-most, most);

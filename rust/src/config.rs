@@ -7,7 +7,7 @@ use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
 use objects::{FurnishConfig, Objects, Recipe, RoomConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 
 use crate::arm::{Arm, Grip};
 use crate::course::ARENA_M;
@@ -526,6 +526,7 @@ impl SimConfig {
         let robot = PyDict::new(py);
         robot.set_item("mjcf", mjcf)?;
         robot.set_item("joints", joints)?;
+        robot.set_item("roles", roles(py, build)?)?;
         match &self.inner.machine {
             Machine::Legs(_, walker) => {
                 robot.set_item("walking", walker.walking.to_string_lossy())?;
@@ -576,6 +577,79 @@ impl SimConfig {
     fn columns(&self) -> Vec<(&'static str, usize)> {
         signals::columns(&self.inner)
     }
+}
+
+/// The roles of a robot's parts (framework's `roles`), with the names that its MJCF gives joints, bodies and
+/// shapes.
+fn roles<'py>(
+    py: Python<'py>,
+    build: &framework::prelude::JointedBuild,
+) -> PyResult<Bound<'py, PyDict>> {
+    use framework::roles::{ShapeRef, pads, shape_name, shapes};
+    let body = build.links();
+    let joint = |name: &String| build.link(name).to_string();
+    let named = |refs: Vec<ShapeRef>| -> Vec<String> {
+        refs.into_iter()
+            .map(|(link, i)| format!("{link}/{}", shape_name(&link, i)))
+            .collect()
+    };
+    let roles = &build.design.roles;
+    let out = PyDict::new(py);
+    let legs = PyList::empty(py);
+    for leg in &roles.legs {
+        let row = PyDict::new(py);
+        row.set_item("joints", leg.joints.iter().map(joint).collect::<Vec<_>>())?;
+        row.set_item("foot", named(shapes(body, &leg.foot)))?;
+        row.set_item("knee", leg.knee.as_ref().map(|k| named(shapes(body, k))))?;
+        let bends = leg.bends.as_ref().map(|b| b.each_ref().map(joint));
+        row.set_item("bends", bends)?;
+        legs.append(row)?;
+    }
+    out.set_item("legs", legs)?;
+    let arms = PyList::empty(py);
+    for arm in &roles.arms {
+        let row = PyDict::new(py);
+        row.set_item("joints", arm.joints.iter().map(joint).collect::<Vec<_>>())?;
+        let hand = match &arm.hand {
+            None => None,
+            Some(hand) => {
+                let h = PyDict::new(py);
+                h.set_item("joint", joint(&hand.joint))?;
+                h.set_item("link", &hand.link)?;
+                h.set_item("at_m", hand.at_m.to_array())?;
+                h.set_item("points", hand.points.to_array())?;
+                h.set_item("across", hand.across.to_array())?;
+                let fingers = hand.fingers.each_ref().map(|f| named(pads(body, f)));
+                h.set_item("pads", fingers.to_vec())?;
+                if let Some(width) = hand.width {
+                    h.set_item("pad_m", width.pad_m)?;
+                    h.set_item("face_m", width.face_m)?;
+                }
+                Some(h)
+            }
+        };
+        row.set_item("hand", hand)?;
+        arms.append(row)?;
+    }
+    out.set_item("arms", arms)?;
+    let head = match &roles.head {
+        None => None,
+        Some(head) => {
+            let h = PyDict::new(py);
+            h.set_item("pan", head.pan.as_ref().map(joint))?;
+            h.set_item("tilt", head.tilt.as_ref().map(joint))?;
+            h.set_item("camera", &head.camera)?;
+            Some(h)
+        }
+    };
+    out.set_item("head", head)?;
+    let mirrors: Vec<(String, String)> = roles
+        .mirrors()
+        .iter()
+        .map(|(l, r)| (joint(l), joint(r)))
+        .collect();
+    out.set_item("mirrors", mirrors)?;
+    Ok(out)
 }
 
 impl SimConfig {

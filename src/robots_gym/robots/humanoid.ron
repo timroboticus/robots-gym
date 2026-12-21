@@ -163,6 +163,14 @@
         (name: "head_tilt_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 2, stiffness_nm_per_rad: 60.0,
             damping_nm_s_per_rad: 0.5, torque_limit_nm: 1.0, start_rad: -0.5236),
     ],
+    roles: (
+        legs: [(joints: ["leg_left_hip_roll_joint", "leg_left_hip_yaw_joint", "leg_left_hip_pitch_joint", "leg_left_knee_pitch_joint", "leg_left_ankle_pitch_joint", "leg_left_ankle_roll_joint"], foot: "leg_left_ankle_roll",
+                bends: ("leg_left_hip_pitch_joint", "leg_left_knee_pitch_joint", "leg_left_ankle_pitch_joint")),
+            (joints: ["leg_right_hip_roll_joint", "leg_right_hip_yaw_joint", "leg_right_hip_pitch_joint", "leg_right_knee_pitch_joint", "leg_right_ankle_pitch_joint", "leg_right_ankle_roll_joint"], foot: "leg_right_ankle_roll",
+                bends: ("leg_right_hip_pitch_joint", "leg_right_knee_pitch_joint", "leg_right_ankle_pitch_joint"))],
+        arms: [(joints: ["arm_left_shoulder_pitch_joint", "arm_left_shoulder_roll_joint", "arm_left_shoulder_yaw_joint", "arm_left_elbow_pitch_joint", "arm_left_elbow_roll_joint"]), (joints: ["arm_right_shoulder_pitch_joint", "arm_right_shoulder_roll_joint", "arm_right_shoulder_yaw_joint", "arm_right_elbow_pitch_joint", "arm_right_elbow_roll_joint"])],
+        head: (pan: "head_pan_joint", tilt: "head_tilt_joint", camera: "camera"),
+    ),
     mounts: [
         (part: "imu", link: "imu_2"),
         (part: "camera", link: "head_tilt", outside: (position_m: (0, 0, -0.0435))),
@@ -192,12 +200,16 @@
                 damping_nm_s_per_rad: 1.2, torque_limit_nm: 1.57, max_speed_rad_s: 3.0,
                 clutch: Some((slip_nm: 1.8, life_turns: 2e7))),
         ],
-        // Between the middles of the pads, at angle a: along sin(a) + across cos(a) + `face_m`, where `pad_m` is (along,
-        // across) from the hinge to the moving one at 0, and `face_m` across to the fixed one.
-        grippers: [
-            (joint: "hand_left_joint", pad_m: (0.0875, 0.07), face_m: 0.011),
-            (joint: "hand_right_joint", pad_m: (0.0875, 0.07), face_m: 0.011),
+        // Their roles: the middle between the pads is 0.169 m down the hand's link to the palm and 0.0875 m down that,
+        // 0.0295 m across. Between the faces of the pads, at angle a: along sin(a) + across cos(a) + `face_m`, where
+        // `pad_m` is (along, across) from the hinge to the moving one at 0, and `face_m` across to the fixed one.
+        hands: [
+            (joint: "hand_left_joint", link: "arm_left_hand_link", at_m: (0.002, -0.2565, 0.032), points: (0, -1, 0),
+                across: (0, 0, 1), fingers: ("hand_left_palm", "hand_left_jaw"), width: (pad_m: (0.0875, 0.07), face_m: 0.011)),
+            (joint: "hand_right_joint", link: "arm_right_hand_link", at_m: (0.002, -0.2565, -0.027), points: (0, -1, 0),
+                across: (0, 0, -1), fingers: ("hand_right_palm", "hand_right_jaw"), width: (pad_m: (0.0875, 0.07), face_m: 0.011)),
         ],
+        knees: ["knee_left_pad", "knee_right_pad"],
         additions: [
             (on: "arm_left_hand_link", link: (
                 name: "hand_left_palm", position_m: (0.002, -0.169, 0.0025), rotation: (0, 0, 0, 1),

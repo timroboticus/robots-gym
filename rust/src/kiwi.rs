@@ -76,7 +76,12 @@ pub fn load(
         joints: of_arm.collect(),
         ..design.clone()
     };
-    let arm = describe(&alone, &carried)?;
+    let hand = design.roles.arms.first().and_then(|a| a.hand.clone());
+    let arm = describe(
+        &alone,
+        &carried,
+        hand.ok_or("its arm needs a `hand` in its `roles`")?,
+    )?;
     let arm_base = carried.name.clone();
     body.children.push(carried);
     let (body, meshes) = with_meshes(body, &bodies.join(&omni.arm.body));

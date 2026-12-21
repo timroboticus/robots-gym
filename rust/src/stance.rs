@@ -3,6 +3,7 @@
 
 use engine::bevy::math::{Quat, Vec2, Vec3};
 use engine::bevy::prelude::Transform;
+use framework::roles::Roles;
 
 use crate::arm::{Arm, Grip};
 use crate::skeleton::{Skeleton, smooth};
@@ -124,49 +125,26 @@ pub struct Wish {
 }
 
 impl Stance {
-    /// `joints` are the names of the joints that the program moves; `arms` as `describe` has them, left first.
+    /// `joints` are the names of the joints that the program moves; `arms` as `describe` has them, left first. It is
+    /// written for the humanoid's limbs: legs of six joints and arms of five, in the order of its `roles`.
     pub fn new(
         skeleton: Skeleton,
+        roles: &Roles,
         joints: &[String],
         arms: Vec<Arm>,
         ends: Vec<(f32, f32)>,
         stiffness: Vec<f32>,
         torque_nm: Vec<f32>,
     ) -> Option<Self> {
-        let place = |name: String| joints.iter().position(|j| *j == format!("{name}_joint"));
-        let limb = |side: &str| -> Option<Limb> {
-            let leg = [
-                "hip_roll",
-                "hip_yaw",
-                "hip_pitch",
-                "knee_pitch",
-                "ankle_pitch",
-                "ankle_roll",
-            ]
-            .map(|p| place(format!("leg_{side}_{p}")));
-            let arm = [
-                "shoulder_pitch",
-                "shoulder_roll",
-                "shoulder_yaw",
-                "elbow_pitch",
-                "elbow_roll",
-            ]
-            .map(|p| place(format!("arm_{side}_{p}")));
+        let limb = |i: usize| -> Option<Limb> {
+            let leg = roles.legs.get(i)?;
             Some(Limb {
-                leg: leg
-                    .into_iter()
-                    .collect::<Option<Vec<_>>>()?
-                    .try_into()
-                    .ok()?,
-                foot: skeleton.link(&format!("leg_{side}_ankle_roll"))?,
-                arm: arm
-                    .into_iter()
-                    .collect::<Option<Vec<_>>>()?
-                    .try_into()
-                    .ok()?,
+                leg: places(joints, &leg.joints)?,
+                foot: skeleton.link(&leg.foot)?,
+                arm: places(joints, &roles.arms.get(i)?.joints)?,
             })
         };
-        let sides = [limb("left")?, limb("right")?];
+        let sides = [limb(0)?, limb(1)?];
         if arms.len() != 2 {
             return None;
         }
@@ -650,4 +628,13 @@ fn flat_turn(rotation: Quat) -> Quat {
             ahead
         },
     )
+}
+
+/// Where `limb`'s joints are among `joints`, if it has `N`.
+pub(crate) fn places<const N: usize>(joints: &[String], limb: &[String]) -> Option<[usize; N]> {
+    let found: Option<Vec<usize>> = limb
+        .iter()
+        .map(|name| joints.iter().position(|j| j == name))
+        .collect();
+    found?.try_into().ok()
 }

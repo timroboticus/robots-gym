@@ -65,6 +65,7 @@
         (name: "head_roll", actuator: "sts3215", bus: "servo_bus.BUS", can_id: 33, stiffness_nm_per_rad: 17.5,
             damping_nm_s_per_rad: 0.56, torque_limit_nm: 1.91),
     ],
+    roles: (legs: [(joints: ["left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle"], foot: "left_foot", bends: ("left_hip_pitch", "left_knee", "left_ankle")), (joints: ["right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle"], foot: "right_foot", bends: ("right_hip_pitch", "right_knee", "right_ankle"))]),
     mounts: [
         (part: "imu", link: "imu"),
         (part: "left_switch", link: "left_foot"),

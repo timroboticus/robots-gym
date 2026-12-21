@@ -263,7 +263,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         |r, out| {
             for (out, hand) in out.iter_mut().zip(r.config.machine.hands()) {
                 let angle = r.hand_drive(hand).and_then(|d| r.state.joints.get(&d));
-                *out = angle.map_or(f32::NAN, |j| hand.gripper.width_m(j.angle_rad));
+                *out = angle.map_or(f32::NAN, |j| hand.width.width_m(j.angle_rad));
             }
         },
     ),
@@ -493,9 +493,15 @@ const SIGNALS: &[(&str, Width, Write)] = &[
             if out.is_empty() {
                 return;
             }
+            let camera = match &r.config.machine {
+                Machine::Legs(build, _) => build.design.roles.head.as_ref(),
+                _ => None,
+            }
+            .and_then(|h| h.camera.as_ref());
             let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
             let head = bodies
-                .and_then(|b| b.get("head_tilt"))
+                .zip(camera)
+                .and_then(|(b, camera)| b.get(camera))
                 .and_then(|link| r.world.get::<Transform>(*link));
             head.map_or(Vec3::NAN, |t| t.forward().into())
                 .write_to_slice(out);

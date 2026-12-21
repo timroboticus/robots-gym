@@ -227,7 +227,8 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   kneeling are they the legs' network's. After a fall and while getting up the jaws are shut, tips together without pressing. `hand_width_m` (between the middles of the pads,
   from the jaw's angle) and `hand_load_nm` (what the servo tells, above 0 while it squeezes) are 2 wide, and the joint
   signals and `joint_temperatures_c` get the two grippers as their last columns. `walker::HOLDING` in `rust/src/walker.rs`
-  is a pose that holds things in front. In the window, Z and X close or open the left and the right gripper and F holds
+  is a pose that holds things in front. Its hands' and knees' roles come with them (`hands` and `knees` of `hands` in
+  its file, ADR 0035). In the window, Z and X close or open the left and the right gripper and F holds
   the arms in front. `hands=True` also puts a knee pad of printed TPU on each shin, held by two cable ties, to kneel
   on. Without `hands`, everything is as before, to the last bit.
 - Forearms held straight ahead make the designers' policy fall (13 of 20 walks at 0.4 m/s), elbows at 45° in 1 of 20;
@@ -280,6 +281,14 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
+- Every robot's file has `roles` (framework's `roles`, ADR 0035): its legs with their feet and knees, its arms with
+  their hands, its head with its camera. The programs here find the parts by them, and building the robot checks them
+  against its body. `SimConfig.practice()` returns them too, as `roles`, with the names its `mjcf` gives: `legs` (each
+  `joints`, the shapes of its `foot` and of its `knee` or `None`, and the joints that `bends` it at hip, knee and ankle or
+  `None`), `arms` (each `joints` and a `hand` or `None`: its
+  `joint`, `link`, `at_m`, `points`, `across`, the shapes of the fixed and the moving finger's `pads`, and `pad_m` and
+  `face_m` of its width if it has one), `head` (`pan`, `tilt`, the `camera`'s body, or `None`) and `mirrors` (each
+  joint of a left limb with the right one's).
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
 
 ### A small robot that one can build

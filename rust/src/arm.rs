@@ -76,7 +76,12 @@ pub fn load(
 ) -> Result<(JointedBuild, Arm), String> {
     let (body, meshes) = with_meshes(read_body(extras)?, &bodies.join(&design.body));
     let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
-    let mut arm = describe(design, &body)?;
+    let hand = design.roles.arms.first().and_then(|a| a.hand.clone());
+    let mut arm = describe(
+        design,
+        &body,
+        hand.ok_or("an arm needs a `hand` in its `roles`")?,
+    )?;
     arm.eye = Eye::new(design, &body, &build.netlist);
     Ok((build, arm))
 }
@@ -99,8 +104,7 @@ pub fn with_meshes(body: Link, folder: &Path) -> (Link, Meshes) {
 }
 
 /// `body` starts with the link whose frame the arm works in.
-pub fn describe(design: &JointedDesign, body: &Link) -> Result<Arm, String> {
-    let hand = design.hand.clone().ok_or("an arm needs a `hand`")?;
+pub fn describe(design: &JointedDesign, body: &Link, hand: Hand) -> Result<Arm, String> {
     let mut limits = BTreeMap::new();
     joint_limits(body, &mut limits);
     if let Some(joint) = design.joints.iter().find(|j| !limits.contains_key(&j.name)) {

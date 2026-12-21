@@ -5,6 +5,9 @@
 use engine::bevy::math::{Quat, Vec3};
 use engine::bevy::prelude::Transform;
 use framework::prelude::*;
+use framework::roles::Roles;
+
+use crate::stance::places;
 
 use crate::skeleton::{Skeleton, smooth};
 
@@ -100,10 +103,13 @@ pub struct Kneeler {
 
 impl Kneeler {
     /// `joints` are the names of the joints that the program moves, `start` and `ends` their angles; `pads` the
-    /// fixed and moving pad of the left and right gripper, as [`crate::walker::HandJoint::pads`] has them.
+    /// fixed and moving pad of the left and right gripper, as [`crate::walker::HandJoint::pads`] has them. It is
+    /// written for the humanoid's limbs: legs of six joints and arms of five, in the order of its `roles`, and knees.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         body: &Link,
         additions: &[Addition],
+        roles: &Roles,
         joints: &[String],
         start: Vec<f32>,
         ends: Vec<(f32, f32)>,
@@ -111,50 +117,32 @@ impl Kneeler {
         pads: [&[(String, Vec3); 2]; 2],
     ) -> Option<Self> {
         let skeleton = Skeleton::new(body, additions, joints);
-        let place = |name: String| joints.iter().position(|j| *j == format!("{name}_joint"));
-        let side = |hand: &str, front: &str, rear: &str, pads: &[(String, Vec3); 2]| {
-            let leg = |side: &str| -> Option<[usize; 5]> {
-                Some([
-                    place(format!("leg_{side}_hip_pitch"))?,
-                    place(format!("leg_{side}_knee_pitch"))?,
-                    place(format!("leg_{side}_ankle_pitch"))?,
-                    place(format!("leg_{side}_ankle_roll"))?,
-                    place(format!("leg_{side}_hip_roll"))?,
-                ])
-            };
-            let arm = |side: &str| -> Option<[usize; 5]> {
-                let parts = [
-                    "shoulder_pitch",
-                    "shoulder_roll",
-                    "shoulder_yaw",
-                    "elbow_pitch",
-                    "elbow_roll",
-                ];
-                let found: Vec<usize> = parts
-                    .iter()
-                    .map(|p| place(format!("arm_{side}_{p}")))
-                    .collect::<Option<_>>()?;
-                found.try_into().ok()
-            };
-            let other = if hand == "left" { "right" } else { "left" };
+        // Hip roll, hip yaw, hip pitch, knee, ankle pitch, ankle roll; it uses them as hip pitch, knee, ankle pitch,
+        // ankle roll and hip roll.
+        let leg = |i: usize| -> Option<[usize; 5]> {
+            let [roll, _, pitch, knee, ankle, ankle_roll] =
+                places(joints, &roles.legs.get(i)?.joints)?;
+            Some([pitch, knee, ankle, ankle_roll, roll])
+        };
+        let arm = |i: usize| places::<5>(joints, &roles.arms.get(i)?.joints);
+        // The hand on side `hand`, kneeling on the other knee.
+        let side = |hand: usize, pads: &[(String, Vec3); 2]| {
+            let (front, rear) = (hand, 1 - hand);
             Some(Side {
                 front: leg(front)?,
                 rear: leg(rear)?,
                 arm: arm(hand)?,
-                other_arm: arm(other)?,
-                sign: if hand == "left" { -1.0 } else { 1.0 },
-                foot: skeleton.link(&format!("leg_{front}_ankle_roll"))?,
-                rear_foot: skeleton.link(&format!("leg_{rear}_ankle_roll"))?,
-                pad: skeleton.link(&format!("knee_{rear}_pad"))?,
+                other_arm: arm(rear)?,
+                sign: if hand == 0 { -1.0 } else { 1.0 },
+                foot: skeleton.link(&roles.legs[front].foot)?,
+                rear_foot: skeleton.link(&roles.legs[rear].foot)?,
+                pad: skeleton.link(roles.legs[rear].knee.as_ref()?)?,
                 palm: skeleton.link(&pads[0].0)?,
                 // With the jaw at 0 its frame is the palm's.
                 grip: (pads[0].1 + pads[1].1) / 2.0,
             })
         };
-        let sides = [
-            side("right", "right", "left", pads[1])?,
-            side("left", "left", "right", pads[0])?,
-        ];
+        let sides = [side(1, pads[1])?, side(0, pads[0])?];
         Some(Self {
             skeleton,
             sides,

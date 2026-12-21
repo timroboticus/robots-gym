@@ -59,8 +59,8 @@
         (part: "front_camera", link: "base", outside: (position_m: (0, 0.025, -0.113), pitch_deg: 10.0)),
         (part: "wrist_camera", link: "gripper", outside: (position_m: (0, -0.042, 0.065), pitch_deg: -55.0)),
     ],
-    hand: (joint: "gripper", link: "gripper", at_m: (0.012, -0.098, 0.0002), points: (0, -1, 0), across: (1, 0, 0),
-        fingers: ("gripper", "moving_jaw")),
+    roles: (arms: [(joints: ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"], hand: (joint: "gripper", link: "gripper", at_m: (0.012, -0.098, 0.0002),
+        points: (0, -1, 0), across: (1, 0, 0), fingers: ("gripper", "moving_jaw")))]),
     omni: (
         // LeRobot's middle speed. At its fast one, 0.3 m/s, the wheels would have to turn faster than their servos can.
         fastest_mps: 0.2,
