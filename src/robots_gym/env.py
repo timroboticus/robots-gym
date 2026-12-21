@@ -11,6 +11,7 @@ from gymnasium.vector.utils import batch_space
 from robots_gym import _sim
 from robots_gym.capacity import cpu_share, cpu_threads
 from robots_gym.config import WorldConfig
+from robots_gym.rooms import GeneratedRoom
 from robots_gym.task import Array, GoalTask, Observation, Signals, Task, judge
 
 
@@ -117,6 +118,12 @@ class RobotVectorEnv(VectorEnv):
             observation = _replace(observation, self.task.observe(fresh), done)
         return observation, result.reward, result.terminated, result.truncated, info
 
+    def room(self, index: int = 0) -> GeneratedRoom:
+        """What is in the room of simulation `index` now, with `WorldConfig.room_type`."""
+        if self._sim is None:
+            raise RuntimeError("call reset() first")
+        return GeneratedRoom(self._sim, index)
+
 
 class RobotEnv(gym.Env[Observation, Array]):
     """One simulation with the standard Gymnasium interface."""
@@ -166,6 +173,12 @@ class RobotEnv(gym.Env[Observation, Array]):
             bool(result.truncated[0]),
             outcome,
         )
+
+    def room(self) -> GeneratedRoom:
+        """What is in the room now, with `WorldConfig.room_type`."""
+        if self._sim is None:
+            raise RuntimeError("call reset() first")
+        return GeneratedRoom(self._sim)
 
 
 def view(

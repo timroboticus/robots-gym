@@ -19,6 +19,7 @@ from robots_gym.env import RobotEnv, RobotVectorEnv, view
 from robots_gym.fetch import FetchSeenRule, View, lekiwi_cameras
 from robots_gym.lekiwi import FetchRule, FetchTask
 from robots_gym.life import LifeMeter, PartLife
+from robots_gym.rooms import ROOM_TYPES, GeneratedRoom
 from robots_gym.task import (
     FindTask,
     GoalTask,
@@ -37,6 +38,7 @@ __all__ = [
     "LEKIWI",
     "LIGHTING",
     "OPEN_DUCK_MINI",
+    "ROOM_TYPES",
     "ROVER_CAM",
     "ROVER_PI",
     "ROVER_VISION",
@@ -46,6 +48,7 @@ __all__ = [
     "FetchSeenRule",
     "FetchTask",
     "FindTask",
+    "GeneratedRoom",
     "GoalTask",
     "LifeMeter",
     "ObjectTask",

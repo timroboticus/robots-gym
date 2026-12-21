@@ -52,6 +52,16 @@ the floor, `robot_radius_m` (space kept free for the robot), and a `target` that
 `"chair"`. It is always indoors. `vision_s` is the time that a
 vision model takes per picture on the onboard computer.
 
+`room_type` (with `furnished=True`) makes the room from one of the objects module's recipes instead:
+`living`, `kitchen`, `bedroom`, `child`, `hall` or `office` (`ROOM_TYPES`), with doors and drawers
+that open, things where they belong and out of place, clothes, and dirt as specks on the floor and on
+furniture. `mess` sets how messy, 0 (tidy) to 3, or is drawn per room if `None`; `room_size_m` and
+`things` don't apply. `RobotVectorEnv.room(index)` and `RobotEnv.room()` return a `GeneratedRoom`
+with what is there now: `items()` (`Item(id, cls, at, on, belongs, area, open)`, with `on` the id of
+the piece it is on, `None` on the floor and `robot` when held), `dirt()` (`Dirt(id, at, radius_m,
+amount, on, area)`, one per zone, from the specks left) and `robot_at()`; `refresh()` reads it again.
+Class names are those of the operator's vocabulary (`robots_gym.rooms.WORDS`).
+
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a
 robot with legs, so that it starts lying somehow. `fallen_where` says what is around it then: `open` (nothing),

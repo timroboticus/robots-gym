@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
-use objects::{Objects, RoomConfig};
+use objects::{FurnishConfig, Objects, Recipe, RoomConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -51,6 +51,8 @@ pub struct Settings {
     pub robot_radius_m: f32,
     pub things: (usize, usize),
     pub target: Option<String>,
+    pub room_type: Option<String>,
+    pub mess: Option<u8>,
     pub vision_s: Option<f32>,
     pub thing: Option<String>,
     pub reach_m: (f32, f32),
@@ -227,6 +229,12 @@ impl SimConfig {
             }
         };
         let objects = objects.filter(|_| world.furnished);
+        if world.room_type.is_some() && !world.furnished {
+            return Err(PyValueError::new_err("`room_type` needs `furnished`"));
+        }
+        if world.mess.is_some_and(|m| m > 3) {
+            return Err(PyValueError::new_err("`mess` is 0 to 3"));
+        }
         if world.course {
             let problem = if matches!(machine, Machine::Wheels(..)) {
                 Some("`course` is for robots with legs".to_string())
@@ -274,6 +282,24 @@ impl SimConfig {
         let room = match objects {
             Some(folder) => Some(Furnished {
                 objects: load_objects(folder)?,
+                recipe: match &world.room_type {
+                    Some(name) => {
+                        let recipe = Recipe::named(name).map_err(PyValueError::new_err)?;
+                        let config = FurnishConfig {
+                            robot_radius_m: world.robot_radius_m,
+                            mess: world.mess,
+                            target: world.target.clone(),
+                            lighting: LightingConfig {
+                                kinds: indoors.clone(),
+                                margin_m: 0.0,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        };
+                        Some(Arc::new((recipe, config)))
+                    }
+                    None => None,
+                },
                 config: RoomConfig {
                     size_m: world.room_size_m,
                     robot_radius_m: world.robot_radius_m,

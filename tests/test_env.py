@@ -1,4 +1,5 @@
 import json
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -14,6 +15,7 @@ from robots_gym import (
     ROVER_CAM,
     ROVER_VISION,
     FindTask,
+    GeneratedRoom,
     GoalTask,
     ObjectTask,
     RobotVectorEnv,
@@ -351,3 +353,18 @@ def test_refuses_actions_that_are_not_numbers() -> None:
     env.reset(seed=0)
     with pytest.raises(ValueError, match="NaN"):
         env.step([[np.nan, 0.0]])
+
+
+@pytest.mark.skipif(
+    not (bodies_folder() / "humanoid").exists() or "ROBOTS_OBJECTS" not in os.environ,
+    reason="needs the humanoid and the objects with their rooms in $ROBOTS_OBJECTS",
+)
+def test_a_kitchen_from_its_recipe_has_counters_and_dirt() -> None:
+    world = WorldConfig(
+        robot=HUMANOID, furnished=True, room_type="kitchen", mess=2, robot_radius_m=0.3
+    )
+    room = GeneratedRoom(VecSim(world.build(), [0]))
+    classes = {item.cls for item in room.items()}
+    assert {"fridge", "sink"} <= classes
+    assert any(item.belongs for item in room.items())
+    assert room.dirt() and all(0 <= d.amount <= 1 for d in room.dirt())
