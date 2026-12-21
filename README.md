@@ -412,7 +412,8 @@ repository). It is a first version: most tasks end in a report of what it can't 
   `ready`, and call it with the signals for the action of the first simulation. It picks things up to 0.9 kg from
   0.12 to 0.90 m high by their shape (`robots_gym.grasp`: plates under the lip, bowls by the rim, cups by the body
   away from the handle, the rest across their narrowest side, 1 to 9.3 cm), or else standing still with the hand
-  pointing down onto it (mode 5); off the floor it kneels (`kneel.bin`). It puts them where they belong or where it
+  pointing down onto it (mode 5, only with `from_above = True`); off the floor it kneels (`kneel.bin`). With
+  `stepping = True` it steps in to furniture with `step.bin` instead of its walk. It puts them where they belong or where it
   is told, and opens and closes doors and drawers by the handle, pushing them shut with its closed hand. Each skill
   checks the grip with `hand_width_m` and `hand_load_nm` and tries again or reports. It answers `need_help` for
   clothes, wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
@@ -421,8 +422,10 @@ repository). It is a first version: most tasks end in a report of what it can't 
   `path(start, goal, radius)`.
 - `Cleaning(operator=None, seed=0)` is a task and policy at once for `view`: the operator (scripted by default)
   talks whenever the robot is free, and the caption shows it. `clean_room(world, seed)` does the same without a
-  window and returns an `Outcome` with the score, records, whether it fell, damage and time.
-- `examples/clean_room.py [type] [seed] [--operator human|script]` shows it; `--exam 20` cleans 20 rooms.
+  window and returns an `Outcome` with the score, records, whether it fell and what it was doing then
+  (`fell_doing`), damage and time.
+- `examples/clean_room.py [type] [seed] [--operator human|script]` shows it; `--exam 20` cleans 20 rooms and tells the
+  processor time per simulated second.
 
 ### Signals
 Arrays of shape (N, width). `gyro_rad_s`, `accel_mps2`, `odometry` and `true_position` are 3 wide,
