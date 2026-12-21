@@ -27,6 +27,8 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   `policy(observations, is_first_step)` gets and returns a batch of one. Arrow keys or WASD take over
   while held (on legs also `Q` and `E`, to step sideways), `H` lights the headlight, `R` restarts the
   episode, `N` goes to the next one and `V` hides the pictures. `SO101` and `LEKIWI` have keys of their own, see below.
+  With `$ROBOTS_SHOTS` set to a folder it saves the window every 2 simulated seconds (`t0042.png`, with the caption in
+  `captions.txt`), and with `$ROBOTS_SHOTS_S` closes after that many simulated seconds.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture. A method `caption()` sets a text at the bottom of the window (`None`: no change).
@@ -198,7 +200,13 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
 - Corrections of ours (`legs.bin`) make its walk faster and let it turn on the spot. Without that file, 1 means 0.5 m/s and it
   takes steps in a small circle instead.
 - Its head turns 90° to both sides, and from 60° down to 30° up. Two servos turn it, ball bearings and brackets
-  carry it, and a guard on the trunk takes the blow in a fall.
+  carry it, and a guard on the trunk takes the blow in a fall. The tilt servo sits 4 cm ahead of the pan axis, so that
+  the chest stays out of the picture when it looks down; the servos' Position P Gain is 2550 (of 16383) instead of 800.
+- While it walks, stands or kneels and you aim the head, a program of ours steadies the camera: it aims where you say
+  from level and from the heading without the trunk's sway, whatever the trunk's tilt (from the IMU, 40 ms ahead from
+  its gyro). Walking straight at 0.4 m/s the camera sways by 0.19° up and down and 0.45° sideways (standard deviation,
+  over a second), instead of 0.37° and 1.28°. The pilot and climbing aim it as before. The picture still rolls with
+  the trunk: the head has no axis for that.
 - It has a RealSense D435i on its head: colour pictures, and depth (`depth_m`) from 0.3 to 3 m.
 - After a fall it waits until it lies still and gets up by itself: `mode` is 0 while it walks, 1 while it lies
   and 2 while it gets up. If it isn't up after 5 s it tries another way.
@@ -212,9 +220,9 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   `kneel.bin`, `step.bin`). A robot file without such a folder only walks.
 - With `hands=True` it has a gripper on each forearm: an aluminium jaw on two bearings that an STS3250 turns through a slip clutch of 1.8 N·m against a printed one, with rubber pads,
   on its own 12 V regulator and on the head's servo bus. The pads are parallel 8.1 cm apart, open to 10 cm and close at the tips.
-  The action then has 25 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
+  The action then has 29 numbers: the 6 above, the width of the left and of the right gripper (-1 closes and presses, 1 opens),
   whether the arms do as told (above 0) or as walking wants, the angles of the 10 joints of the arms (left shoulder pitch,
-  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, 4 for kneeling and 2 for standing (below). A program of
+  roll, yaw, elbow pitch, roll, then the right), where -1 to 1 spans what each can do, 4 for kneeling, 2 for standing and 4 for looking at a place (below). A program of
   ours turns the arms there at up to 2 rad/s, whatever network moves the legs; only after a fall, while getting up and while
   kneeling are they the legs' network's. After a fall and while getting up the jaws are shut, tips together without pressing. `hand_width_m` (between the middles of the pads,
   from the jaw's angle) and `hand_load_nm` (what the servo tells, above 0 while it squeezes) are 2 wide, and the joint
@@ -263,6 +271,12 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   after being put down, the program held 12 of 50 leaning, and they fell stepping.
   At 0 or below it walks again once it stands still. It reaches within 2 cm of 12 of 40 places 0.3 to 0.7 m ahead of
   the trunk and 0.45 to 0.9 m high upright, 16 leaning, without falling; `training`'s `humanoid reach` exam measures it.
+- **Looking at a place** (`hands=True`): numbers 26 to 29 of the action are whether to keep the camera on a place
+  (above 0), and where that is from the trunk's origin, ahead and left as the trunk is turned (not tilted), and up, in
+  metres. It takes the place when the numbers change, and keeps the camera on it as it walks and turns, by its own
+  reckoning (the gyro, and the speed it asks of its legs): within 1 to 3° of a point 1.5 m ahead while it walked 1.5 m
+  ahead or turned 80°. The head turns no further than 90°: a place behind it is lost. `CleanRule` looks at what it
+  works on.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
@@ -462,7 +476,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 
 | Robot can measure | Onboard computer | Truth, only for rewards and evaluation |
 | --- | --- | --- |
-| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide), `true_feet_m` (the middle of each sole of the humanoid, left then right, 6 wide) |
+| `ranges_m` (NaN: nothing in range) | `computer_c` | `true_position`, `true_heading`, `true_up`, `true_view` (where a humanoid's camera looks, a unit vector, 3 wide), `true_hands_m` (between the pads of each gripper of a humanoid with hands, left then right, 6 wide), `true_feet_m` (the middle of each sole of the humanoid, left then right, 6 wide) |
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |

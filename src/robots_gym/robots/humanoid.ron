@@ -75,9 +75,9 @@
             // frame above the head that also reaches in front.
             (position_m: (-0.06, 0.275, 0.092), shape: Box((0.03, 0.43, 0.03)), made_of: "aluminium-6061", fill: 0.19),
             (position_m: (0.06, 0.275, 0.092), shape: Box((0.03, 0.43, 0.03)), made_of: "aluminium-6061", fill: 0.19),
-            (position_m: (-0.06, 0.475, -0.009), shape: Box((0.03, 0.03, 0.172)), made_of: "aluminium-6061", fill: 0.19),
-            (position_m: (0.06, 0.475, -0.009), shape: Box((0.03, 0.03, 0.172)), made_of: "aluminium-6061", fill: 0.19),
-            (position_m: (0, 0.475, -0.085), shape: Box((0.09, 0.02, 0.02)), made_of: "aluminium-6061", fill: 0.36),
+            (position_m: (-0.06, 0.475, -0.0315), shape: Box((0.03, 0.03, 0.217)), made_of: "aluminium-6061", fill: 0.19),
+            (position_m: (0.06, 0.475, -0.0315), shape: Box((0.03, 0.03, 0.217)), made_of: "aluminium-6061", fill: 0.19),
+            (position_m: (0, 0.475, -0.13), shape: Box((0.09, 0.02, 0.02)), made_of: "aluminium-6061", fill: 0.36),
             (position_m: (0, 0.475, 0.092), shape: Box((0.09, 0.02, 0.02)), made_of: "aluminium-6061", fill: 0.36),
         ],
         parts: [
@@ -95,11 +95,11 @@
                 (position_m: (0, -0.018, 0), shape: Cylinder(radius_m: 0.015, length_m: 0.036), made_of: "aluminium-6061", fill: 0.25),
                 (position_m: (0, 0.003, 0), shape: Cylinder(radius_m: 0.027, length_m: 0.006), made_of: "aluminium-6061"),
                 // Holds the tilt servo.
-                (position_m: (0, 0.028, 0.014), shape: Box((0.034, 0.045, 0.022)), made_of: "pla", fill: 0.5),
+                (position_m: (0, 0.028, -0.02), shape: Box((0.034, 0.045, 0.062)), made_of: "pla", fill: 0.5),
             ],
-            parts: [(part: "dynamixel-xm430-w350-t", position_m: (0, 0.065, 0.012), rotation: (0.5, 0.5, 0.5, 0.5))],
+            parts: [(part: "dynamixel-xm430-w350-t", position_m: (0, 0.065, -0.028), rotation: (0.5, 0.5, 0.5, 0.5))],
             children: [(
-                name: "head_tilt", position_m: (0, 0.065, 0), rotation: (0, 0, 0, 1),
+                name: "head_tilt", position_m: (0, 0.065, -0.04), rotation: (0, 0, 0, 1),
                 joint: (name: "head_tilt_joint", axis: (1, 0, 0), limits_rad: (-1.0472, 0.5236), frictionloss_nm: 0.01),
                 // Camera plate, on the frame that holds on to both sides of the servo.
                 shapes: [(position_m: (0, 0, -0.0295), shape: Box((0.06, 0.024, 0.003)), made_of: "aluminium-6061")],
@@ -156,10 +156,11 @@
         (name: "leg_right_ankle_roll_joint", actuator: "5010", bus: "can_right_leg.CAN", can_id: 14, stiffness_nm_per_rad: 20.0,
             damping_nm_s_per_rad: 2.0, torque_limit_nm: 6.0, peak_torque_nm: 8.0),
         // The head comes last: the walking policy doesn't know it. Its servos could do 4 N·m, but
-        // give way earlier when it falls, which spares their gears.
-        (name: "head_pan_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 1, stiffness_nm_per_rad: 10.0,
+        // give way earlier when it falls, which spares their gears. Their Position P Gain is 2550 instead of 800,
+        // so that they get past the friction of their gears when they steady the camera.
+        (name: "head_pan_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 1, stiffness_nm_per_rad: 60.0,
             damping_nm_s_per_rad: 0.5, torque_limit_nm: 1.0),
-        (name: "head_tilt_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 2, stiffness_nm_per_rad: 10.0,
+        (name: "head_tilt_joint", actuator: "neck", bus: "servo_bus.BUS", can_id: 2, stiffness_nm_per_rad: 60.0,
             damping_nm_s_per_rad: 0.5, torque_limit_nm: 1.0, start_rad: -0.5236),
     ],
     mounts: [

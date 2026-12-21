@@ -43,6 +43,15 @@ const KNEEL_FALLEN_UP: f32 = 0.3;
 const KNEEL_UP_S: f32 = 6.0;
 /// Whether to stand still and reach, and to take a step.
 const STANCE_ACTIONS: usize = 2;
+/// Whether to keep the camera on a place, and where that is from the trunk's origin, ahead, left and up (m).
+const LOOK_ACTIONS: usize = 4;
+/// Height of the head's tilt axis over the trunk's origin, and how far ahead of the pan axis it is.
+const TILT_UP_M: f32 = 0.412;
+const TILT_AHEAD_M: f32 = 0.04;
+/// How slowly the heading that the head keeps to follows the trunk's: shorter than this sways.
+const STEADY_S: f32 = 0.4;
+/// How far ahead the head is aimed for: what it asks holds until the next tick, and the servos take a little too.
+const HEAD_AHEAD_S: f32 = 0.04;
 pub const DEPTH_PX: (u32, u32) = (32, 18);
 pub const DEPTH_PIXELS: usize = (DEPTH_PX.0 * DEPTH_PX.1) as usize;
 /// On a course, the camera's picture is this much finer. Its middle pixels are those of the smaller one.
@@ -375,6 +384,12 @@ pub struct Walker {
     /// Kneels by a fixed sequence when there is no `kneel.bin`.
     kneeler: Option<Kneeler>,
     head_aim: [f32; 2],
+    /// A place that the camera stays on, in its own reckoning like `track`, with how it was told.
+    gaze: Option<(Vec3, [f32; 3])>,
+    /// The heading that a steadied head keeps to, in its reckoning: the trunk's without its sway.
+    steady_left_rad: f32,
+    /// Turning left that it last asked of its legs (rad/s).
+    asked_turn: f32,
     /// Its joints may give their peak torque while the operator holds the arms up.
     arms_peak: bool,
     imu: String,
@@ -426,12 +441,16 @@ impl Walker {
         if self.hands.is_empty() {
             Self::ACTIONS
         } else {
-            self.kneel_at() + KNEEL_ACTIONS + STANCE_ACTIONS
+            self.look_at() + LOOK_ACTIONS
         }
     }
 
     fn kneel_at(&self) -> usize {
         Self::ACTIONS + self.hands.len() + 1 + self.arm_joints.len()
+    }
+
+    fn look_at(&self) -> usize {
+        self.kneel_at() + KNEEL_ACTIONS + STANCE_ACTIONS
     }
 
     pub fn macs(&self) -> f64 {
@@ -726,6 +745,9 @@ pub fn load(
         kneel_up_s: None,
         kneeler,
         head_aim: [0.0; 2],
+        gaze: None,
+        steady_left_rad: 0.0,
+        asked_turn: 0.0,
         imu,
         camera,
         last_action: vec![0.0; count],
@@ -1093,6 +1115,7 @@ impl Walker {
             ahead = TURNING_MPS.copysign(ahead);
         }
         self.asked_mps = Vec2::new(ahead, -right);
+        self.asked_turn = -right_turn;
         // It falls if asked for more than it knows.
         let known = ahead.clamp(-FULL[0], FULL[0]);
         let mut seen = vec![known, -right, -right_turn];
@@ -1445,6 +1468,8 @@ impl Program for Walker {
         self.switch(Mode::Walking, 0.0);
         self.track.clear();
         self.post = None;
+        self.gaze = None;
+        self.steady_left_rad = 0.0;
         self.arm_setpoint = None;
         for hand in &mut self.hands {
             hand.setpoint = hand.start;
@@ -1461,10 +1486,13 @@ impl Program for Walker {
             self.stance_wish
                 .copy_from_slice(&io.operator[at..at + STANCE_ACTIONS]);
         }
+        let mut steady = None;
         if let Some(body) = self.measure(io) {
             self.look(io, &body);
             self.reckon(io, &body);
+            self.hold_gaze(io);
             self.asked_mps = Vec2::ZERO;
+            self.asked_turn = 0.0;
             self.decide(&body, io.time_s);
             match self.mode {
                 Mode::Walking => {
@@ -1480,6 +1508,7 @@ impl Program for Walker {
                 Mode::Kneeling => self.kneel(&body, io.time_s),
                 Mode::Standing => self.stand(&body, io.time_s),
             }
+            steady = self.steadied(&body);
         }
         let mut command = PolicyCommand::default();
         let scale = match self.mode {
@@ -1508,22 +1537,93 @@ impl Program for Walker {
             }
         }
         let first = self.joints.len();
-        // Positive angles turn it left.
-        let aim = [-self.head_aim[0], self.head_aim[1]];
-        for (i, (joint, aim)) in self.head.iter().zip(aim).enumerate() {
-            let (low, high) = joint.ends;
-            let way = if aim < 0.0 {
-                joint.start - low
-            } else {
-                high - joint.start
-            };
-            command[first + i] = joint.start + aim * way;
+        let angles = steady.unwrap_or_else(|| self.aimed());
+        for (i, (joint, angle)) in self.head.iter().zip(angles).enumerate() {
+            command[first + i] = angle.clamp(joint.ends.0, joint.ends.1);
         }
         if !self.hands.is_empty() {
             self.use_hands(io, &mut command);
         }
         command
     }
+}
+
+impl Walker {
+    /// The head's angles, left and up, for `head_aim` as the trunk is turned and tilted.
+    fn aimed(&self) -> [f32; 2] {
+        // Positive angles turn it left.
+        let aim = [-self.head_aim[0], self.head_aim[1]];
+        std::array::from_fn(|i| {
+            let joint = &self.head[i];
+            let (low, high) = joint.ends;
+            let way = if aim[i] < 0.0 {
+                joint.start - low
+            } else {
+                high - joint.start
+            };
+            joint.start + aim[i] * way
+        })
+    }
+
+    /// Takes a new place to look at when the operator tells one, as it is from where it stands now.
+    fn hold_gaze(&mut self, io: &ProgramIo) {
+        if self.hands.is_empty() {
+            return;
+        }
+        let at = self.look_at();
+        let [on, ahead, left, up] = std::array::from_fn(|i| io.operator[at + i]);
+        if on <= 0.0 {
+            self.gaze = None;
+            return;
+        }
+        let told = [ahead, left, up];
+        if self.gaze.is_some_and(|(_, was)| was == told) {
+            return;
+        }
+        let Some(here) = self.track.back() else {
+            return;
+        };
+        let flat = here.at + Vec2::from_angle(here.left_rad).rotate(Vec2::new(ahead, left));
+        self.gaze = Some((flat.extend(up), told));
+    }
+
+    /// The head's angles that keep the camera steady while it walks: level as told whatever the trunk's tilt, and
+    /// turned from a heading without the trunk's sway, or on the place it looks at. `None` while another program aims
+    /// it, or while it lies.
+    fn steadied(&mut self, body: &Body) -> Option<[f32; 2]> {
+        let here = self.track.back()?.clone();
+        let dt = 1.0 / RATE_HZ;
+        self.steady_left_rad += self.asked_turn * dt;
+        let sway = (here.left_rad - self.steady_left_rad + PI).rem_euclid(2.0 * PI) - PI;
+        self.steady_left_rad += sway * (dt / STEADY_S).min(1.0);
+        let others = self.roams || self.on_course;
+        if others || !matches!(self.mode, Mode::Walking | Mode::Standing | Mode::Kneeling) {
+            self.steady_left_rad = here.left_rad;
+            return None;
+        }
+        let (turn, rise) = if let Some((place, _)) = self.gaze {
+            let off = Vec2::from_angle(-here.left_rad).rotate(place.truncate() - here.at);
+            let far = (off.length() - TILT_AHEAD_M).max(0.05);
+            (off.y.atan2(off.x), (place.z - TILT_UP_M).atan2(far))
+        } else {
+            let [pan, tilt] = self.aimed();
+            (pan - sway, tilt)
+        };
+        // How the trunk will be tilted by then, from how fast it turns.
+        let up = Vec3::from(body.up);
+        let up = up - Vec3::from(body.gyro).cross(up) * HEAD_AHEAD_S;
+        Some(head_angles(up.into(), turn, rise))
+    }
+}
+
+/// The pan and tilt that point the camera `turn` to the left of the trunk's heading and `rise` up from level, however
+/// the trunk is tilted. `up` is which way is up as the trunk measures it, ahead, left and up.
+fn head_angles(up: [f32; 3], turn: f32, rise: f32) -> [f32; 2] {
+    let up = Vec3::from(up).normalize_or(Vec3::Z);
+    let ahead = (Vec3::X - up * up.x).normalize_or(Vec3::X);
+    let left = up.cross(ahead);
+    let way = (ahead * turn.cos() + left * turn.sin()) * rise.cos() + up * rise.sin();
+    [way.y.atan2(way.x), way.z.atan2(way.truncate().length())]
 }
 
 impl Walker {

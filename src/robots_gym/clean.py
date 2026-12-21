@@ -45,8 +45,9 @@ LIFT_M = 0.47
 HIGHEST_M = 0.9
 KNEEL_AT = 19
 STAND_AT = 23
+LOOK_AT = 25
 """In the action: kneeling, then the place for the hand (ahead, left, up from the trunk), then
-standing still."""
+standing still, then where the camera stays."""
 KNEELING, STANDING = 4, 5
 STEP_M = 0.2
 """The longest step it asks of `step.bin`."""
@@ -127,6 +128,8 @@ class CleanRule:
         """Where the hand should go while it kneels (`kneel.bin`)."""
         self.stand_at: Array | None = None
         """Where the hand should go, pointing down, while it stands still (mode 5)."""
+        self.focus: Array | None = None
+        """What it works on, where its camera stays."""
         self.step_to: Array | None = None
         """Where the middle of its soles should go in a step (`step.bin`), on the floor plan."""
         self.stepping = False
@@ -209,6 +212,7 @@ class CleanRule:
         self.carrying = None
         self.arms.either_way = True
         self.edge = None
+        self.focus = None
 
     def _count(self, task: Task) -> int:
         if task.kind is not Kind.TIDY:
@@ -313,6 +317,7 @@ class CleanRule:
                 raise Failed(Said.NEED_HELP, f"where does {what} go?")
             if not home["reachable"] or home["at"][1] > HIGHEST_M:
                 raise Failed(Said.CANT_REACH, what)
+        self.focus = np.array(thing["at"], dtype=float)
         side = yield from self._pick(id, what)
         if kind is Kind.PICK_UP:
             return
@@ -667,7 +672,9 @@ class CleanRule:
     def _place(self, id: str, side: int, spot: dict, what: str) -> Step:
         """Sets it down on a surface, or drops it into a container from just above its rim."""
         yield from self._carry_pose(side)
-        yield from self._approach(self._spot_point(spot), spot["on"], what, side)
+        near = self._spot_point(spot)
+        self.focus = np.array([near[0], spot["at"][1], near[1]])
+        yield from self._approach(near, spot["on"], what, side)
         if not self._holding(side):
             raise Failed(Said.NEED_HELP, f"I dropped {what}")
         thing = self._thing(id)
@@ -727,6 +734,7 @@ class CleanRule:
         for part in todo:
             if part["handle"][1] > HIGHEST_M or part["handle"][1] < LOWEST_M:
                 raise Failed(Said.CANT_REACH, what)
+            self.focus = np.array(part["handle"], dtype=float)
             yield from (self._pull(part, what) if open_it else self._push(part, what))
             now = self._moving(part["id"])
             if now["open"] != open_it:
@@ -861,6 +869,7 @@ class CleanRule:
             raise Failed(Said.CANT_REACH, what)
         if not self.room["cloth"]["held"]:
             cloth = np.array(self.room["cloth"]["at"])
+            self.focus = cloth
             yield from self._approach(cloth[[0, 2]], self._bench()["id"], "the cloth")
             yield from self._step_in(cloth)
             side = yield from self._take_cloth()
@@ -868,6 +877,7 @@ class CleanRule:
             side = RIGHT if self._holding(RIGHT, thin=True) else LEFT
         yield from self._carry_pose(side)
         middle = np.array([f["at"][0], f["top_m"], f["at"][1]])
+        self.focus = middle
         side = yield from self._approach(middle[[0, 2]], id, what, side)
         yield from self._step_in(middle)
         yield from self._wipe_strokes(side, f)
@@ -1193,6 +1203,7 @@ class CleanRule:
         """Moves a hand there, pointing its fingers as near to `points` as it can with the jaw
         closing level; False if it can't get within `near`."""
         self.phase = f"reaching with the {'right' if side else 'left'} hand"
+        self.focus = np.asarray(at, dtype=float)
         sl = slice(5 * side, 5 * side + 5)
         if self._hanging(side):
             raised = yield from self._raise(side, at)
@@ -1400,6 +1411,14 @@ class CleanRule:
             action[KNEEL_AT + 2] = float(off[[0, 2]] @ -right_of(heading))
             action[KNEEL_AT + 3] = off[1]
             action[KNEEL_AT if self.kneel_at is not None else STAND_AT] = 1.0
+        look = held if held is not None else self.focus
+        if look is not None and len(action) > LOOK_AT:
+            heading = self._heading()
+            off = np.asarray(look) - np.array(self.room["robot_at"])
+            action[LOOK_AT] = 1.0
+            action[LOOK_AT + 1] = float(off[[0, 2]] @ ahead_of(heading))
+            action[LOOK_AT + 2] = float(off[[0, 2]] @ -right_of(heading))
+            action[LOOK_AT + 3] = off[1]
         return action
 
     def walk(self, ahead: float, turn: float) -> Array:

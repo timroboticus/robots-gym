@@ -61,7 +61,8 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
             Startup,
             (spawn_caption, |world: &mut World| next_episode(world)),
         )
-        .add_systems(FixedPostUpdate, update);
+        .add_systems(FixedPostUpdate, update)
+        .add_systems(Update, take_screenshots);
     if dirt {
         app.add_plugins(DirtPlugin);
     }
@@ -113,6 +114,41 @@ fn set_caption(world: &mut World, caption: String) {
             text.0.clone_from(&caption);
         }
     }
+}
+
+/// With `$ROBOTS_SHOTS` a folder: saves the window every 2 simulated seconds as `t0042.png`, with
+/// the caption at that moment in `captions.txt`, and closes after `$ROBOTS_SHOTS_S` simulated seconds.
+fn take_screenshots(world: &mut World, mut next_s: Local<f64>) {
+    let Ok(folder) = std::env::var("ROBOTS_SHOTS") else {
+        return;
+    };
+    let now = world.resource::<Physics>().time_s();
+    if now < *next_s {
+        return;
+    }
+    *next_s = now + 2.0;
+    let last_s: f64 = std::env::var("ROBOTS_SHOTS_S")
+        .map_or(f64::INFINITY, |v| v.parse().unwrap_or(f64::INFINITY));
+    if now > last_s {
+        world.write_message(AppExit::Success);
+        return;
+    }
+    let path = format!("{folder}/t{:04}.png", now.round() as u64);
+    let caption: Vec<String> = world
+        .query_filtered::<&Text, With<Caption>>()
+        .iter(world)
+        .map(|t| t.0.replace('\n', " / "))
+        .collect();
+    let line = format!("t{:04} {}\n", now.round() as u64, caption.join(" "));
+    let log = format!("{folder}/captions.txt");
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    world
+        .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+        .observe(bevy::render::view::screenshot::save_to_disk(path));
 }
 
 /// Outlives the app, which `run` consumes.

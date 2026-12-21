@@ -482,6 +482,25 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         },
     ),
     ("true_up", |_| 1, |r, out| out[0] = r.pose.up().y),
+    // Of a humanoid: where its camera looks, a unit vector in the frame of `true_position`.
+    (
+        "true_view",
+        |config| match &config.machine {
+            Machine::Legs(..) => 3,
+            _ => 0,
+        },
+        |r, out| {
+            if out.is_empty() {
+                return;
+            }
+            let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
+            let head = bodies
+                .and_then(|b| b.get("head_tilt"))
+                .and_then(|link| r.world.get::<Transform>(*link));
+            head.map_or(Vec3::NAN, |t| t.forward().into())
+                .write_to_slice(out);
+        },
+    ),
     // Along x and z, gusts included.
     (
         "true_wind_mps",

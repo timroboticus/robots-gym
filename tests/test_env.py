@@ -312,9 +312,9 @@ def test_humanoid_turns_its_head() -> None:
 def test_humanoid_opens_and_closes_its_hands() -> None:
     world = WorldConfig(robot=HUMANOID, obstacles=0, picture_px=None, hands=True)
     config = world.build()
-    assert config.action_size == 25
+    assert config.action_size == 29
     sim = VecSim(config, [1, 1])
-    action = np.zeros((2, 25), np.float32)
+    action = np.zeros((2, 29), np.float32)
     action[:, 6:8] = [[1, 1], [-1, -1]]
     for _ in range(world.control_hz):
         sim.step(action)
@@ -322,6 +322,30 @@ def test_humanoid_opens_and_closes_its_hands() -> None:
     assert np.all(width[0] > 0.09) and np.all(width[1] < 0.02)
     hands = sim.signals()["true_hands_m"].reshape(2, 2, 3)
     assert np.all((hands[..., 1] > 0.1) & (hands[..., 1] < 0.4)), "they hang by its sides"
+
+
+@pytest.mark.skipif(
+    not (bodies_folder() / "humanoid").exists(),
+    reason="needs python -m robots_gym.get humanoid",
+)
+def test_humanoid_keeps_its_camera_on_a_place() -> None:
+    world = WorldConfig(robot=HUMANOID, obstacles=0, picture_px=None, hands=True)
+    config = world.build()
+    sim = VecSim(config, [1])
+    action = np.zeros((1, config.action_size), np.float32)
+    action[0, 25:29] = [1.0, 1.0, -1.0, -0.4]
+    sim.step(action)
+    first = sim.signals()
+    heading = first["true_heading"][0, 0]
+    ahead = np.array([-np.sin(heading), 0.0, -np.cos(heading)])
+    right = np.array([np.cos(heading), 0.0, -np.sin(heading)])
+    place = first["true_position"][0] + ahead + right + np.array([0.0, -0.4, 0.0])
+    for _ in range(world.control_hz):
+        sim.step(action)
+    signals = sim.signals()
+    eye = signals["true_position"][0] + np.array([0.0, 0.41, 0.0])
+    way = (place - eye) / np.linalg.norm(place - eye)
+    assert way @ signals["true_view"][0] > np.cos(np.radians(3))
 
 
 @pytest.mark.skipif(
