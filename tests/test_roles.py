@@ -1,4 +1,3 @@
-import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -6,13 +5,9 @@ import pytest
 
 from robots_gym import WorldConfig
 from robots_gym.config import HUMANOID, ROBOTS, bodies_folder
+from robots_gym.practice import PART_NAMES
 
 SOURCES = Path(__file__).parents[1]
-PART_NAMES = re.compile(
-    r'"[^"\n]*(shape \d+|_ankle_|_knee_|_hip_|_shoulder_|_elbow_|_palm|_jaw\b|'
-    r'(arm|leg|hand|knee)_(left|right|\{)|head_(pan|tilt))[^"\n]*"'
-)
-"""Names of the parts of our robots. Code finds parts by their roles (ADR 0035)."""
 
 
 NEEDS_HUMANOID = pytest.mark.skipif(

@@ -11,18 +11,17 @@ use framework::prelude::*;
 use objects::{FurnishConfig, Objects, Recipe, RoomConfig, RoomLayout};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use serde::Deserialize;
 
-use crate::arm::{self, Arm, Sight};
+use crate::arm::Sight;
 use crate::config::Settings;
 use crate::course::{Course, spawn_post, tags};
-use crate::duck::{self, Duck, Gait};
 use crate::explored::Explored;
-use crate::kiwi::{self, Kiwi, Omni, lies_on_floor};
+use crate::kiwi::lies_on_floor;
 use crate::look;
-use crate::places::{FALL_CLEAR_M, FALL_TRIES, Fall, Place, spawn_stairs, stairs_ahead};
+use crate::machine::{Kind, Loading, Machine, Robot};
+use crate::places::{Place, spawn_stairs, stairs_ahead};
 use crate::table::{Table, Thing};
-use crate::walker::{self, CAMERA_PX, DEPTH_PX, Shared, Walker};
+use crate::walker::{CAMERA_PX, DEPTH_PX, Shared};
 use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
@@ -35,44 +34,7 @@ const LANDED_UPDATES: usize = 6;
 /// At most, after settling.
 const LAND_UPDATES: usize = 120;
 
-/// A robot and what moves it.
-#[derive(Clone)]
-pub enum Machine {
-    Wheels(Box<RobotBuild>, Box<Wheeled>),
-    Legs(Box<JointedBuild>, Box<Walker>),
-    Duck(Box<JointedBuild>, Box<Duck>),
-    Arm(Box<JointedBuild>, Box<Arm>),
-    Kiwi(Box<JointedBuild>, Box<Kiwi>),
-}
-
-impl Machine {
-    pub fn netlist(&self) -> &Netlist {
-        match self {
-            Machine::Wheels(build, _) => &build.netlist,
-            Machine::Legs(build, _)
-            | Machine::Duck(build, _)
-            | Machine::Arm(build, _)
-            | Machine::Kiwi(build, _) => &build.netlist,
-        }
-    }
-
-    pub fn report(&self) -> &Report {
-        match self {
-            Machine::Wheels(build, _) => &build.report,
-            Machine::Legs(build, _)
-            | Machine::Duck(build, _)
-            | Machine::Arm(build, _)
-            | Machine::Kiwi(build, _) => &build.report,
-        }
-    }
-
-    pub fn wheel_base(&self) -> Option<&WheelBase> {
-        match self {
-            Machine::Wheels(_, wheeled) => Some(&wheeled.base),
-            _ => None,
-        }
-    }
-
+impl dyn Machine + '_ {
     /// Part indices of the joint drives, in the order of the design.
     pub fn drives(&self) -> Vec<usize> {
         self.drives_where(|joint| !joint.by_speed)
@@ -84,12 +46,8 @@ impl Machine {
     }
 
     fn drives_where(&self, want: impl Fn(&DrivenJoint) -> bool) -> Vec<usize> {
-        let build = match self {
-            Machine::Wheels(..) => return Vec::new(),
-            Machine::Legs(build, _)
-            | Machine::Duck(build, _)
-            | Machine::Arm(build, _)
-            | Machine::Kiwi(build, _) => build,
+        let Some(build) = self.jointed() else {
+            return Vec::new();
         };
         let joints = build.design.joints.iter().filter(|j| want(j));
         let drive = |name: &str| build.netlist.part(&JointedBuild::drive(name));
@@ -108,108 +66,11 @@ impl Machine {
         let driven = circuit.driven_bodies();
         Ok(health_names(self.netlist(), &body.0, &driven))
     }
-
-    /// Bolted to a table.
-    pub fn at_table(&self) -> bool {
-        matches!(self, Machine::Arm(..))
-    }
-
-    /// Grippers of a robot on legs, with `hands=True`.
-    pub fn hands(&self) -> &[walker::HandJoint] {
-        match self {
-            Machine::Legs(_, walker) => &walker.hands,
-            _ => &[],
-        }
-    }
-
-    pub fn kiwi(&self) -> Option<&Kiwi> {
-        match self {
-            Machine::Kiwi(_, kiwi) => Some(kiwi),
-            _ => None,
-        }
-    }
-
-    /// What a robot with an arm does until it gets its first action, which keeps it as it starts.
-    pub fn rest_action(&self) -> Option<Vec<f32>> {
-        match self {
-            Machine::Arm(_, arm) => Some(arm.rest_action()),
-            Machine::Kiwi(_, kiwi) => Some(kiwi.rest_action()),
-            _ => None,
-        }
-    }
-
-    pub fn arm(&self) -> Option<&Arm> {
-        match self {
-            Machine::Arm(_, arm) => Some(arm),
-            Machine::Kiwi(_, kiwi) => Some(&kiwi.arm),
-            _ => None,
-        }
-    }
-
-    /// Numbers in one action.
-    pub fn action_size(&self) -> usize {
-        match self {
-            Machine::Wheels(_, wheeled) => wheeled.actions().len(),
-            Machine::Legs(_, walker) => walker.action_size(),
-            Machine::Duck(..) => Duck::ACTIONS,
-            Machine::Arm(_, arm) => arm.action_size(),
-            Machine::Kiwi(_, kiwi) => kiwi.action_size(),
-        }
-    }
-
-    fn command(&self, action: &[f32]) -> PolicyCommand {
-        let mut command = PolicyCommand::default();
-        match self {
-            Machine::Wheels(_, wheeled) => {
-                for (&channel, value) in wheeled.actions().iter().zip(action) {
-                    command[channel] = *value;
-                }
-            }
-            Machine::Legs(..) | Machine::Duck(..) => {
-                command[..action.len()].copy_from_slice(action)
-            }
-            Machine::Arm(_, arm) => return arm.command(action),
-            Machine::Kiwi(_, kiwi) => return kiwi.command(action),
-        }
-        command
-    }
-
-    /// On its feet or wheels, unless there is a `posture` for a robot with legs.
-    fn spawn(
-        &self,
-        commands: &mut Commands,
-        at: Transform,
-        posture: Option<&Posture>,
-        computer: &str,
-    ) -> Entity {
-        match self {
-            Machine::Wheels(build, wheeled) => {
-                spawn_robot(commands, build, at, wheeled.firmware(computer))
-            }
-            Machine::Legs(build, walker) => {
-                let (walker, doing) = walker.launch();
-                let robot = match posture {
-                    Some(posture) => spawn_posed(commands, build, posture, walker),
-                    None => spawn_jointed(commands, build, at, walker),
-                };
-                commands.entity(robot).insert(Doing(doing));
-                robot
-            }
-            Machine::Duck(build, duck) => spawn_jointed(commands, build, at, (**duck).clone()),
-            Machine::Arm(build, arm) => {
-                let (arm, sight) = arm.launch();
-                let robot = spawn_jointed(commands, build, at, arm);
-                commands.entity(robot).insert(Looking(sight));
-                robot
-            }
-            Machine::Kiwi(build, kiwi) => spawn_jointed(commands, build, at, (**kiwi).clone()),
-        }
-    }
 }
 
 #[derive(Clone)]
 pub struct EpisodeConfig {
-    pub machine: Machine,
+    pub machine: Arc<dyn Machine>,
     pub layout: RobotLayout,
     pub arena: ArenaConfig,
     /// Used instead of the arena.
@@ -282,7 +143,7 @@ pub struct RobotLayout {
 }
 
 impl RobotLayout {
-    pub fn new(machine: &Machine) -> Result<Self, String> {
+    pub fn new(machine: &dyn Machine) -> Result<Self, String> {
         let parts = &machine.netlist().parts;
         let find = |want: fn(&Model) -> bool| parts.iter().position(|(_, s)| want(&s.model));
         let computer = find(|m| matches!(m, Model::Computer { .. })).ok_or(
@@ -341,7 +202,7 @@ impl RobotLayout {
 }
 
 /// Sensors, lamps and single joints.
-fn dispensable(machine: &Machine) -> Vec<usize> {
+fn dispensable(machine: &dyn Machine) -> Vec<usize> {
     let netlist = machine.netlist();
     let joints = machine.drives();
     let of_joint = |part| joints.iter().any(|d| netlist.drives[d].motor == part);
@@ -388,28 +249,6 @@ pub fn unusable(circuit: &Circuit, layout: &RobotLayout) -> bool {
     items.any(|(i, item)| item.broken() && !layout.dispensable.contains(&i))
 }
 
-/// Only designs for a body from elsewhere name one.
-#[derive(Deserialize)]
-pub(crate) struct Kind {
-    pub body: Option<String>,
-    #[serde(default)]
-    pub omni: Option<Omni>,
-    #[serde(default)]
-    pub gait: Option<Gait>,
-    #[serde(default)]
-    hands: Option<walker::Hands>,
-    #[serde(default)]
-    pub bolted: bool,
-}
-
-impl Kind {
-    pub fn of(design: &str) -> Result<Self, String> {
-        let options = ron::Options::default()
-            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
-        options.from_str(design).map_err(|e| e.to_string())
-    }
-}
-
 /// `design` is the contents of `file`, whose folder may have one with the same name that holds
 /// networks. `bodies` has a folder for every body. `body` replaces the text of the robot's own body.
 pub fn load_robot(
@@ -418,7 +257,7 @@ pub fn load_robot(
     settings: &Settings,
     bodies: &Path,
     body: Option<&str>,
-) -> Result<Machine, String> {
+) -> Result<Arc<dyn Machine>, String> {
     let mut catalog: PartCatalog = parts::catalog();
     for dir in &settings.parts_dirs {
         catalog
@@ -426,44 +265,28 @@ pub fn load_robot(
             .map_err(|e| format!("{dir}: {e}"))?;
     }
     let wrong = |e: String| format!("{}:{e}", file.display());
-    let options =
-        ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
-    let kind: Kind = options.from_str(design).map_err(|e| wrong(e.to_string()))?;
-    if kind.body.is_some() {
+    let kind = Kind::of(design).map_err(wrong)?;
+    if let Some(jointed) = kind.jointed() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
-        let hands = match (&kind.hands, settings.hands) {
-            (_, false) => None,
-            (Some(hands), true) if kind.omni.is_none() && kind.gait.is_none() && !design.bolted => {
-                Some(hands)
-            }
-            _ => return Err(format!("{}: this robot has no `hands`", file.display())),
+        let loading = Loading {
+            file,
+            kind: &kind,
+            design: &design,
+            settings,
+            bodies,
+            catalog: &catalog,
+            body,
         };
-        let extras = file.with_extension("");
-        if let Some(omni) = kind.omni {
-            let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras, body)?;
-            return Ok(Machine::Kiwi(Box::new(build), Box::new(kiwi)));
+        let machine = (jointed.load)(&loading)?;
+        if settings.hands && machine.hands().is_empty() {
+            return Err(format!("{}: this robot has no `hands`", file.display()));
         }
-        if let Some(gait) = kind.gait {
-            let (build, duck) = duck::load(&design, &gait, bodies, &catalog, &extras, body)?;
-            return Ok(Machine::Duck(Box::new(build), Box::new(duck)));
-        }
-        if design.bolted {
-            let (build, arm) = arm::load(&design, bodies, &catalog, &extras, body)?;
-            return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
-        }
-        let mut design = design;
-        design.bolted = settings.rig.is_some();
-        let (build, mut walker) = walker::load(&design, bodies, &catalog, &extras, hands, body)?;
-        if settings.clean {
-            walker.on_flat_floors();
-            walker.with_arms_at_peak();
-        }
-        return Ok(Machine::Legs(Box::new(build), Box::new(walker)));
+        return Ok(machine);
     }
     let design = RobotDesign::from_ron(design).map_err(wrong)?;
     let build = build_robot(&design, &catalog).map_err(|r| r.to_string())?;
-    let wheeled = Wheeled::new(&build, settings.max_steer)?;
-    Ok(Machine::Wheels(Box::new(build), Box::new(wheeled)))
+    let program = Wheeled::new(&build, settings.max_steer)?;
+    Ok(Arc::new(Robot { build, program }))
 }
 
 /// The running episode in a simulated world.
@@ -519,7 +342,7 @@ fn sample_scene(
     roughness: Option<f32>,
     rng: &mut ChaCha8Rng,
 ) -> Result<Scene, String> {
-    if let Machine::Arm(_, arm) = &config.machine {
+    if let Some(arm) = config.machine.arm().filter(|_| config.machine.at_table()) {
         let table = Table::sample(&config.world, config.thing.as_ref(), arm.rest_m(), rng);
         let empty = ArenaConfig {
             obstacle_count: 0,
@@ -574,7 +397,7 @@ fn sample_scene(
             chores: None,
         });
     };
-    if config.machine.kiwi().is_some() && config.world.thing.is_some() {
+    if config.machine.carries_arm() && config.world.thing.is_some() {
         return sample_errand(config, furnished, rng);
     }
     if config.world.clean {
@@ -803,30 +626,9 @@ pub fn start(
     let pose = Transform::from_xyz(start.x, start_y, start.y)
         .with_rotation(Quat::from_rotation_y(heading));
     let pose = table.as_ref().map_or(pose, |t| t.base);
-    let fall = match &config.machine {
-        Machine::Legs(build, walker) if config.world.fallen => {
-            // A random posture can put a hand into the robot's legs or below the floor, which MuJoCo then pushes
-            // out with hundreds of newtons before it has even fallen.
-            let hands: Vec<&str> = walker
-                .hands
-                .iter()
-                .flat_map(|h| h.pads.iter().map(|p| p.0.as_str()))
-                .collect();
-            let mut fall = Fall::random(config.place, walker, start, &mut rng);
-            for _ in 0..FALL_TRIES {
-                if hands.is_empty() || !build.overlaps(&fall.posture, &hands) {
-                    break;
-                }
-                fall = Fall::random(config.place, walker, start, &mut rng);
-            }
-            let low = build.lowest(&fall.posture);
-            if low < FALL_CLEAR_M {
-                fall.posture.trunk.translation.y += FALL_CLEAR_M - low;
-            }
-            Some(fall)
-        }
-        _ => None,
-    };
+    let fall = config.world.fallen;
+    let fall = fall.then(|| config.machine.fall(config.place, start, &mut rng));
+    let fall = fall.flatten();
     let mut arena = arena;
     if let (Some(arena), Some(fall)) = (&mut arena, &fall) {
         let stairs = fall.stairs.iter().flat_map(Stairs::blocks);
@@ -879,10 +681,9 @@ pub fn start(
     // In a rig the trunk is bolted where it would stand.
     let rig = config.world.rig.as_ref().map(|_| Posture {
         trunk: pose * Transform::from_xyz(0.0, crate::clean::RIG_TRUNK_M, 0.0),
-        angles_rad: match &config.machine {
-            Machine::Legs(build, _) => build.design.joints.iter().map(|j| j.start_rad).collect(),
-            _ => Vec::new(),
-        },
+        angles_rad: config.machine.jointed().map_or_else(Vec::new, |build| {
+            build.design.joints.iter().map(|j| j.start_rad).collect()
+        }),
     });
     let robot = config.machine.spawn(
         &mut commands,
@@ -967,11 +768,7 @@ pub fn start(
         .expect("robot has a circuit");
     let rate_hz = TIMESTEP_HZ as f32 / config.updates_per_action as f32;
     let picture_hz = config.world.picture_hz.unwrap_or(rate_hz);
-    let macs = match &config.machine {
-        Machine::Wheels(..) | Machine::Arm(..) | Machine::Kiwi(..) => config.world.macs,
-        Machine::Legs(_, walker) => walker.macs(),
-        Machine::Duck(_, duck) => duck.macs(),
-    };
+    let macs = config.machine.macs().unwrap_or(config.world.macs);
     circuit.vary(config.world.spread, built);
     circuit.health.set_wear(kept.unwrap_or(drawn));
     circuit.set_workload(Workload::macs(macs));
@@ -1111,20 +908,10 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
     }
     if let Some(mut circuit) = world.get_mut::<Circuit>(episode.robot) {
         notice_picture(&mut circuit, &mut episode, config);
-        if let Some(base) = config.machine.wheel_base() {
-            let dt = 1.0 / TIMESTEP_HZ as f32;
-            let imu = config.layout.imu;
-            episode.odometry.update(&circuit, base, imu, dt);
-        }
-        if let Some(kiwi) = config.machine.kiwi() {
-            let counts = |i: usize| {
-                let drive = config.layout.wheel_drives[i];
-                circuit.state.encoder_counts.get(&drive).copied()
-            };
-            if let (Some(a), Some(b), Some(c)) = (counts(0), counts(1), counts(2)) {
-                kiwi.track(&mut episode.odometry, [a, b, c]);
-            }
-        }
+        let layout = &config.layout;
+        config
+            .machine
+            .reckon(&mut episode.odometry, &circuit, layout);
     }
     world.insert_resource(episode);
 }
@@ -1233,10 +1020,6 @@ impl HeadlessSim {
 /// A robot with joints, in MuJoCo's XML format: one with legs alone on its floor, an arm with its table
 /// and what lies on it.
 pub fn export(config: &EpisodeConfig) -> Result<String, String> {
-    let robot = &config.machine;
-    if matches!(robot, Machine::Wheels(..) | Machine::Kiwi(..)) {
-        return Err("only robots with legs and arms on a table can be exported".into());
-    }
     let mut app = headless_app(0);
     app.finish();
     app.cleanup();
@@ -1247,31 +1030,11 @@ pub fn export(config: &EpisodeConfig) -> Result<String, String> {
     };
     let layout = ArenaLayout::generate(0, &arena)?;
     layout.spawn_lit(&mut world.commands(), &arena, None);
-    let mut commands = world.commands();
-    let (robot, thing) = match &config.machine {
-        Machine::Legs(_, walker) => {
-            let program = (**walker).clone();
-            let robot = spawn_jointed(&mut commands, &walker.plain, Transform::IDENTITY, program);
-            (robot, None)
-        }
-        Machine::Duck(_, duck) => {
-            let program = (**duck).clone();
-            let robot = spawn_jointed(&mut commands, &duck.plain, Transform::IDENTITY, program);
-            (robot, None)
-        }
-        machine => {
-            let mut rng = ChaCha8Rng::seed_from_u64(0);
-            let arm = machine.arm().expect("not on wheels");
-            let table = Table::sample(&config.world, config.thing.as_ref(), arm.rest_m(), &mut rng);
-            let wood = config.arena.obstacle_material.as_ref();
-            let thing = table.spawn(&mut commands, wood.expect("set in SimConfig"));
-            let computer = &config.layout.computer_name;
-            (
-                machine.spawn(&mut commands, table.base, None, computer),
-                thing,
-            )
-        }
-    };
+    let spawned = config
+        .machine
+        .spawn_for_practice(&mut world.commands(), config);
+    let (robot, thing) =
+        spawned.ok_or("only robots with legs and arms on a table can be exported")?;
     world.flush();
     let mut text = export_mjcf(world)?;
     for tree in [Some(robot), thing].into_iter().flatten() {

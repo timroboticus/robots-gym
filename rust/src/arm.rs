@@ -8,9 +8,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 
+use crate::body::{joint_limits, own_body, with_meshes};
+use crate::config::Settings;
+use crate::episode::{EpisodeConfig, Looking};
 use crate::look::{Eye, Seen};
-use crate::walker::{joint_limits, load_meshes, without_looks};
+use crate::machine::{JointedKind, Machine, OwnBody, Robot};
+use crate::table::Table;
 
 pub const RATE_HZ: f32 = 50.0;
 
@@ -86,31 +94,6 @@ pub fn load(
     )?;
     arm.eye = Eye::new(design, &body, &build.netlist);
     Ok((build, arm))
-}
-
-/// The text `given`, or else the body in `folder`.
-pub fn own_body(folder: &Path, given: Option<&str>) -> Result<Link, String> {
-    match given {
-        Some(text) => Link::from_ron(text).map_err(|e| format!("the body: {e}")),
-        None => read_body(folder),
-    }
-}
-
-pub fn read_body(folder: &Path) -> Result<Link, String> {
-    let file = folder.join("body.ron");
-    let wrong = |e: String| format!("{}: {e}", file.display());
-    let body = std::fs::read_to_string(&file).map_err(|e| wrong(e.to_string()))?;
-    Link::from_ron(&body).map_err(wrong)
-}
-
-/// Without its looks, if they aren't all there.
-pub fn with_meshes(body: Link, folder: &Path) -> (Link, Meshes) {
-    let read = |name: &str| std::fs::read(folder.join(name)).map_err(|e| e.to_string());
-    let mut meshes = Meshes::new();
-    if load_meshes(&body, &read, &mut meshes).is_err() {
-        return (without_looks(body), meshes);
-    }
-    (body, meshes)
 }
 
 /// `body` starts with the link whose frame the arm works in.
@@ -387,5 +370,97 @@ impl Program for Arm {
             }
         }
         command
+    }
+}
+
+/// A robot whose design is `bolted` to its place.
+pub const KIND: JointedKind = JointedKind {
+    claims: |kind| kind.bolted,
+    own_body: |_, name, extras, bodies| OwnBody::beside(name, extras, bodies),
+    load: |file| {
+        let extras = file.extras();
+        let (build, program) = load(file.design, file.bodies, file.catalog, &extras, file.body)?;
+        Ok(Arc::new(Robot { build, program }))
+    },
+};
+
+impl Machine for Robot<JointedBuild, Arm> {
+    fn netlist(&self) -> &Netlist {
+        &self.build.netlist
+    }
+
+    fn report(&self) -> &Report {
+        &self.build.report
+    }
+
+    fn action_size(&self) -> usize {
+        self.program.action_size()
+    }
+
+    fn command(&self, action: &[f32]) -> PolicyCommand {
+        self.program.command(action)
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        at: Transform,
+        _posture: Option<&Posture>,
+        _computer: &str,
+    ) -> Entity {
+        let (arm, sight) = self.program.launch();
+        let robot = spawn_jointed(commands, &self.build, at, arm);
+        commands.entity(robot).insert(Looking(sight));
+        robot
+    }
+
+    fn chase_camera(&self) -> (f32, f32) {
+        (0.75, 0.55)
+    }
+
+    fn jointed(&self) -> Option<&JointedBuild> {
+        Some(&self.build)
+    }
+
+    fn rest_action(&self) -> Option<Vec<f32>> {
+        Some(self.program.rest_action())
+    }
+
+    fn arm(&self) -> Option<&Arm> {
+        Some(&self.program)
+    }
+
+    fn at_table(&self) -> bool {
+        true
+    }
+
+    fn practice_build(&self) -> Option<&JointedBuild> {
+        Some(&self.build)
+    }
+
+    fn spawn_for_practice(
+        &self,
+        commands: &mut Commands,
+        config: &EpisodeConfig,
+    ) -> Option<(Entity, Option<Entity>)> {
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let rest_m = self.program.rest_m();
+        let table = Table::sample(&config.world, config.thing.as_ref(), rest_m, &mut rng);
+        let wood = config.arena.obstacle_material.as_ref();
+        let thing = table.spawn(commands, wood.expect("set in SimConfig"));
+        let computer = &config.layout.computer_name;
+        Some((self.spawn(commands, table.base, None, computer), thing))
+    }
+
+    fn describe(&self, robot: &Bound<PyDict>, world: &Settings) -> PyResult<()> {
+        let hand = self.program.hand();
+        let row = PyDict::new(robot.py());
+        row.set_item("link", &hand.link)?;
+        row.set_item("at_m", hand.at_m.to_array())?;
+        row.set_item("points", hand.points.to_array())?;
+        row.set_item("across", hand.across.to_array())?;
+        row.set_item("fingers", hand.fingers.to_vec())?;
+        robot.set_item("hand", row)?;
+        robot.set_item("reach_m", world.reach_m)
     }
 }

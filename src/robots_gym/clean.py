@@ -25,7 +25,6 @@ from robots_gym.tasks import Kind, Relation, RoomView, Task, candidates, phrase
 from robots_gym.vocabulary import WORDS, Vocabulary
 
 RIGHT, LEFT = 1, 0
-DEBUG = False
 TURN_WEIGHT = 0.01
 """How much the way the fingers point counts against where the hand is, in its kinematics."""
 MARGIN_RAD = 0.2
@@ -1251,11 +1250,6 @@ class CleanRule:
                 break
             if np.max(np.abs(self._arm_now(side) - q)) < 0.025 and self.time_s - arrived > 0.3:
                 break
-        if DEBUG:
-            print(
-                f"reach {side} to {np.round(at, 3)}",
-                f"got {np.round(self._grip_world(side), 3)} off {best:.3f}",
-            )
         return best <= near
 
     def _raise(self, side: int, at: Array, step: bool = True) -> Generator[Array, None, bool]:

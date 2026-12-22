@@ -7,9 +7,17 @@ An arm comes with its table and a block on it.
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from robots_gym.config import HUMANOID, ROBOTS, WorldConfig
+
+PART_NAMES = re.compile(
+    r'"[^"\n]*(shape \d+|_ankle|_knee|hip_|_shoulder_|_elbow_|_palm|_jaw\b|'
+    r'(arm|leg|hand|knee)_(left|right|\{)|head_(pan|tilt))[^"\n]*"'
+)
+"""Quoted names of the parts of the robots here. Code that works for every robot finds parts by
+their roles (ADR 0035), so its tests can require that nothing in it matches."""
 
 
 def main() -> None:

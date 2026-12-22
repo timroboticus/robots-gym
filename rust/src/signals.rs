@@ -11,7 +11,7 @@ use pyo3::types::PyDict;
 use std::sync::atomic::Ordering;
 
 use crate::arm::{Arm, Grip};
-use crate::episode::{Doing, Episode, EpisodeConfig, Looking, Machine, heading_of, unusable};
+use crate::episode::{Doing, Episode, EpisodeConfig, Looking, heading_of, unusable};
 use crate::look::{self, Seen};
 use crate::walker::{DEPTH_PIXELS, HandJoint, smaller};
 
@@ -62,10 +62,10 @@ impl Robot<'_> {
     /// Where the thing is, in the frame of the arm's base.
     fn thing(&self) -> Option<Transform> {
         let thing = *self.world.get::<Transform>(self.episode.thing?)?;
-        let base = match self.config.machine.kiwi() {
-            Some(kiwi) => {
+        let base = match self.config.machine.arm_base() {
+            Some((link, _)) => {
                 let bodies = &self.world.get::<TreeBodies>(self.episode.robot)?.0;
-                *self.world.get::<Transform>(*bodies.get(&kiwi.arm_base)?)?
+                *self.world.get::<Transform>(*bodies.get(link)?)?
             }
             None => self.episode.table.as_ref()?.base,
         };
@@ -350,7 +350,7 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     // On legs: 0 walks, 1 has fallen, 2 gets up, 3 climbs.
     (
         "mode",
-        |config| usize::from(matches!(config.machine, Machine::Legs(..))),
+        |config| usize::from(config.machine.gets_up()),
         |r, out| {
             if let Some(out) = out.first_mut() {
                 let doing = r.world.get::<Doing>(r.episode.robot);
@@ -469,16 +469,10 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     // Of a humanoid: the middle of each sole, left then right, in the frame of `true_position`.
     (
         "true_feet_m",
-        |config| match &config.machine {
-            Machine::Legs(_, walker) => 3 * walker.soles.len(),
-            _ => 0,
-        },
+        |config| 3 * config.machine.soles().len(),
         |r, out| {
-            let Machine::Legs(_, walker) = &r.config.machine else {
-                return;
-            };
             let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
-            for (out, (link, at)) in out.chunks_mut(3).zip(&walker.soles) {
+            for (out, (link, at)) in out.chunks_mut(3).zip(r.config.machine.soles()) {
                 let place = bodies
                     .and_then(|b| b.get(link))
                     .and_then(|link| r.world.get::<Transform>(*link))
@@ -491,19 +485,14 @@ const SIGNALS: &[(&str, Width, Write)] = &[
     // Of a humanoid: where its camera looks, a unit vector in the frame of `true_position`.
     (
         "true_view",
-        |config| match &config.machine {
-            Machine::Legs(..) => 3,
-            _ => 0,
-        },
+        |config| if config.machine.turns_head() { 3 } else { 0 },
         |r, out| {
             if out.is_empty() {
                 return;
             }
-            let camera = match &r.config.machine {
-                Machine::Legs(build, _) => build.design.roles.head.as_ref(),
-                _ => None,
-            }
-            .and_then(|h| h.camera.as_ref());
+            let build = r.config.machine.jointed();
+            let head = build.and_then(|b| b.design.roles.head.as_ref());
+            let camera = head.and_then(|h| h.camera.as_ref());
             let bodies = r.world.get::<TreeBodies>(r.episode.robot).map(|b| &b.0);
             let head = bodies
                 .zip(camera)

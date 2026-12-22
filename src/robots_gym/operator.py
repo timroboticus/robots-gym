@@ -11,7 +11,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 
-from robots_gym.language import Dialogue, Reply, Said, _ing
+from robots_gym.language import Dialogue, Reply, Said
+from robots_gym.language.words import _ing
 from robots_gym.tasks import (
     HAND,
     MOVE,

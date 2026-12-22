@@ -11,7 +11,7 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::arm::{Arm, Grip};
 use crate::course::ARENA_M;
-use crate::episode::{EpisodeConfig, Furnished, Machine, RobotLayout, export, load_robot};
+use crate::episode::{EpisodeConfig, Furnished, RobotLayout, export, load_robot};
 use crate::places::Place;
 use crate::signals;
 use crate::table::{BLOCK, Thing};
@@ -250,8 +250,8 @@ impl SimConfig {
     /// Where the base of an arm is on the robot that carries it. `None` for other robots.
     #[getter]
     fn arm_base_m(&self) -> Option<[f32; 3]> {
-        let kiwi = self.inner.machine.kiwi();
-        kiwi.map(|k| k.arm_base_m().to_array())
+        let base = self.inner.machine.arm_base();
+        base.map(|(_, at_m)| at_m.to_array())
     }
 
     /// Width, height and depth of the `thing`, which the robot doesn't know. `None` without one.
@@ -301,7 +301,7 @@ impl SimConfig {
     /// spans them.
     #[getter]
     fn hand_limits_rad(&self) -> Vec<(f32, f32)> {
-        self.humanoid_arms()
+        self.hand_arms()
             .iter()
             .flat_map(|a| a.limits_rad())
             .collect()
@@ -310,7 +310,7 @@ impl SimConfig {
     /// Of the humanoid with hands, its arms at these ten angles (left first): for each hand, where the middle between
     /// its pads is, where the fingers point and the way the moving jaw closes, in the frame of the trunk (`base`).
     fn hand_grip(&self, angles_rad: Vec<f32>) -> PyResult<[[[f32; 3]; 3]; 2]> {
-        let arms = self.humanoid_arms();
+        let arms = self.hand_arms();
         if arms.len() != 2 || angles_rad.len() != 10 {
             return Err(PyValueError::new_err(
                 "needs the humanoid with hands, and ten angles",
@@ -346,12 +346,7 @@ impl SimConfig {
             return Err(PyValueError::new_err(message));
         }
         let mjcf = export(inner).map_err(PyValueError::new_err)?;
-        let build = match &inner.machine {
-            Machine::Legs(_, walker) => &walker.plain,
-            Machine::Duck(_, duck) => &duck.plain,
-            Machine::Arm(build, _) => &**build,
-            Machine::Wheels(..) | Machine::Kiwi(..) => unreachable!("not exported"),
-        };
+        let build = inner.machine.practice_build().expect("exported");
         let mut joints = Vec::new();
         for joint in &build.design.joints {
             let (motor, gear_efficiency) = build.motor(joint);
@@ -380,36 +375,7 @@ impl SimConfig {
         robot.set_item("joints", joints)?;
         robot.set_item("roles", roles(py, build)?)?;
         robot.set_item("spread", spread(py, build)?)?;
-        match &inner.machine {
-            Machine::Legs(_, walker) => {
-                robot.set_item("walking", walker.walking.to_string_lossy())?;
-            }
-            Machine::Duck(_, duck) => {
-                let gait = &duck.gait;
-                let row = PyDict::new(py);
-                for (key, value) in [
-                    ("fastest_mps", gait.fastest_mps),
-                    ("fastest_aside_mps", gait.fastest_aside_mps),
-                    ("fastest_rad_s", gait.fastest_rad_s),
-                    ("rhythm_hz", gait.rhythm_hz),
-                ] {
-                    row.set_item(key, value.to_string().parse::<f64>()?)?;
-                }
-                row.set_item("legs", gait.legs)?;
-                robot.set_item("gait", row)?;
-            }
-            machine => {
-                let hand = machine.arm().expect("is one").hand();
-                let row = PyDict::new(py);
-                row.set_item("link", &hand.link)?;
-                row.set_item("at_m", hand.at_m.to_array())?;
-                row.set_item("points", hand.points.to_array())?;
-                row.set_item("across", hand.across.to_array())?;
-                row.set_item("fingers", hand.fingers.to_vec())?;
-                robot.set_item("hand", row)?;
-                robot.set_item("reach_m", inner.world.reach_m)?;
-            }
-        }
+        inner.machine.describe(&robot, &inner.world)?;
         Ok(robot)
     }
 
@@ -448,10 +414,10 @@ impl SimConfig {
     /// Of the humanoid with hands: where each part of the action begins. `None` for other robots.
     #[getter]
     fn action_at(&self) -> Option<std::collections::BTreeMap<&'static str, usize>> {
-        match &self.inner.machine {
-            Machine::Legs(_, walker) => walker.action_at().map(std::collections::BTreeMap::from),
-            _ => None,
-        }
+        self.inner
+            .machine
+            .action_at()
+            .map(std::collections::BTreeMap::from)
     }
 }
 
@@ -478,7 +444,7 @@ pub(crate) fn configure(
         world.picture_px = None;
     }
     let catalog = parts::catalog();
-    let layout = RobotLayout::new(&machine).map_err(PyValueError::new_err)?;
+    let layout = RobotLayout::new(&*machine).map_err(PyValueError::new_err)?;
     world.check_health(&layout).map_err(PyValueError::new_err)?;
     let layout = RobotLayout {
         wrist_camera: layout.wrist_camera.filter(|_| world.picture_px.is_some()),
@@ -496,7 +462,7 @@ pub(crate) fn configure(
         let message = format!("`picture_hz` must be above 0 and at most {control_hz}");
         return Err(PyValueError::new_err(message));
     }
-    if machine.kiwi().is_some() {
+    if machine.carries_arm() {
         let problem = if world.course || world.fallen || world.stairs_m.is_some() {
             Some("`course`, `fallen` and `stairs_m` are for robots with legs".to_string())
         } else if world.thing.is_some() && !world.furnished {
@@ -523,8 +489,8 @@ pub(crate) fn configure(
         if let Some(problem) = problem {
             return Err(PyValueError::new_err(problem));
         }
-    } else if matches!(machine, Machine::Duck(..)) && (world.course || world.fallen) {
-        let message = "`course` and `fallen` are for the humanoid";
+    } else if !machine.gets_up() && (world.course || world.fallen) {
+        let message = "`course` and `fallen` are for robots that get up, such as the humanoid";
         return Err(PyValueError::new_err(message));
     } else if world.thing.is_some() {
         return Err(PyValueError::new_err("`thing` is for robot arms"));
@@ -542,8 +508,10 @@ pub(crate) fn configure(
     {
         return Err(PyValueError::new_err("`terrain` is a range within 0 to 1"));
     }
-    if world.clean && (!world.hands || !world.furnished || world.course || world.fallen) {
-        let message = "`clean` needs the humanoid with `hands=True` in a `furnished` room, without `course` or `fallen`";
+    if world.clean
+        && (machine.hands().is_empty() || !world.furnished || world.course || world.fallen)
+    {
+        let message = "`clean` needs a robot with `hands=True`, such as the humanoid, in a `furnished` room, without `course` or `fallen`";
         return Err(PyValueError::new_err(message));
     }
     if world.rig.is_some() && (!world.clean || world.room_type.is_some()) {
@@ -574,9 +542,7 @@ pub(crate) fn configure(
         return Err(PyValueError::new_err("`mess` is 0 to 3"));
     }
     if world.course {
-        let problem = if matches!(machine, Machine::Wheels(..)) {
-            Some("`course` is for robots with legs".to_string())
-        } else if world.stairs_m.is_some() || world.fallen {
+        let problem = if world.stairs_m.is_some() || world.fallen {
             Some("`course` goes neither with `stairs_m` nor with `fallen`".to_string())
         } else if objects.is_none() && world.arena_size_m < ARENA_M {
             Some(format!("a course needs an arena of at least {ARENA_M} m"))
@@ -792,11 +758,8 @@ fn roles<'py>(
 }
 
 impl SimConfig {
-    fn humanoid_arms(&self) -> &[Arm] {
-        match &self.inner.machine {
-            Machine::Legs(_, walker) => &walker.arms,
-            _ => &[],
-        }
+    fn hand_arms(&self) -> &[Arm] {
+        self.inner.machine.hand_arms()
     }
 
     /// The arm, if it has as many joints as there are `numbers`.

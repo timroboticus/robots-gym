@@ -34,7 +34,8 @@ def ahead_of(angle: float) -> Array:
     return np.array([-math.sin(angle), -math.cos(angle)])
 
 
-def wrap(angle: float) -> float:
+def wrap[T: (float, Array)](angle: T) -> T:
+    """`angle` in radians, from -π to π. Arrays keep their dtype."""
     return (angle + math.pi) % (2 * math.pi) - math.pi
 
 

@@ -60,9 +60,12 @@ Everything other modules and users may rely on. If it's not listed here, it's in
 
 ### `WorldConfig`
 The robot (a framework design file, default `ROVER_PI`), `parts_dirs` with your own parts,
-`control_hz`, arena and goal settings, ambient temperature and battery charge ranges, and `macs`:
-the multiply-accumulates of one policy inference, which set the onboard computer's delay, power
-draw and heat. For robots with a camera: `picture_px` (width, height), `lighting` (kinds of light to
+`control_hz`, and `macs`: the multiply-accumulates of one policy inference, which set the onboard computer's delay,
+power draw and heat. `max_steer` (0.3) is the wheel command at full steer; above about 0.3 the rover spins faster than
+its tires hold. The arena is `arena_size_m` (4) across with `obstacles` (10) boxes of `obstacle_size_m` (0.1 to 0.4)
+kept `spawn_clearance_m` (0.4) from the start; the goal lies `goal_distance_m` (1 to 2.5) away and
+`goal_clearance_m` (0.25) from walls and obstacles. `ambient_c` (15 to 35 °C) and `battery_soc` (0.4 to 1) are drawn per
+episode. For robots with a camera: `picture_px` (width, height), `lighting` (kinds of light to
 draw from, out of `LIGHTING`; all of them by default), `floor` (`"vinyl-floor"` reflects lamps) and
 `marker` (a red post at the goal).
 
@@ -100,8 +103,9 @@ it right after `reset()` to check a generator. Fixed shapes are named `static/<n
 `static/wall/4294967301`. `go-task worlds:audit` in the root asks it of every kind of world with every robot.
 
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
-for every action. `fallen=True` drops a
-robot with legs, so that it starts lying somehow; never in the floor, and with its grippers outside the rest of it. The episode starts once it has landed (every body slower than 0.15 m/s for 0.1 s, at most 2 s), before its firmware begins to get up. `fallen_where` says what is around it then: `open` (nothing),
+for every action. `fine_depth=True` lets the humanoid see small things on the floor when it goes to a place, as it
+always does on a course; it takes three times as long to simulate. `fallen=True` drops a
+robot that gets up again (the humanoid; others are refused), so that it starts lying somehow; never in the floor, and with its grippers outside the rest of it. The episode starts once it has landed (every body slower than 0.15 m/s for 0.1 s, at most 2 s), before its firmware begins to get up. `fallen_where` says what is around it then: `open` (nothing),
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
 at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.
@@ -160,6 +164,9 @@ seeds it always drew).
 `humanoid-course`, `rover-goal`, `arm-pick` and `lekiwi-fetch`. `episode_seeds` are its first `count` test seeds from
 `base`, `seeds(n)` the first `n`, `reset_options()` `{"episode_seeds": [...]}` for `reset`, and `at(level)` the same
 seeds in a harder world. Each scenario has seeds of its own.
+
+`likely_range(hits, total)` is where a share likely is, 95 % sure (Wilson's interval), for exams of a few hundred
+worlds: 17 of 20 gives 0.64 to 0.95.
 
 `examples/worlds_report.py [SCENARIO...] [--worlds 20] [--level 0] [--check]` prints each scenario's settings and text
 histograms of what was drawn: the way to the goal, wind, light, battery and, in rooms from recipes, the objects.
@@ -362,6 +369,8 @@ folder that is.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
+  `robots_gym.practice.PART_NAMES` matches quoted names of the parts of the robots here, for a test that code finds
+  parts by roles only.
 - `SimConfig.CONTRACT` is what the programs here and the practices that train their networks must agree on (ADR 0049
   in the root), for the `humanoid` and the `duck` (a small robot on legs), as `rust/src/contract.rs` has it: the
   networks' `rate_hz` and `frames`; `action_rad` (walking and climbing) and `getup_rad` (getting up, kneeling,
@@ -539,7 +548,7 @@ it. No language model: a vocabulary, a small grammar and keyword rules, so the s
   room)` is whether a room is as a resolved task wants it.
 - `robots_gym.chat.Typed()` is an operator who types, on a thread so that a window keeps running;
   `python -m robots_gym.chat` talks to the stub robot in the terminal.
-- `examples/clean.py --operator script|human` runs either, in the terminal or with `--view` beside the viewer, which
+- `examples/clean.py --operator script|human` runs either with the stub robot, in the terminal or with `--view` beside the viewer, which
   shows what was said, the task and the robot's last reply.
 - In 3000 exams the stub robot understood every sentence of the script, and a list of sentences that it never says is
   in `tests/test_language.py`. Not understood yet: "the second drawer", "the big one", times ("in five minutes") and
@@ -575,7 +584,7 @@ repository). It is a first version: most tasks end in a report of what it can't 
   clothes, wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
 - `robots_gym.reach`: `Arms(config)` with `grip(angles)` and `solve(side, at, points, across)` (the arms'
   kinematics, from `SimConfig.hand_grip` and `hand_limits_rad`), and `Floor(true_room["free"])` with
-  `path(start, goal, radius)`.
+  `path(start, goal, radius)`, and `wrap(angle)`, an angle in radians brought to -π to π (floats or arrays).
 - `Cleaning(operator=None, seed=0)` is a task and policy at once for `view`: the operator (scripted by default)
   talks whenever the robot is free, and the caption shows it. `clean_room(world, seed)` does the same without a
   window and returns an `Outcome` with the score, records, whether it fell and what it was doing then
@@ -643,6 +652,9 @@ uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.9.0"
 go-task sync    # install dependencies and build the extension
 go-task check   # Rust and Python: format, lint, types, tests
 ```
+
+`SO101`, `LEKIWI` and `OPEN_DUCK_MINI` come from framework (`framework::robots`): building the extension writes
+them into `src/robots_gym/robots/`, with a `.gitignore` that names them, so they are never committed here.
 
 ## License
 
