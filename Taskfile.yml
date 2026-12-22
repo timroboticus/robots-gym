@@ -25,15 +25,38 @@ tasks:
   check:
     desc: The git hooks on every file (format, lint, types), then the tests
     cmds:
-      - uv sync --locked --inexact
+      - task: lint
+      - task: test:rust
+      - task: test:python
+
+  # The hooks need the tools of the environment, not the extension, which takes long to build.
+  lint:
+    desc: The git hooks on every file (format, lint, types)
+    cmds:
+      - uv sync --locked --inexact --no-install-project
       - pre-commit run --all-files --config "${ROBOTS_HOOKS:?run this in the devcontainer}"
+
+  test:rust:
+    desc: The Rust tests
+    cmds:
       - cd rust && cargo test --locked
+
+  test:python:
+    desc: The Python tests, on the extension built from this checkout
+    cmds:
+      - uv sync --locked --inexact
       - uv run --no-sync pytest -q
 
   audit:
     desc: "Build every kind of world with every robot; overlaps must be 0 (SEEDS=100; needs $ROBOTS_OBJECTS and $ROBOTS_BODIES)"
     cmds:
+      - uv sync --locked --inexact
       - uv run --no-sync python examples/worlds_audit.py --seeds {{.SEEDS | default 100}}
+
+  wheel:
+    desc: Build the wheel into dist/, which CI keeps for the release
+    cmds:
+      - uv build --wheel
 
   fmt:
     desc: Format and autofix

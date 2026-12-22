@@ -10,9 +10,8 @@ permissions:
 
 jobs:
   check:
-    uses: timroboticus/robots/.github/workflows/python-module.yml@v0.1.3
+    uses: timroboticus/robots/.github/workflows/module.yml@v0.1.3
     with:
       rust: rust
       assets: true
-      tasks: check audit SEEDS=5
-      wheel: true
+      tasks: '["lint", "test:rust", "test:python", "audit SEEDS=5 wheel"]'
