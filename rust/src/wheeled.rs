@@ -6,6 +6,9 @@ use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
 
+use crate::episode::RobotLayout;
+use crate::machine::{Machine, Robot};
+
 /// Command channels that a policy's actions fill, in order. The last one only exists on robots with a
 /// headlight.
 const ACTIONS: [usize; 3] = [THROTTLE, STEER, HEADLIGHT];
@@ -46,6 +49,51 @@ impl Wheeled {
             max_steer: self.max_steer,
             headlight: self.headlight.clone(),
         }
+    }
+}
+
+impl Machine for Robot<RobotBuild, Wheeled> {
+    fn netlist(&self) -> &Netlist {
+        &self.build.netlist
+    }
+
+    fn report(&self) -> &Report {
+        &self.build.report
+    }
+
+    fn action_size(&self) -> usize {
+        self.program.actions().len()
+    }
+
+    fn command(&self, action: &[f32]) -> PolicyCommand {
+        let mut command = PolicyCommand::default();
+        for (&channel, value) in self.program.actions().iter().zip(action) {
+            command[channel] = *value;
+        }
+        command
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        at: Transform,
+        _posture: Option<&Posture>,
+        computer: &str,
+    ) -> Entity {
+        spawn_robot(commands, &self.build, at, self.program.firmware(computer))
+    }
+
+    fn chase_camera(&self) -> (f32, f32) {
+        (0.9, 0.6)
+    }
+
+    fn wheel_base(&self) -> Option<&WheelBase> {
+        Some(&self.program.base)
+    }
+
+    fn reckon(&self, odometry: &mut Odometry, circuit: &Circuit, layout: &RobotLayout) {
+        let dt = 1.0 / TIMESTEP_HZ as f32;
+        odometry.update(circuit, &self.program.base, layout.imu, dt);
     }
 }
 

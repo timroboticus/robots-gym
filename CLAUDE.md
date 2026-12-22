@@ -24,4 +24,7 @@ This module follows the root `CLAUDE.md` (outside-in rule, conventions). Rules h
 - A new setting = a field of `WorldConfig` + one of the same name in `Settings` in
   `rust/src/config.rs` + the README.
 - Keep the `engine`, `framework`, `objects` and `parts` tags in `rust/Cargo.toml` matching each other.
-- What only one kind of robot does is in its own file: `wheeled.rs`, `walker.rs` (the humanoid), `duck.rs` (a small robot on legs), `arm.rs` (with `table.rs` and, for its camera, `look.rs`), `kiwi.rs` (an arm on wheels).
+- A kind of robot implements the `Machine` trait (`rust/src/machine.rs`, ADR 0050) in its own file: `wheeled.rs`,
+  `walker.rs` (the humanoid, with its parts in `walker/`), `duck.rs` (a small robot on legs), `arm.rs` (with `table.rs`
+  and, for its camera, `look.rs`), `kiwi.rs` (an arm on wheels). A new kind adds a file and an entry in
+  `machine::JOINTED`. Elsewhere, ask what a robot can do (`gets_up()`, `arm()`, `hands()`), never which kind it is.

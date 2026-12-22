@@ -8,7 +8,8 @@ use framework::variants::Variants;
 use pyo3::PyResult;
 
 use crate::config::Settings;
-use crate::episode::{EpisodeConfig, Kind};
+use crate::episode::EpisodeConfig;
+use crate::machine::{Kind, OwnBody};
 use crate::signals;
 
 /// Of the variant that an episode gets.
@@ -99,56 +100,35 @@ impl EpisodeConfig {
     }
 }
 
-/// Where the robot's own body is, as `load_robot` finds it.
+/// Where the robot's own body is, as its kind finds it.
 enum Own {
     Wheeled,
-    Jointed {
-        body: PathBuf,
-        looks: PathBuf,
-        /// A body on its first link, as `kiwi` puts it there: its folder and place.
-        carried: Option<(PathBuf, bevy::prelude::Vec3)>,
-    },
+    Jointed(OwnBody),
 }
 
 impl Own {
     fn find(file: &Path, design: &str, bodies: &Path) -> Result<Self, String> {
         let kind = Kind::of(design)?;
-        let Some(name) = kind.body else {
+        let (Some(jointed), Some(name)) = (kind.jointed(), &kind.body) else {
             return Ok(Self::Wheeled);
         };
         let extras = file.with_extension("");
-        let looks = bodies.join(&name);
-        if let Some(omni) = kind.omni {
-            let carried = extras.with_file_name(&omni.arm.body);
-            return Ok(Self::Jointed {
-                body: extras.join("body.ron"),
-                looks: bodies.join(&omni.arm.body),
-                carried: Some((carried, omni.arm.at_m)),
-            });
-        }
-        let body = if kind.gait.is_some() || kind.bolted {
-            extras.join("body.ron")
-        } else {
-            looks.join("body.ron")
-        };
-        Ok(Self::Jointed {
-            body,
-            looks,
-            carried: None,
-        })
+        Ok(Self::Jointed((jointed.own_body)(
+            &kind, name, &extras, bodies,
+        )))
     }
 
     fn body_text(&self) -> Result<Option<String>, String> {
         match self {
             Self::Wheeled => Ok(None),
-            Self::Jointed { body, .. } => std::fs::read_to_string(body)
+            Self::Jointed(OwnBody { body, .. }) => std::fs::read_to_string(body)
                 .map(Some)
                 .map_err(|e| format!("{}: {e}", body.display())),
         }
     }
 
     fn robot_file(&self, design: &str, body: Option<&str>) -> Result<RobotFile, String> {
-        let Self::Jointed { looks, carried, .. } = self else {
+        let Self::Jointed(OwnBody { looks, carried, .. }) = self else {
             let design = framework::prelude::RobotDesign::from_ron(design)?;
             return Ok(RobotFile::Wheeled(design));
         };

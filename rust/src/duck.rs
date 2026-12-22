@@ -5,12 +5,18 @@ use std::f32::consts::TAU;
 use std::path::Path;
 use std::sync::Arc;
 
+use bevy::prelude::{Commands, Entity, Transform};
 use engine::prelude::*;
 use framework::prelude::*;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use serde::Deserialize;
 
-use crate::arm::{own_body, with_meshes};
-use crate::walker::{Network, ahead_left_up, joint_limits, remember};
+use crate::body::{ahead_left_up, joint_limits, own_body, with_meshes};
+use crate::config::Settings;
+use crate::episode::EpisodeConfig;
+use crate::machine::{JointedKind, Machine, OwnBody, Robot};
+use crate::network::{Network, remember};
 
 /// How the network was trained: `duck.py` in the training module.
 pub const RATE_HZ: f32 = 50.0;
@@ -208,5 +214,93 @@ impl Program for Duck {
             *out = (leg.start + ACTION_RAD * *action).clamp(leg.ends.0, leg.ends.1);
         }
         command
+    }
+}
+
+/// A robot whose file has a `gait`.
+pub const KIND: JointedKind = JointedKind {
+    claims: |kind| kind.gait.is_some(),
+    own_body: |_, name, extras, bodies| OwnBody::beside(name, extras, bodies),
+    load: |file| {
+        let gait = file.kind.gait.as_ref().expect("claimed");
+        let extras = file.extras();
+        let (build, program) = load(
+            file.design,
+            gait,
+            file.bodies,
+            file.catalog,
+            &extras,
+            file.body,
+        )?;
+        Ok(Arc::new(Robot { build, program }))
+    },
+};
+
+impl Machine for Robot<JointedBuild, Duck> {
+    fn netlist(&self) -> &Netlist {
+        &self.build.netlist
+    }
+
+    fn report(&self) -> &Report {
+        &self.build.report
+    }
+
+    fn action_size(&self) -> usize {
+        Duck::ACTIONS
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        at: Transform,
+        _posture: Option<&Posture>,
+        _computer: &str,
+    ) -> Entity {
+        spawn_jointed(commands, &self.build, at, self.program.clone())
+    }
+
+    fn chase_camera(&self) -> (f32, f32) {
+        (0.8, 0.4)
+    }
+
+    fn jointed(&self) -> Option<&JointedBuild> {
+        Some(&self.build)
+    }
+
+    fn macs(&self) -> Option<f64> {
+        Some(self.program.macs())
+    }
+
+    fn walks(&self) -> bool {
+        true
+    }
+
+    fn practice_build(&self) -> Option<&JointedBuild> {
+        Some(&self.program.plain)
+    }
+
+    fn spawn_for_practice(
+        &self,
+        commands: &mut Commands,
+        _config: &EpisodeConfig,
+    ) -> Option<(Entity, Option<Entity>)> {
+        let program = self.program.clone();
+        let robot = spawn_jointed(commands, &self.program.plain, Transform::IDENTITY, program);
+        Some((robot, None))
+    }
+
+    fn describe(&self, robot: &Bound<PyDict>, _world: &Settings) -> PyResult<()> {
+        let gait = &self.program.gait;
+        let row = PyDict::new(robot.py());
+        for (key, value) in [
+            ("fastest_mps", gait.fastest_mps),
+            ("fastest_aside_mps", gait.fastest_aside_mps),
+            ("fastest_rad_s", gait.fastest_rad_s),
+            ("rhythm_hz", gait.rhythm_hz),
+        ] {
+            row.set_item(key, value.to_string().parse::<f64>()?)?;
+        }
+        row.set_item("legs", gait.legs)?;
+        robot.set_item("gait", row)
     }
 }
