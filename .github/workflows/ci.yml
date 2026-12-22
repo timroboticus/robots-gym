@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   check:
-    uses: timroboticus/robots/.github/workflows/python-module.yml@v0.1.0
+    uses: timroboticus/robots/.github/workflows/python-module.yml@v0.1.3
     with:
       rust: rust
       assets: true
