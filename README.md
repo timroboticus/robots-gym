@@ -36,6 +36,25 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   headlight a third one that switches it on above 0. `HUMANOID`, `OPEN_DUCK_MINI`, `SO101` and `LEKIWI` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
 
+### Recording and replaying episodes
+`robots_gym.record` saves episodes, of a scripted rule or a policy, to learn from them or to look at a failure again.
+
+- `Recorder(env, folder, signals=("true_position", "joint_angles_rad"), only=None)`: wraps a `RobotVectorEnv`, with the same
+  `reset`, `step` and `sim_config`, and writes each finished episode to `folder` as `<seed>.npz` (`<seed>-2.npz` if that exists). `signals`
+  names the signals to keep; pictures only if named. `only="success"` keeps only the episodes with that outcome. `saved`
+  lists the files. The environment gives the same bits with a recorder as without.
+- `Episode`: `world` (the settings by name), `task` (the name of its class), `seed`, `observations` (one more than actions:
+  the last is `final_obs`), `actions` (as the simulation got them, within −1 to 1), `rewards`, `signals` (after each
+  action), `outcome`, `replayable` and the `version` of robots-gym.
+- `load(folder)` gives every episode of a folder, `load_episode(file)` one, and `world_of(episode)` its `WorldConfig`.
+- `replay(episode, world=None, threads=1)`: runs the actions again on the same seed and returns the first step after which a
+  kept signal differs, or `None` if all are the same bit for bit. In another `world` it shows from where a changed setting
+  matters. Episodes that went on with a worn robot (`keep_wear`) are not `replayable`, since the wear is not in the seed.
+- `Replayed(episode)`: a policy for `view(Replayed(episode), world_of(episode), task, [episode.seed])`, to watch it.
+- `RobotVectorEnv.episode_seeds`: the seed of the episode that each simulation is in now.
+- A file is replayed bit for bit by the version of robots-gym that wrote it. Another may simulate differently.
+- `examples/record.py` records the arm's `PickRule` on 20 tables, replays the folder and shows one episode.
+
 ### `WorldConfig`
 The robot (a framework design file, default `ROVER_PI`), `parts_dirs` with your own parts,
 `control_hz`, arena and goal settings, ambient temperature and battery charge ranges, and `macs`:

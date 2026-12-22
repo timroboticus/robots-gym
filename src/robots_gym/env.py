@@ -72,6 +72,8 @@ class RobotVectorEnv(VectorEnv):
         self._threads = threads or (cpu_threads() if cpu_share() < 1 else 0)
         self._sim: _sim.VecSim | None = None
         self._seeds = [np.random.default_rng(i) for i in range(num_envs)]
+        self.episode_seeds: list[int] = []
+        """The seed of the episode that each simulation is in now."""
 
     def _next_seed(self, env: int) -> int:
         return int(self._seeds[env].integers(2**63))
@@ -90,6 +92,7 @@ class RobotVectorEnv(VectorEnv):
         episodes = (options or {}).get("episode_seeds")
         if episodes is None:
             episodes = [self._next_seed(i) for i in range(self.num_envs)]
+        self.episode_seeds = [int(seed) for seed in episodes]
         if self._sim is None:
             self._sim = _sim.VecSim(self.sim_config, episodes, self._threads)
         else:
@@ -113,6 +116,8 @@ class RobotVectorEnv(VectorEnv):
             info["_final_obs"] = done
             episodes = [(int(i), self._next_seed(int(i))) for i in np.flatnonzero(done)]
             self._sim.reset(episodes, self.world.keep_wear)
+            for i, episode in episodes:
+                self.episode_seeds[i] = episode
             fresh = self._sim.signals()
             self.task.reset(fresh, done)
             observation = _replace(observation, self.task.observe(fresh), done)
