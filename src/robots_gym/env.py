@@ -12,6 +12,7 @@ from robots_gym import _sim
 from robots_gym.capacity import cpu_share, cpu_threads
 from robots_gym.config import WorldConfig
 from robots_gym.rooms import GeneratedRoom
+from robots_gym.scenarios import train_seed
 from robots_gym.task import Array, GoalTask, Observation, Signals, Task, judge
 
 
@@ -59,8 +60,10 @@ class RobotVectorEnv(VectorEnv):
         world: WorldConfig | None = None,
         task: Task | None = None,
         threads: int = 0,
+        train_only: bool = False,
     ) -> None:
         self.num_envs = num_envs
+        self.train_only = train_only
         self.world = world or WorldConfig()
         self.task = task or GoalTask()
         self.sim_config = self.world.build()
@@ -74,6 +77,8 @@ class RobotVectorEnv(VectorEnv):
         self._seeds = [np.random.default_rng(i) for i in range(num_envs)]
 
     def _next_seed(self, env: int) -> int:
+        if self.train_only:
+            return train_seed(self._seeds[env])
         return int(self._seeds[env].integers(2**63))
 
     def reset(
