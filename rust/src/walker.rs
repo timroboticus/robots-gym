@@ -1610,7 +1610,7 @@ impl Walker {
         let here = self.track.back()?.clone();
         let dt = 1.0 / RATE_HZ;
         self.steady_left_rad += self.asked_turn * dt;
-        let sway = (here.left_rad - self.steady_left_rad + PI).rem_euclid(2.0 * PI) - PI;
+        let sway = crate::wheeled::wrap(here.left_rad - self.steady_left_rad);
         self.steady_left_rad += sway * (dt / STEADY_S).min(1.0);
         let others = self.roams || self.on_course;
         if others || !matches!(self.mode, Mode::Walking | Mode::Standing | Mode::Kneeling) {

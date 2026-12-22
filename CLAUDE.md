@@ -7,9 +7,9 @@ This module follows the root `CLAUDE.md` (outside-in rule, conventions). Rules h
 
 ## Commands
 
-- `task sync`: install dependencies and build the extension (maturin, release build).
-- `task check`: must pass before every commit (cargo fmt, clippy, ruff, pyright, pytest).
-- `task fmt`: format and autofix.
+- `go-task sync`: install dependencies and build the extension (maturin, release build).
+- `go-task check`: must pass before every commit (cargo fmt, clippy, ruff, pyright, pytest).
+- `go-task fmt`: format and autofix.
 - Run anything with `uv run ...`; it rebuilds the extension when `rust/` changed.
 
 ## Rules

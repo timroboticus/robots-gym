@@ -7,7 +7,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-ROOM_TYPES = ("living", "kitchen", "bedroom", "child", "hall", "office")
+from robots_gym import _sim
+
+ROOM_TYPES = tuple(_sim.ROOM_TYPES)
+"""The objects module's recipes (`objects::ROOM_TYPES`)."""
 
 AREAS = {
     "living": "living room",

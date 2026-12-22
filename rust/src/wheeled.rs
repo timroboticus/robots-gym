@@ -95,6 +95,7 @@ pub fn forward(heading: f32) -> Vec2 {
     Vec2::new(-heading.sin(), -heading.cos())
 }
 
-fn wrap(angle: f32) -> f32 {
+/// `angle` in radians, from -π to π.
+pub(crate) fn wrap(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
 }

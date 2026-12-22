@@ -5,7 +5,15 @@ import numpy as np
 
 from robots_gym import RobotVectorEnv, WorldConfig, scenarios
 from robots_gym.config import HUMANOID
-from robots_gym.scenarios import SCENARIOS, is_test, train_seed
+from robots_gym.scenarios import SCENARIOS, is_test, likely_range, train_seed
+
+
+def test_wilson_range_on_known_values():
+    low, high = likely_range(5, 10)
+    assert round(low, 4) == 0.2366 and round(high, 4) == 0.7634
+    low, high = likely_range(0, 10)
+    assert abs(low) < 1e-12 and round(high, 4) == 0.2775
+    assert likely_range(0, 0) == (0.0, 1.0)
 
 
 def test_one_seed_in_16_is_for_tests_and_training_never_draws_one():

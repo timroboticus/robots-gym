@@ -10,6 +10,7 @@ import numpy as np
 from robots_gym._sim import SimConfig
 from robots_gym.arm import DOWN, EMPTY_RAD, OPEN_RAD, SHUT_RAD, PickRule
 from robots_gym.lekiwi import MOVES, ArmAlone
+from robots_gym.reach import wrap
 from robots_gym.task import Array, Signals
 
 BASE_HIGH_M = 0.036
@@ -65,10 +66,6 @@ def lekiwi_cameras(config: SimConfig, angles_rad: Sequence[float]) -> list[tuple
 def _pitched(degrees: float) -> Array:
     sin, cos = np.sin(np.radians(degrees)), np.cos(np.radians(degrees))
     return np.array([[1, 0, 0], [0, cos, -sin], [0, sin, cos]])
-
-
-def _wrap(angle: float) -> float:
-    return float((angle + np.pi) % (2 * np.pi) - np.pi)
 
 
 @dataclass
@@ -292,7 +289,7 @@ class FetchSeenRule:
         if np.isfinite(angles).all():
             self._past.append((now_s, pose, angles.tolist()))
         dt, self._time_s = now_s - self._time_s, now_s
-        self._turned += abs(_wrap(heading - self._heading))
+        self._turned += abs(wrap(heading - self._heading))
         self._heading = heading
         self._pose = pose
         if view is not None and self._past:
@@ -501,7 +498,7 @@ class FetchSeenRule:
             hand = self._pose.out(np.array([0.0, self._base_m[2] - self.TUCK_M])) - self._pose.at
             ahead, right, _ = self._go(stand.at, hand=hand)
             return [ahead, right, 0.0], "home"
-        left = _wrap(self._pose.heading - stand.heading)
+        left = wrap(self._pose.heading - stand.heading)
         if abs(left) > 0.03:
             turn = np.clip(2 * left, -self.CARRY_TURN, self.CARRY_TURN)
             return [0.0, 0.0, float(turn)], "home"

@@ -223,6 +223,7 @@ fn _sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "LIGHTING",
         LightingKind::ALL.map(LightingKind::name).to_vec(),
     )?;
+    m.add("ROOM_TYPES", objects::ROOM_TYPES.to_vec())?;
     m.add_class::<SimConfig>()?;
     m.add_class::<VecSim>()?;
     m.add_function(wrap_pyfunction!(view, m)?)?;

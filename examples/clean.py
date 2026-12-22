@@ -1,7 +1,8 @@
 """An operator tells the robot how to clean a room: the script, or you.
 
-The robot is a stub for now: it does each task at once in a generated room of lists, and reports
-it done. The viewer shows the humanoid standing in a furnished room, with what is said.
+This tries the talk alone: the robot is `StubRobot`, which does each task at once in a generated
+room of lists and reports it done. The viewer shows the humanoid standing in a furnished room, with
+what is said. `examples/clean_room.py` has the humanoid do the tasks.
 
 python examples/clean.py --operator script --seed 3       # a scripted exam, in the terminal
 python examples/clean.py --operator script --exams 100    # how well 100 rooms go

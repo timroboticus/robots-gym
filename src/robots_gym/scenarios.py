@@ -16,6 +16,16 @@ TEST_SHARE = 16
 """One seed in this many is a test seed."""
 
 
+def likely_range(hits: int, total: int) -> tuple[float, float]:
+    """Where the share is, 95 % sure (Wilson's interval)."""
+    if total == 0:
+        return 0.0, 1.0
+    z2 = 1.96**2
+    middle = (hits + z2 / 2) / (total + z2)
+    margin = (z2 * (hits * (total - hits) / total + z2 / 4)) ** 0.5 / (total + z2)
+    return middle - margin, middle + margin
+
+
 def is_test(seed: int) -> bool:
     digest = hashlib.blake2b(int(seed).to_bytes(8, "little", signed=False), digest_size=8)
     return int.from_bytes(digest.digest(), "little") % TEST_SHARE == 0
