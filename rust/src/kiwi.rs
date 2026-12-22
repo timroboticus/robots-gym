@@ -11,7 +11,7 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
-use crate::arm::{Arm, RATE_HZ, describe, read_body, with_meshes};
+use crate::arm::{Arm, RATE_HZ, describe, own_body, read_body, with_meshes};
 use crate::wheeled::{Odometry, forward};
 
 /// Ahead, to the right, and turning to the right.
@@ -24,14 +24,14 @@ pub struct Omni {
     fastest_rad_s: f32,
     wheel_rad_s: f32,
     ramp_s: f32,
-    arm: Carried,
+    pub(crate) arm: Carried,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct Carried {
-    body: String,
+pub(crate) struct Carried {
+    pub body: String,
     /// On the first link of the base.
-    at_m: Vec3,
+    pub at_m: Vec3,
 }
 
 #[derive(Clone)]
@@ -53,8 +53,9 @@ pub fn load(
     bodies: &Path,
     catalog: &PartCatalog,
     extras: &Path,
+    body: Option<&str>,
 ) -> Result<(JointedBuild, Kiwi), String> {
-    let mut body = read_body(extras)?;
+    let mut body = own_body(extras, body)?;
     let mut carried = read_body(&extras.with_file_name(&omni.arm.body))?;
     carried.name = format!("{}_base", omni.arm.body);
     carried.position_m = omni.arm.at_m;

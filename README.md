@@ -158,6 +158,18 @@ newest `picture` (taken at `picture_s`), the one the vision model is `looking_at
 
 A task with other observations than one row of numbers overrides `observation_space`.
 
+### Families of designs
+- `WorldConfig(variants=FILE)`: a file of framework's `Variants` (fields of the robot file and its body changed by path,
+  as options or within ranges; see `examples/variants/`). Each variant is built and checked with framework's `check`
+  (no errors, nothing solid inside anything else) and must keep the robot's signals; the rest are dropped. Every episode
+  draws one of the others from its seed, on its own salted stream, so without `variants` nothing changes. With
+  `keep_wear`, a robot keeps its design until it is new. `view()` shows the original.
+- `SimConfig.variants`: labels of those kept; `dropped_variants`: label and reason of the others.
+  `SimConfig.practice(variant=i)` exports variant `i` (one MJCF per kept variant).
+- `_sim.design_choices(file)` (each choice with its options, the original first) and
+  `_sim.design_variant(file, robot, picks, bodies)` (the robot file and body for one option of each choice) are for
+  searches over designs, such as training's `generations`.
+
 ### Heat, damage and life
 Every part and link has a temperature, and damage from 0 (new) to 1 (broken): by too much load, blows, shocks, wear
 and heat. The numbers are estimates from datasheets and materials (see the engine's README for how): use them to compare

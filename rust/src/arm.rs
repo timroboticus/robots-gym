@@ -67,14 +67,16 @@ impl Sight {
     }
 }
 
-/// Reads an arm whose body is in the folder `extras`. Its looks come from `bodies`, if they are there.
+/// Reads an arm whose body is in the folder `extras`, unless it is `body`. Its looks come from `bodies`, if they are
+/// there.
 pub fn load(
     design: &JointedDesign,
     bodies: &Path,
     catalog: &PartCatalog,
     extras: &Path,
+    body: Option<&str>,
 ) -> Result<(JointedBuild, Arm), String> {
-    let (body, meshes) = with_meshes(read_body(extras)?, &bodies.join(&design.body));
+    let (body, meshes) = with_meshes(own_body(extras, body)?, &bodies.join(&design.body));
     let build = build_jointed(design, &body, &meshes, catalog).map_err(|r| r.to_string())?;
     let hand = design.roles.arms.first().and_then(|a| a.hand.clone());
     let mut arm = describe(
@@ -84,6 +86,14 @@ pub fn load(
     )?;
     arm.eye = Eye::new(design, &body, &build.netlist);
     Ok((build, arm))
+}
+
+/// The text `given`, or else the body in `folder`.
+pub fn own_body(folder: &Path, given: Option<&str>) -> Result<Link, String> {
+    match given {
+        Some(text) => Link::from_ron(text).map_err(|e| format!("the body: {e}")),
+        None => read_body(folder),
+    }
 }
 
 pub fn read_body(folder: &Path) -> Result<Link, String> {

@@ -16,6 +16,7 @@ mod signals;
 mod skeleton;
 mod stance;
 mod table;
+mod variety;
 mod viewer;
 mod walker;
 mod wheeled;
@@ -182,7 +183,7 @@ impl VecSim {
         for (sim, mut row) in self.sims.iter().zip(rows.rows_mut()) {
             signals::write(
                 sim.world(),
-                &self.config,
+                sim.config(&self.config),
                 row.as_slice_mut().expect("rows are contiguous"),
             );
         }
@@ -209,5 +210,7 @@ fn _sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SimConfig>()?;
     m.add_class::<VecSim>()?;
     m.add_function(wrap_pyfunction!(view, m)?)?;
+    m.add_function(wrap_pyfunction!(variety::design_choices, m)?)?;
+    m.add_function(wrap_pyfunction!(variety::design_variant, m)?)?;
     Ok(())
 }

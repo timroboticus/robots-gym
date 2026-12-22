@@ -170,6 +170,13 @@ class WorldConfig:
     `"mug_ace"`) on it, the bench with the tools (`"vacuum"`, `"cloth"`), a cupboard with its door
     open (`"door"`) or a dresser with a drawer out (`"drawer"`)."""
 
+    variants: str | Path | None = None
+    """A file of framework's `Variants`: designs of the robot made by changing fields of its file
+    and body, as options or within ranges. Each is built and checked first, and those that fail
+    are dropped (`SimConfig.dropped_variants`); every episode draws one of the others
+    (`SimConfig.variants`) from its seed. They have to keep the robot's signals. With
+    `keep_wear`, a robot keeps its design until it is new."""
+
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
         and warns about what works but is risky."""

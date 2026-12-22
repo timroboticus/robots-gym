@@ -539,6 +539,7 @@ pub fn load(
     catalog: &PartCatalog,
     extras: &Path,
     hands: Option<&Hands>,
+    body: Option<&str>,
 ) -> Result<(JointedBuild, Walker), String> {
     let with_hands = hands.map(|h| h.add_to(design)).transpose()?;
     let design = with_hands.as_ref().unwrap_or(design);
@@ -552,7 +553,10 @@ pub fn load(
             )
         })
     };
-    let body = String::from_utf8(read("body.ron")?).map_err(|e| e.to_string())?;
+    let body = match body {
+        Some(text) => text.to_string(),
+        None => String::from_utf8(read("body.ron")?).map_err(|e| e.to_string())?,
+    };
     let body = Link::from_ron(&body).map_err(|e| format!("body.ron:{e}"))?;
     let mut meshes = Meshes::new();
     load_meshes(&body, &read, &mut meshes)?;
@@ -1756,6 +1760,7 @@ mod tests {
             mess: None,
             dirt_specks: 0,
             rig: None,
+            variants: None,
         }
     }
 
@@ -1764,7 +1769,7 @@ mod tests {
         let bodies = PathBuf::from(std::env::var("ROBOTS_BODIES").ok()?);
         let world = settings(hands);
         let text = std::fs::read_to_string(&world.robot).unwrap();
-        let machine = load_robot(&world.robot, &text, &world, &bodies).unwrap();
+        let machine = load_robot(&world.robot, &text, &world, &bodies, None).unwrap();
         let layout = RobotLayout::new(&machine).unwrap();
         let arena = engine::prelude::ArenaConfig {
             obstacle_count: 0,
@@ -1782,6 +1787,7 @@ mod tests {
             place: Place::Open,
             updates_per_action: 3,
             world,
+            variety: None,
         })
     }
 
