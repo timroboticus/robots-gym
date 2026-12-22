@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::body::{ahead_left_up, joint_limits, own_body, with_meshes};
 use crate::config::Settings;
 use crate::episode::EpisodeConfig;
-use crate::machine::{Loading, Machine, Robot};
+use crate::machine::{JointedKind, Machine, OwnBody, Robot};
 use crate::network::{Network, remember};
 
 /// How the network was trained: `duck.py` in the training module.
@@ -217,20 +217,24 @@ impl Program for Duck {
     }
 }
 
-/// Loads a robot whose file has a `gait`.
-pub fn machine(file: &Loading) -> Option<Result<Arc<dyn Machine>, String>> {
-    let gait = file.kind.gait.as_ref()?;
-    let extras = file.extras();
-    let loaded = load(
-        file.design,
-        gait,
-        file.bodies,
-        file.catalog,
-        &extras,
-        file.body,
-    );
-    Some(loaded.map(|(build, program)| Arc::new(Robot { build, program }) as Arc<dyn Machine>))
-}
+/// A robot whose file has a `gait`.
+pub const KIND: JointedKind = JointedKind {
+    claims: |kind| kind.gait.is_some(),
+    own_body: |_, name, extras, bodies| OwnBody::beside(name, extras, bodies),
+    load: |file| {
+        let gait = file.kind.gait.as_ref().expect("claimed");
+        let extras = file.extras();
+        let (build, program) = load(
+            file.design,
+            gait,
+            file.bodies,
+            file.catalog,
+            &extras,
+            file.body,
+        )?;
+        Ok(Arc::new(Robot { build, program }))
+    },
+};
 
 impl Machine for Robot<JointedBuild, Duck> {
     fn netlist(&self) -> &Netlist {

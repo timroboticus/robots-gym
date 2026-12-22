@@ -200,8 +200,41 @@ impl Loading<'_> {
     }
 }
 
-/// Loads a robot, if its file is of this kind.
-pub type Loader = fn(&Loading) -> Option<Result<Arc<dyn Machine>, String>>;
+/// Where the body of a robot with joints is: its file, the folder with its looks, and a body that it carries on its
+/// first link, as the folder of that and its place.
+pub struct OwnBody {
+    pub body: PathBuf,
+    pub looks: PathBuf,
+    pub carried: Option<(PathBuf, Vec3)>,
+}
 
-/// The kinds of robot with joints. The first that knows a file loads it; the last takes any.
-pub const JOINTED: [Loader; 4] = [kiwi::machine, duck::machine, arm::machine, walker::machine];
+impl OwnBody {
+    /// Its body in the folder beside its file, its looks in that of `name` in `bodies`.
+    pub fn beside(name: &str, extras: &Path, bodies: &Path) -> Self {
+        Self {
+            body: extras.join("body.ron"),
+            looks: bodies.join(name),
+            carried: None,
+        }
+    }
+}
+
+/// A kind of robot with joints, as its file tells it.
+pub struct JointedKind {
+    /// Whether a file is of this kind.
+    pub claims: fn(&Kind) -> bool,
+    /// Where its body is: `name` is the file's `body`, `extras` the folder beside the file.
+    pub own_body: fn(kind: &Kind, name: &str, extras: &Path, bodies: &Path) -> OwnBody,
+    pub load: fn(&Loading) -> Result<Arc<dyn Machine>, String>,
+}
+
+/// The kinds of robot with joints. The first that claims a file is its kind; the last claims any.
+pub const JOINTED: [JointedKind; 4] = [kiwi::KIND, duck::KIND, arm::KIND, walker::KIND];
+
+impl Kind {
+    /// Of a robot with joints; `None` for one on wheels, whose file names no body.
+    pub fn jointed(&self) -> Option<&'static JointedKind> {
+        self.body.as_ref()?;
+        JOINTED.iter().find(|kind| (kind.claims)(self))
+    }
+}

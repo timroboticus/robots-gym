@@ -17,7 +17,7 @@ use crate::body::{joint_limits, own_body, with_meshes};
 use crate::config::Settings;
 use crate::episode::{EpisodeConfig, Looking};
 use crate::look::{Eye, Seen};
-use crate::machine::{Loading, Machine, Robot};
+use crate::machine::{JointedKind, Machine, OwnBody, Robot};
 use crate::table::Table;
 
 pub const RATE_HZ: f32 = 50.0;
@@ -373,15 +373,16 @@ impl Program for Arm {
     }
 }
 
-/// Loads a robot whose design is `bolted` to its place.
-pub fn machine(file: &Loading) -> Option<Result<Arc<dyn Machine>, String>> {
-    if !file.design.bolted {
-        return None;
-    }
-    let extras = file.extras();
-    let loaded = load(file.design, file.bodies, file.catalog, &extras, file.body);
-    Some(loaded.map(|(build, program)| Arc::new(Robot { build, program }) as Arc<dyn Machine>))
-}
+/// A robot whose design is `bolted` to its place.
+pub const KIND: JointedKind = JointedKind {
+    claims: |kind| kind.bolted,
+    own_body: |_, name, extras, bodies| OwnBody::beside(name, extras, bodies),
+    load: |file| {
+        let extras = file.extras();
+        let (build, program) = load(file.design, file.bodies, file.catalog, &extras, file.body)?;
+        Ok(Arc::new(Robot { build, program }))
+    },
+};
 
 impl Machine for Robot<JointedBuild, Arm> {
     fn netlist(&self) -> &Netlist {

@@ -20,7 +20,7 @@ use crate::body::ahead_left_up;
 use crate::config::Settings;
 use crate::episode::{Doing, EpisodeConfig};
 use crate::kneel::Kneeler;
-use crate::machine::{Loading, Machine, Robot};
+use crate::machine::{JointedKind, Machine, OwnBody, Robot};
 use crate::network::{Network, remember};
 use crate::places::{FALL_CLEAR_M, FALL_TRIES, Fall, Place};
 use crate::skeleton::Skeleton;
@@ -584,29 +584,36 @@ impl Program for Walker {
     }
 }
 
-/// Loads any robot with joints that no other kind took.
-pub fn machine(file: &Loading) -> Option<Result<Arc<dyn Machine>, String>> {
-    let hands = file.kind.hands.as_ref().filter(|_| file.settings.hands);
-    let design = JointedDesign {
-        bolted: file.settings.rig.is_some(),
-        ..file.design.clone()
-    };
-    let loaded = load(
-        &design,
-        file.bodies,
-        file.catalog,
-        &file.extras(),
-        hands,
-        file.body,
-    );
-    Some(loaded.map(|(build, mut program)| {
+/// Any robot with joints that no other kind claims. Its body and looks are in the folder of its `body` in `bodies`.
+pub const KIND: JointedKind = JointedKind {
+    claims: |_| true,
+    own_body: |_, name, _, bodies| OwnBody {
+        body: bodies.join(name).join("body.ron"),
+        looks: bodies.join(name),
+        carried: None,
+    },
+    load: |file| {
+        let hands = file.kind.hands.as_ref().filter(|_| file.settings.hands);
+        let design = JointedDesign {
+            bolted: file.settings.rig.is_some(),
+            ..file.design.clone()
+        };
+        let extras = file.extras();
+        let (build, mut program) = load(
+            &design,
+            file.bodies,
+            file.catalog,
+            &extras,
+            hands,
+            file.body,
+        )?;
         if file.settings.clean {
             program.on_flat_floors();
             program.with_arms_at_peak();
         }
-        Arc::new(Robot { build, program }) as Arc<dyn Machine>
-    }))
-}
+        Ok(Arc::new(Robot { build, program }))
+    },
+};
 
 impl Machine for Robot<JointedBuild, Walker> {
     fn netlist(&self) -> &Netlist {

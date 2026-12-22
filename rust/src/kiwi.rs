@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::arm::{Arm, RATE_HZ, describe};
 use crate::body::{own_body, read_body, with_meshes};
 use crate::episode::RobotLayout;
-use crate::machine::{Loading, Machine, Robot};
+use crate::machine::{JointedKind, Machine, OwnBody, Robot};
 use crate::wheeled::{Odometry, forward};
 
 /// Ahead, to the right, and turning to the right.
@@ -228,20 +228,32 @@ pub fn lies_on_floor(
     })
 }
 
-/// Loads a robot whose file has `omni` wheels.
-pub fn machine(file: &Loading) -> Option<Result<Arc<dyn Machine>, String>> {
-    let omni = file.kind.omni.as_ref()?;
-    let extras = file.extras();
-    let loaded = load(
-        file.design,
-        omni,
-        file.bodies,
-        file.catalog,
-        &extras,
-        file.body,
-    );
-    Some(loaded.map(|(build, program)| Arc::new(Robot { build, program }) as Arc<dyn Machine>))
-}
+/// A robot whose file has `omni` wheels. It carries an arm whose body is in a folder beside its own, and its looks
+/// are in the folder of that arm in `bodies`.
+pub const KIND: JointedKind = JointedKind {
+    claims: |kind| kind.omni.is_some(),
+    own_body: |kind, _, extras, bodies| {
+        let arm = &kind.omni.as_ref().expect("claimed").arm;
+        OwnBody {
+            body: extras.join("body.ron"),
+            looks: bodies.join(&arm.body),
+            carried: Some((extras.with_file_name(&arm.body), arm.at_m)),
+        }
+    },
+    load: |file| {
+        let omni = file.kind.omni.as_ref().expect("claimed");
+        let extras = file.extras();
+        let (build, program) = load(
+            file.design,
+            omni,
+            file.bodies,
+            file.catalog,
+            &extras,
+            file.body,
+        )?;
+        Ok(Arc::new(Robot { build, program }))
+    },
+};
 
 impl Machine for Robot<JointedBuild, Kiwi> {
     fn netlist(&self) -> &Netlist {

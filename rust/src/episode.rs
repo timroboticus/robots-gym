@@ -18,7 +18,7 @@ use crate::course::{Course, spawn_post, tags};
 use crate::explored::Explored;
 use crate::kiwi::lies_on_floor;
 use crate::look;
-use crate::machine::{JOINTED, Kind, Loading, Machine, Robot};
+use crate::machine::{Kind, Loading, Machine, Robot};
 use crate::places::{Place, spawn_stairs, stairs_ahead};
 use crate::table::{Table, Thing};
 use crate::walker::{CAMERA_PX, DEPTH_PX, Shared};
@@ -266,7 +266,7 @@ pub fn load_robot(
     }
     let wrong = |e: String| format!("{}:{e}", file.display());
     let kind = Kind::of(design).map_err(wrong)?;
-    if kind.body.is_some() {
+    if let Some(jointed) = kind.jointed() {
         let design = JointedDesign::from_ron(design).map_err(wrong)?;
         let loading = Loading {
             file,
@@ -277,8 +277,7 @@ pub fn load_robot(
             catalog: &catalog,
             body,
         };
-        let machine = JOINTED.iter().find_map(|load| load(&loading));
-        let machine = machine.ok_or_else(|| format!("{}: no kind of robot", file.display()))??;
+        let machine = (jointed.load)(&loading)?;
         if settings.hands && machine.hands().is_empty() {
             return Err(format!("{}: this robot has no `hands`", file.display()));
         }
