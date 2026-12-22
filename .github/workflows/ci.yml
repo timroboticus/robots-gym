@@ -8,33 +8,11 @@ on:
 permissions:
   contents: read
 
-# A second push waits for the first, so it can use its cache.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
   check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Bevy system dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev mesa-vulkan-drivers
-      - run: cd rust && rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: cd rust && cargo fmt --check
-      - run: cd rust && cargo clippy --locked --all-targets -- -D warnings
-      - run: uv build --wheel
-      - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pyright
-      - run: uv run pytest -q
-      # `task release` attaches this wheel to the GitHub release.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wheel
-          path: dist/*.whl
+    uses: timroboticus/robots/.github/workflows/python-module.yml@v0.1.0
+    with:
+      rust: rust
+      assets: true
+      tasks: check audit SEEDS=5
+      wheel: true
