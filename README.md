@@ -31,7 +31,9 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   while held (on legs also `Q` and `E`, to step sideways), `H` lights the headlight, `R` restarts the
   episode, `N` goes to the next one and `V` hides the pictures. `SO101` and `LEKIWI` have keys of their own, see below.
   With `$ROBOTS_SHOTS` set to a folder it saves the window every 2 simulated seconds (`t0042.png`, with the caption in
-  `captions.txt`), and with `$ROBOTS_SHOTS_S` closes after that many simulated seconds.
+  `captions.txt`), and with `$ROBOTS_SHOTS_S` closes after that many simulated seconds. `$ROBOTS_SHOTS_EVERY` is
+  another interval in seconds. One that isn't whole seconds, such as 0.04, is for films: the pictures are then counted
+  (`s000042.png`), and the simulation runs one update per drawn picture instead of in real time.
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture. A method `caption()` sets a text at the bottom of the window (`None`: no change).
@@ -144,6 +146,30 @@ the next episode goes on with the same robot until something essential breaks.
 `course=True` is an agility course for robots with legs: a post with printed tags that the robot has to find and get to. In an arena
 (at least 10 m) it stands behind rows of obstacles with gaps of 0.8 to 1.2 m, in a furnished room at least 3 m away.
 
+`ninja=(0.3, 0.7)` is a lane of stations to run, jump and balance over, for robots that get up, with the difficulty of
+each episode drawn from that range (0 to 1). The lane is 1.6 m wide and goes through the middle of the arena, any way
+round, straight ahead of the robot, which starts 1 to 1.4 m before the first station. Between two stations is 1 m of
+flat floor, and the goal (`goal`, between two yellow posts) is 1.2 m behind the last. The stations, as in
+`NINJA_STATIONS`:
+
+| Station | What it is, from level 0 to level 1 |
+| --- | --- |
+| `sprint` | 5 m of flat floor between two painted lines |
+| `hurdles` | 3 bars across the lane, 4 cm deep and 2 to 12 cm high, 0.9 to 1.3 m apart |
+| `slabs` | 5 rows of 3 slabs, 40 cm deep: level and 2 cm high, to each up to 6 cm higher and tilted by up to 8° along and across |
+| `boxes` | 2 boxes, 4 to 16 cm high and 0.8 to 1.2 m long, 1 m apart |
+| `gaps` | a step of 10 cm, 4 platforms of 20 cm that are 0.7 to 1 m long, with gaps of 5 to 30 cm between them, and a step down |
+| `ramps` | up a slope of 3 to 15° that is 1.2 m long, 0.6 m level, and down again |
+| `beam` | a platform of 10 cm, a beam as high that is 2 m long and 50 to 22 cm wide, and a platform again |
+
+`ninja_stations=("gaps",)` is a lane of only those stations, in that order. All of them need `arena_size_m` of at least
+34.4, a single one less; `build()` says how much. The boxes count as floor: stepping on them is no collision. Not with
+`course`, `furnished`, `stairs_m`, `terrain` or `fallen`. `LaneRule(full_speeds(robot), mps=0.8)` is a script for
+examining legs there: called with the signals, it returns actions that keep the robot in the middle of the lane and
+heading along it, at 1.5 m/s on the sprint and `mps` elsewhere, and stop it at the goal. It steers by the `true_*`
+signals of the lane, which a robot doesn't have. `full_speeds(robot)` is what an action of 1 means for that robot's
+file there. `examples/ninja.py` shows it in a window, with `--level`, `--station` and `--video FILE.mp4` (needs ffmpeg).
+
 `build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
@@ -161,7 +187,7 @@ seeds it always drew).
 
 `SCENARIOS` names a `Scenario(name, world, count, base)` for each kind of world here: `humanoid-getup`,
 `humanoid-walk`, `humanoid-kneel`, `humanoid-step`, `humanoid-stairs`, `humanoid-rooms`, `humanoid-living-room`,
-`humanoid-course`, `rover-goal`, `arm-pick` and `lekiwi-fetch`. `episode_seeds` are its first `count` test seeds from
+`humanoid-course`, `humanoid-ninja` (the whole lane at level 0.5), `rover-goal`, `arm-pick` and `lekiwi-fetch`. `episode_seeds` are its first `count` test seeds from
 `base`, `seeds(n)` the first `n`, `reset_options()` `{"episode_seeds": [...]}` for `reset`, and `at(level)` the same
 seeds in a harder world. Each scenario has seeds of its own.
 
@@ -302,6 +328,12 @@ folder that is.
   its head looks down by itself. It is made for steps of up to 12 cm;
   [training](https://github.com/timroboticus/training) has the results.
 - For getting up and climbing, its motors may use up to 12 and 8 N·m instead of 4 and 6.
+- In a `ninja` world, a sixth network runs the lane if it is in that folder (`agility.bin`): it sees and moves as the
+  one that climbs does, and takes its place and the walk's whenever the robot is up (`mode` 3), at those torques, with
+  the head looking down. An action of 1 then asks for 1.5 m/s ahead, 1.5 rad/s and 0.5 m/s to the right
+  (`SimConfig.CONTRACT["humanoid"]["ninja_full"]`). Without it the robot walks and climbs there as elsewhere. To try
+  another `agility.bin`, copy `robots/humanoid.ron` and the folder `robots/humanoid` somewhere, put it into the copied
+  folder and give `robot=` the copied file.
 - Those corrections, getting up, climbing, roaming and running a course are five networks of ours, trained with
   [training](https://github.com/timroboticus/training), in the folder named like the robot's file
   (`robots/humanoid/legs.bin`, `getup.bin`, `stairs.bin`, `pilot.bin` and `course.bin`; with hands `getup-hands.bin` and
@@ -600,7 +632,7 @@ order (NaN while its drive is off), like `joint_currents_a`, what their motors d
 `HUMANOID` without hands. `true_temperatures_c` (motors at their winding), `true_damage`, `true_harm` and `true_load` have one column per name in
 `SimConfig.health_names`: the parts, then the links as `link:NAME`. `depth_m` has 32 × 18 distances along
 the depth camera's axis, row by row from the top left (NaN: nothing in range), and 160 × 90 for an arm. Without joints, wheels or depth, their
-signals are 0 wide, and so are `tag` without a course (NaN: not seen yet) and `true_wind_mps` (x, z) without wind. `mode` is
+signals are 0 wide, and so are `tag` without a course (NaN: not seen yet), `true_wind_mps` (x, z) without wind and the signals of a lane without `ninja`. `mode` is
 there only for `HUMANOID`, and `foot_switches` (left, right) only on a robot that has them. The wheels of `LEKIWI` are not among its joints. Signals of an arm are 0 wide on other robots, and `goal_m`
 exists only on a table. Positions are in the frame of its base: x to the right, y
 up from the table, z back. `hand_m`, `hand_points`, `goal_m` and `true_thing_m` are 3 wide, `true_thing_turn` 4 (a
@@ -615,7 +647,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
-| `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor, terrain or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
+| `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_airborne_s` (of a robot on legs: for how long nothing of it has touched anything, counted in every update of the physics; 0 while something touches), `true_ground_m` (height of the floor, terrain, step or box of a `ninja` lane below the robot), on a `ninja` lane `true_station` (the station at hand, an index into `NINJA_STATIONS`; each also has half of the flat floor before and after it), `true_station_m` (where that one begins and ends along the lane, from the robot's start, 2 wide), `true_along_m` and `true_aside_m` (how far the robot is along the lane, and to the right of its middle), `true_lane_m` (from the start to the goal) and `true_lane_heading` (the `true_heading` of a robot that faces along the lane), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `hand_width_m` and `hand_load_nm` (of a humanoid's grippers), `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
 | `joint_temperatures_c` | | `true_temperatures_c`, `true_damage` (0 to 1), `true_harm` (damage since the last action), `true_load` (highest since the last action, as a share of what breaks or burns it), `true_broken` (something is that the robot can't do without) |
 | `images`, `wrist_images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |

@@ -41,29 +41,51 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
     let mut app = App::new();
     let seed = seeds.first().copied().unwrap_or(0);
     let dirt = config.has_dirt() && !config.world.clean;
-    app.add_plugins((DefaultPlugins, SimPlugin { seed }, ViewerPlugin))
-        .add_plugins(CameraPlugin {
-            preview: Some((640, 360)),
-        })
-        .add_plugins(ClearIf(config.world.clean))
-        .insert_resource(Session {
-            config,
-            seeds: seeds.into(),
-            policy,
-            updates: 0,
-            seed,
-            key_down: false,
-            shove_down: false,
-            shoves: 0,
-            by_hand: ByHand::default(),
-        })
-        .insert_resource(LastError::default())
-        .add_systems(
-            Startup,
-            (spawn_caption, |world: &mut World| next_episode(world)),
-        )
-        .add_systems(FixedPostUpdate, update)
-        .add_systems(Update, (take_screenshots, follow_lane));
+    // Filming: every picture shows one update of the simulation, however fast the window draws.
+    let filming = std::env::var("ROBOTS_SHOTS").is_ok() && shots_every_s().fract() != 0.0;
+    let window = bevy::window::Window {
+        present_mode: if filming {
+            bevy::window::PresentMode::AutoNoVsync
+        } else {
+            default()
+        },
+        ..default()
+    };
+    let windows = WindowPlugin {
+        primary_window: Some(window),
+        ..default()
+    };
+    if filming {
+        let update = std::time::Duration::from_secs_f64(1.0 / TIMESTEP_HZ as f64);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(update));
+    }
+    app.add_plugins((
+        DefaultPlugins.set(windows),
+        SimPlugin { seed },
+        ViewerPlugin,
+    ))
+    .add_plugins(CameraPlugin {
+        preview: Some((640, 360)),
+    })
+    .add_plugins(ClearIf(config.world.clean))
+    .insert_resource(Session {
+        config,
+        seeds: seeds.into(),
+        policy,
+        updates: 0,
+        seed,
+        key_down: false,
+        shove_down: false,
+        shoves: 0,
+        by_hand: ByHand::default(),
+    })
+    .insert_resource(LastError::default())
+    .add_systems(
+        Startup,
+        (spawn_caption, |world: &mut World| next_episode(world)),
+    )
+    .add_systems(FixedPostUpdate, update)
+    .add_systems(Update, (take_screenshots, follow_lane));
     if dirt {
         app.add_plugins(DirtPlugin);
     }
@@ -117,18 +139,21 @@ fn set_caption(world: &mut World, caption: String) {
     }
 }
 
+fn shots_every_s() -> f64 {
+    let every = std::env::var("ROBOTS_SHOTS_EVERY").ok();
+    let every = every.and_then(|v| v.parse().ok());
+    every.filter(|s| *s > 0.0).unwrap_or(2.0)
+}
+
 /// With `$ROBOTS_SHOTS` a folder: saves the window every 2 simulated seconds as `t0042.png`, or every
 /// `$ROBOTS_SHOTS_EVERY` seconds, with the caption at that moment in `captions.txt`, and closes after
-/// `$ROBOTS_SHOTS_S` simulated seconds. An interval that isn't whole seconds counts the shots instead: `s000042.png`.
+/// `$ROBOTS_SHOTS_S` simulated seconds. An interval that isn't whole seconds is for films: it counts the shots instead
+/// (`s000042.png`), and the simulation then runs one update per drawn picture instead of in real time.
 fn take_screenshots(world: &mut World, mut shots: Local<u64>) {
     let Ok(folder) = std::env::var("ROBOTS_SHOTS") else {
         return;
     };
-    let every_s: f64 = std::env::var("ROBOTS_SHOTS_EVERY")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|s| *s > 0.0)
-        .unwrap_or(2.0);
+    let every_s = shots_every_s();
     let now = world.resource::<Physics>().time_s();
     // Counted, so that an interval like 0.04 s doesn't drift.
     if now < *shots as f64 * every_s {
@@ -210,13 +235,16 @@ fn begin(world: &mut World) {
         // obstacles under its feet.
         let camera = ChaseCamera {
             distance_m: 3.2,
-            height_m: 1.1,
+            height_m: 0.9,
         };
-        let turn = Quat::from_rotation_y(ninja.heading - 1.1);
+        let turn = Quat::from_rotation_y(ninja.heading - LANE_VIEW_RAD);
         let at = Transform::from_rotation(turn);
         world.spawn((crate::episode::Goal, LaneCamera, CameraTarget, camera, at));
     });
 }
+
+/// How far the camera on a `ninja` course is turned from looking along the lane.
+const LANE_VIEW_RAD: f32 = 1.1;
 
 /// What the camera follows on a `ninja` course instead of the robot.
 #[derive(Component)]
@@ -229,7 +257,9 @@ fn follow_lane(
 ) {
     let robot = episode.and_then(|e| robots.get(e.robot).ok().copied());
     if let (Some(robot), Ok(mut target)) = (robot, targets.single_mut()) {
-        target.translation = robot.translation.with_y(0.45);
+        // A little ahead of the robot, to see what comes.
+        let ahead = target.rotation * Quat::from_rotation_y(LANE_VIEW_RAD) * Vec3::NEG_Z;
+        target.translation = robot.translation.with_y(0.45) + 0.5 * ahead;
     }
 }
 

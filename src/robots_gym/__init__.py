@@ -19,6 +19,7 @@ from robots_gym.env import RobotEnv, RobotVectorEnv, view
 from robots_gym.fetch import FetchSeenRule, View, lekiwi_cameras
 from robots_gym.lekiwi import FetchRule, FetchTask
 from robots_gym.life import LifeMeter, PartLife
+from robots_gym.ninja import LaneRule, full_speeds
 from robots_gym.record import Episode, Recorder, Replayed
 from robots_gym.rooms import ROOM_TYPES, GeneratedRoom
 from robots_gym.task import (
@@ -53,6 +54,7 @@ __all__ = [
     "FindTask",
     "GeneratedRoom",
     "GoalTask",
+    "LaneRule",
     "LifeMeter",
     "ObjectTask",
     "Observation",
@@ -70,6 +72,7 @@ __all__ = [
     "View",
     "WorldConfig",
     "estimated_goal",
+    "full_speeds",
     "lekiwi_cameras",
     "view",
 ]

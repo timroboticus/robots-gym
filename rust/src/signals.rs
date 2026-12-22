@@ -464,6 +464,16 @@ const SIGNALS: &[(&str, Width, Write)] = &[
         },
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
+    // Of a robot on legs: for how long nothing of it has touched anything. 0 while something does.
+    (
+        "true_airborne_s",
+        |config| usize::from(config.machine.walks()),
+        |r, out| {
+            if let Some(out) = out.first_mut() {
+                *out = r.episode.airborne_s;
+            }
+        },
+    ),
     // In a `ninja` world: the station at hand, as an index into `NINJA_STATIONS`. Each also has half of the flat
     // floor before and after it.
     ("true_station", ninja_only::<1>, |r, out| {

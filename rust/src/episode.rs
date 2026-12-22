@@ -299,6 +299,8 @@ pub struct Episode {
     pub collided: bool,
     /// Time spent touching anything but the floor.
     pub touching_s: f32,
+    /// For how long nothing of the robot has touched anything.
+    pub airborne_s: f32,
     /// Of a furnished room.
     pub explored: Option<Explored>,
     /// The room, if it is furnished.
@@ -852,6 +854,7 @@ pub fn start(
         odometry: Odometry::starting_at(heading),
         collided: false,
         touching_s: 0.0,
+        airborne_s: 0.0,
         explored: room
             .as_ref()
             .map(|r| Explored::new(r, config.world.robot_radius_m)),
@@ -930,10 +933,14 @@ pub fn observe_update(world: &mut World, config: &EpisodeConfig) {
     let Some(mut episode) = world.get_resource::<Episode>().cloned() else {
         return;
     };
-    let touched_something = world
-        .resource::<Physics>()
+    let physics = world.resource::<Physics>();
+    let touched_something = physics
         .touching(episode.robot)
         .any(|e| world.get::<Floor>(e).is_none() && Some(e) != episode.thing);
+    episode.airborne_s = match physics.touching(episode.robot).next() {
+        Some(_) => 0.0,
+        None => episode.airborne_s + 1.0 / TIMESTEP_HZ as f32,
+    };
     episode.collided |= touched_something;
     if touched_something {
         episode.touching_s += 1.0 / TIMESTEP_HZ as f32;
