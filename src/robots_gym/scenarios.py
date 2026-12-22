@@ -96,7 +96,9 @@ SCENARIOS: dict[str, Scenario] = {
         Scenario(
             "humanoid-course", replace(_HUMANOID, course=True, arena_size_m=10.0), base=70_000
         ),
-        Scenario("humanoid-ninja", replace(_HUMANOID, ninja=(0.5, 0.5), arena_size_m=36.0), base=75_000),
+        Scenario(
+            "humanoid-ninja", replace(_HUMANOID, ninja=(0.5, 0.5), arena_size_m=36.0), base=75_000
+        ),
         Scenario("rover-goal", WorldConfig(robot=ROVER_PI), base=80_000),
         Scenario("arm-pick", WorldConfig(robot=SO101, thing="block"), base=90_000),
         Scenario(

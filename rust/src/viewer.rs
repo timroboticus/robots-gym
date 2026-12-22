@@ -56,7 +56,7 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
         ..default()
     };
     if filming {
-        let update = std::time::Duration::from_secs_f64(1.0 / TIMESTEP_HZ as f64);
+        let update = std::time::Duration::from_secs_f64(1.0 / TIMESTEP_HZ);
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(update));
     }
     app.add_plugins((

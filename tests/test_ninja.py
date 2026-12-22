@@ -36,9 +36,9 @@ def test_a_script_steers_it_onto_the_one_station_asked_for() -> None:
     sim, rule = VecSim(config, [1, 2], 2), LaneRule(full_speeds(), mps=0.5)
     highest = np.zeros(2)
     for _ in range(100):
-        signals = sim.signals()
-        highest = np.maximum(highest, signals["true_ground_m"][:, 0])
-        sim.step(rule(signals))
+        sim.step(rule(sim.signals()))
+        highest = np.maximum(highest, sim.signals()["true_ground_m"][:, 0])
+    signals = sim.signals()
     assert (signals["true_station"] == NINJA_STATIONS.index("boxes")).all()
     assert (signals["true_along_m"] > 1.5).all() and (np.abs(signals["true_aside_m"]) < 0.3).all()
     assert np.allclose(highest, 0.04 + 0.2 * 0.12, atol=1e-3)

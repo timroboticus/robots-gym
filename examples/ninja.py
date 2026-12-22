@@ -9,7 +9,7 @@ python examples/ninja.py 3                         # course 3, all stations
 python examples/ninja.py 3 --level 1               # as hard as it gets
 python examples/ninja.py --station gaps            # one station only
 python examples/ninja.py 3 --video ninja.mp4       # films one course (needs ffmpeg)
-python examples/ninja.py --robot DIR/humanoid.ron  # another robot's file, with its networks in DIR/humanoid/
+python examples/ninja.py --robot DIR/humanoid.ron  # its networks are in DIR/humanoid/
 """
 
 import argparse
@@ -109,7 +109,9 @@ parser.add_argument("--video", type=Path, help="film the course into this .mp4 a
 args = parser.parse_args()
 warnings.filterwarnings("ignore", module="robots_gym")
 if not (args.robot.with_suffix("") / "agility.bin").exists():
-    print("It has no network for this yet (agility.bin), so it walks and climbs as it does elsewhere.")
+    print(
+        "It has no network for this yet (agility.bin), so it walks and climbs as it does elsewhere."
+    )
 world = gym.WorldConfig(
     robot=args.robot,
     ninja=(args.level, args.level),
@@ -124,7 +126,8 @@ if args.video is None:
     print("R runs this course again, N goes to the next one, P shoves the robot.", flush=True)
     gym.view(task, world, task, seeds=range(args.course, args.course + 100))
 else:
-    with tempfile.TemporaryDirectory() as shots:
+    # Beside the film: a minute is over a gigabyte of pictures, too much for a /tmp in memory.
+    with tempfile.TemporaryDirectory(dir=args.video.resolve().parent) as shots:
         os.environ.update(ROBOTS_SHOTS=shots, ROBOTS_SHOTS_EVERY=str(1 / FPS))
         gym.view(task, world, task, seeds=[args.course])
         film(Path(shots), args.video)
