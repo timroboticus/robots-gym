@@ -3,6 +3,7 @@
 mod arm;
 mod clean;
 mod config;
+mod contract;
 mod course;
 mod duck;
 mod episode;

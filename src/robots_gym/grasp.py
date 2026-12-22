@@ -15,7 +15,7 @@ import numpy as np
 from robots_gym.reach import Vec, rotate
 from robots_gym.task import Array
 
-WIDEST_M = 0.093
+WIDEST_THING_M = 0.093
 """Across a thing between open jaws, with room to spare."""
 PAD_HALF_M = 0.011
 """Half the pads' width: how near the middle of the grip comes to the surface below."""
@@ -109,7 +109,7 @@ def _body(b: Box, ahead: Array) -> list[Grasp]:
     pointing away from the robot. A mug's handle then lies along the fingers, out of the jaw."""
     out = []
     for i, (axis, width) in enumerate(b.axes):
-        if width > WIDEST_M or width < 0.01:
+        if width > WIDEST_THING_M or width < 0.01:
             continue
         along = b.axes[1 - i][0]
         points = along if along @ ahead >= 0 else -along
@@ -139,7 +139,7 @@ def _cup(thing: dict, b: Box, ahead: Array) -> list[Grasp]:
     out_m = (size[0] - size[2]) / 2
     body = b.middle - handle * out_m
     toward = float(handle @ ahead)
-    if toward > 0.5 and size[2] <= WIDEST_M:
+    if toward > 0.5 and size[2] <= WIDEST_THING_M:
         at = body.copy()
         at[1] = b.bottom + float(np.clip(b.height * 0.4, 0.03, 0.05))
         across = np.cross(UP, handle)

@@ -430,6 +430,29 @@ impl SimConfig {
     fn columns(&self) -> Vec<(&'static str, usize)> {
         signals::columns(&self.inner)
     }
+
+    /// What the programs here and the practices that train their networks agree on, for `humanoid` and `duck`.
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn CONTRACT(py: Python<'_>) -> PyResult<Py<PyDict>> {
+        Ok(crate::contract::table(py)?.unbind())
+    }
+
+    /// The row that a network of ours sees of a moment: `still`, `walk` or `duck`, from its parts.
+    #[staticmethod]
+    #[pyo3(signature = (network, **parts))]
+    fn observation_row(network: &str, parts: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<f32>> {
+        crate::contract::observation_row(network, parts)
+    }
+
+    /// Of the humanoid with hands: where each part of the action begins. `None` for other robots.
+    #[getter]
+    fn action_at(&self) -> Option<std::collections::BTreeMap<&'static str, usize>> {
+        match &self.inner.machine {
+            Machine::Legs(_, walker) => walker.action_at().map(std::collections::BTreeMap::from),
+            _ => None,
+        }
+    }
 }
 
 /// Everything that the episodes of a robot need. `body` replaces the text of the robot's own body.

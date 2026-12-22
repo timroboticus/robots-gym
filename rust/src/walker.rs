@@ -14,37 +14,17 @@ use framework::prelude::*;
 use rand::Rng;
 use serde::Deserialize;
 
+pub use crate::contract::humanoid::*;
 use crate::kneel::Kneeler;
 use crate::skeleton::Skeleton;
 use crate::stance::{Stance, Wish};
 
-/// What the actions ask for at 1, within what the policy manages: speed ahead (m/s), turning right
-/// (rad/s) and speed to the right (m/s).
-const FULL: [f32; 3] = [0.5, 1.5, 0.5];
-/// The policy hardly turns on the spot, so it walks at least this fast while turning.
-const TURNING_MPS: f32 = 0.35;
-/// How the policy was trained.
-const RATE_HZ: f32 = 25.0;
-const ACTION_RAD: f32 = 0.25;
-
-/// How the rest was trained: `getup.py`, `copy_stairs.py` and `roam.py` in the training module.
-const FRAMES: usize = 5;
-const GETUP_RAD: f32 = 0.5;
-/// Actions beyond this are for holding the elbows against their stops.
-const MOST: f32 = 8.0;
 /// If it isn't up by then, it tries another way.
 const GETUP_S: f32 = 5.0;
-const WAYS: usize = 4;
-/// Kneeling: whether to be down (above 0), and where the hand should go from the trunk's origin, ahead, left and up (m).
-const KNEEL_ACTIONS: usize = 4;
 /// Bowing to the floor it leans far; below this it has fallen.
 const KNEEL_FALLEN_UP: f32 = 0.3;
 /// Told to stand, it falls back on getting up if it isn't standing by then.
 const KNEEL_UP_S: f32 = 6.0;
-/// Whether to stand still and reach, and to take a step.
-const STANCE_ACTIONS: usize = 2;
-/// Whether to keep the camera on a place, and where that is from the trunk's origin, ahead, left and up (m).
-const LOOK_ACTIONS: usize = 4;
 /// Height of the head's tilt axis over the trunk's origin, and how far ahead of the pan axis it is.
 const TILT_UP_M: f32 = 0.412;
 const TILT_AHEAD_M: f32 = 0.04;
@@ -52,39 +32,12 @@ const TILT_AHEAD_M: f32 = 0.04;
 const STEADY_S: f32 = 0.4;
 /// How far ahead the head is aimed for: what it asks holds until the next tick, and the servos take a little too.
 const HEAD_AHEAD_S: f32 = 0.04;
-pub const DEPTH_PX: (u32, u32) = (32, 18);
-pub const DEPTH_PIXELS: usize = (DEPTH_PX.0 * DEPTH_PX.1) as usize;
-/// On a course, the camera's picture is this much finer. Its middle pixels are those of the smaller one.
-const FINER: usize = 3;
-pub const CAMERA_PX: (u32, u32) = (DEPTH_PX.0 * FINER as u32, DEPTH_PX.1 * FINER as u32);
-const PILOT_HZ: f32 = 5.0;
-const PILOT_FRAMES: usize = 3;
-/// The pilot sees every other row and column.
-const PILOT_PIXELS: usize = DEPTH_PIXELS / 4;
-const PILOT_ROW: usize = PILOT_PIXELS + 10;
-
-/// On a course it also gets where the post is: sine and cosine to the right, distance, time since it
-/// saw it, and whether it ever did.
-const COURSE_ROW: usize = PILOT_ROW + 5;
-const COURSE_FAR_M: f32 = 5.0;
-/// And, for each pixel of its picture, the height of the tallest thing that the camera sees there:
+/// On a course, for each pixel of its picture, the height of the tallest thing that the camera sees there:
 /// a mug is too small for the pixels themselves.
 const COURSE_INPUTS: usize = PILOT_FRAMES * (COURSE_ROW + PILOT_PIXELS);
-/// Height of its eyes, and what counts as 1.
-const EYE_M: f32 = 0.82;
-const TALL_M: f32 = 0.1;
-/// How far from the floor a point may be to count as floor, at first and then again.
-const FLOOR_M: [f32; 2] = [0.12, 0.03];
-const COURSE_AGO_S: f32 = 5.0;
 /// A detector may take this long.
 const TRACK_S: f32 = 1.0;
 
-/// With `legs.bin`, which was trained by `legs.py`.
-const LEGS_FULL: [f32; 3] = [1.0, 1.5, 0.5];
-
-/// It climbs by this many pictures, this far apart: it can't see what is at its feet by now.
-const STAIRS_PICTURES: usize = 4;
-const STAIRS_AGO_S: f32 = 0.48;
 /// It goes on climbing for this long after it saw the last step: long enough to cross a landing.
 const STAIRS_OVER_S: f32 = 3.5;
 /// Half the angles of view of the depth camera, as tangents.
@@ -96,17 +49,6 @@ const STEP_UP_M: std::ops::Range<f32> = 0.03..0.17;
 const STEP_DOWN_M: std::ops::Range<f32> = 0.03..0.4;
 /// Nearer than this are its own feet.
 const STEP_FROM_M: f32 = 0.15;
-
-/// How fast a program of ours turns the arms when it holds them itself.
-const ARM_RAD_S: f32 = 2.0;
-/// A gripper is told to close this much past where its tips meet, so that they press on what they hold.
-const SQUEEZE_M: f32 = 0.003;
-
-/// Arms that hold something in front, for the left arm and then the right, as actions: shoulder pitch, roll, yaw,
-/// elbow pitch and roll. The upper arms hang, the forearms point ahead, and the jaws close across.
-pub const HOLDING: [f32; 10] = [
-    0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
-];
 
 /// How upright (the trunk's up) and how still it must be before it stands still with the program.
 const SETTLED_UP: f32 = 0.97;
@@ -445,6 +387,20 @@ impl Walker {
         } else {
             self.look_at() + LOOK_ACTIONS
         }
+    }
+
+    /// With hands, where each part of the action begins: the grippers' widths, whether the arms do as told and
+    /// their angles, kneeling, standing still and looking.
+    pub fn action_at(&self) -> Option<[(&'static str, usize); 5]> {
+        (!self.hands.is_empty()).then(|| {
+            [
+                ("hands", Self::ACTIONS),
+                ("arms", Self::ACTIONS + self.hands.len()),
+                ("kneel", self.kneel_at()),
+                ("stand", self.kneel_at() + KNEEL_ACTIONS),
+                ("look", self.look_at()),
+            ]
+        })
     }
 
     fn kneel_at(&self) -> usize {
@@ -1153,14 +1109,14 @@ impl Walker {
 
     /// A row of what the networks that climb and correct the walk remember.
     fn senses(&self, wish: [f32; 3], body: &Body) -> Vec<f32> {
-        let mut row = wish.to_vec();
-        row.extend(body.gyro);
-        row.extend(body.up.map(|u| -u));
-        row.extend(&body.angles);
-        row.extend(body.speeds.iter().map(|s| s * 0.05));
-        // Walking leaves far larger ones behind.
-        row.extend(self.last_action.iter().map(|a| a.clamp(-MOST, MOST)));
-        row
+        walk_row(
+            wish,
+            body.gyro,
+            body.up,
+            &body.angles,
+            &body.speeds,
+            &self.last_action,
+        )
     }
 
     fn look(&mut self, io: &ProgramIo, body: &Body) {
@@ -1245,18 +1201,20 @@ impl Walker {
                 .collect();
             return;
         };
-        let mut row = body.up.to_vec();
-        row.extend(body.gyro.map(|w| w * 0.25));
-        row.extend(&body.angles);
-        row.extend(body.speeds.iter().map(|s| s * 0.05));
-        row.extend(&self.last_action);
+        let row = still_row(
+            body.up,
+            body.gyro,
+            &body.angles,
+            &body.speeds,
+            &self.last_action,
+        );
         let mut seen = remember(&mut self.frames, row, FRAMES);
         seen.extend((0..WAYS).map(|way| f32::from(way == 0)));
         let [down, ahead, left, up] = self.kneel_wish;
         seen.extend([ahead, left, up, f32::from(down > 0.0)]);
         self.last_action = kneel.run(seen);
         for action in &mut self.last_action {
-            *action = action.clamp(-6.0, 6.0);
+            *action = action.clamp(-GETUP_MOST, GETUP_MOST);
         }
     }
 
@@ -1276,17 +1234,19 @@ impl Walker {
                 }
                 self.stepped = true;
                 stance.idle();
-                let mut row = body.up.to_vec();
-                row.extend(body.gyro.map(|w| w * 0.25));
-                row.extend(&body.angles);
-                row.extend(body.speeds.iter().map(|s| s * 0.05));
-                row.extend(&self.last_action);
+                let row = still_row(
+                    body.up,
+                    body.gyro,
+                    &body.angles,
+                    &body.speeds,
+                    &self.last_action,
+                );
                 let mut seen = remember(&mut self.frames, row, FRAMES);
                 seen.extend((0..WAYS).map(|way| f32::from(way == 0)));
                 seen.extend([ahead, left, up, 1.0]);
                 self.last_action = network.run(seen);
                 for action in &mut self.last_action {
-                    *action = action.clamp(-6.0, 6.0);
+                    *action = action.clamp(-GETUP_MOST, GETUP_MOST);
                 }
                 return;
             }
@@ -1321,16 +1281,18 @@ impl Walker {
         let Some(getup) = &self.extras.getup else {
             return;
         };
-        let mut row = body.up.to_vec();
-        row.extend(body.gyro.map(|w| w * 0.25));
-        row.extend(&body.angles);
-        row.extend(body.speeds.iter().map(|s| s * 0.05));
-        row.extend(&self.last_action);
+        let row = still_row(
+            body.up,
+            body.gyro,
+            &body.angles,
+            &body.speeds,
+            &self.last_action,
+        );
         let mut seen = remember(&mut self.frames, row, FRAMES);
         seen.extend((0..WAYS).map(|way| f32::from(way == self.tries % WAYS)));
         self.last_action = getup.run(seen);
         for action in &mut self.last_action {
-            *action = action.clamp(-6.0, 6.0);
+            *action = action.clamp(-GETUP_MOST, GETUP_MOST);
         }
     }
 }

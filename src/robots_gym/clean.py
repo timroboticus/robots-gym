@@ -43,16 +43,10 @@ STEP_IN_M = 0.25
 LIFT_M = 0.47
 """How far ahead a hand rises to table height."""
 HIGHEST_M = 0.9
-KNEEL_AT = 19
-STAND_AT = 23
-LOOK_AT = 25
-"""In the action: kneeling, then the place for the hand (ahead, left, up from the trunk), then
-standing still, then where the camera stays."""
 KNEELING, STANDING = 4, 5
 STEP_M = 0.2
 """The longest step it asks of `step.bin`."""
 LOWEST_M = 0.12
-WIDEST_M = 0.098
 HEAVIEST_KG = 0.9
 """What a gripper holds by friction: about 10 N between pads of rubber."""
 SECONDS = {
@@ -99,6 +93,12 @@ class CleanRule:
         self.config = config
         self.words = words
         self.arms = Arms(config)
+        at = config.action_at
+        if at is None:
+            raise ValueError("this needs the humanoid with hands")
+        self.at = at
+        """Where each part of the action begins: kneeling, then the place for the hand (ahead, left,
+        up from the trunk), then standing still, then where the camera stays."""
         self.view: RoomView | None = None
         self.dialogue: Dialogue | None = None
         self.queue: list[Task] = []
@@ -375,7 +375,7 @@ class CleanRule:
                 return side
             except Failed as f:
                 failed = f
-            if self.from_above and self.config.action_size > STAND_AT:
+            if self.from_above and self.config.action_size > self.at["stand"]:
                 side = yield from self._from_above(id)
                 if side is not None:
                     return side
@@ -439,7 +439,7 @@ class CleanRule:
     def _kneel_pick(self, id: str, what: str) -> Generator[Array, None, int]:
         """Walks up beside it, kneels with the hand on its side at it (`kneel.bin`), closes and
         stands up again."""
-        if self.config.action_size <= STAND_AT:
+        if self.config.action_size <= self.at["stand"]:
             raise Failed(Said.CANT_REACH, f"{what} on the floor")
         for attempt in range(2):
             b = box(self._thing(id))
@@ -1088,7 +1088,7 @@ class CleanRule:
         t0 = self.time_s
         ahead = ahead_of(facing)
         side = np.array([math.cos(facing), -math.sin(facing)])
-        stepping = self.stepping and self.config.action_size > STAND_AT + 1
+        stepping = self.stepping and self.config.action_size > self.at["stand"] + 1
         while self.time_s - t0 < 8.0:
             gap = stand - self._here()
             along = float(gap @ ahead)
@@ -1118,7 +1118,7 @@ class CleanRule:
                 far = min(far, self._edge_ahead() - (STAND_M - STEP_IN_M))
             if -0.05 < far < 0.1:
                 return
-            if self.stepping and self.config.action_size > STAND_AT + 1:
+            if self.stepping and self.config.action_size > self.at["stand"] + 1:
                 yield from self._step(ahead_of(self._heading()) * far)
                 return
             for _ in range(1 if far > 0 else 3):
@@ -1132,7 +1132,7 @@ class CleanRule:
         t0 = self.time_s
         while self.time_s - t0 < 4.0 and (self._mode() != STANDING or self.time_s - t0 < 0.5):
             action = self.rest()
-            action[STAND_AT] = 0.4
+            action[self.at["stand"]] = 0.4
             yield action
         if self._mode() != STANDING:
             return
@@ -1145,7 +1145,7 @@ class CleanRule:
         t0 = self.time_s
         while self.time_s - t0 < 1.0:
             action = self.rest()
-            action[STAND_AT] = 0.4
+            action[self.at["stand"]] = 0.4
             yield action
         yield from self._settle(0.5)
 
@@ -1394,38 +1394,39 @@ class CleanRule:
         """An action that keeps the arms and grippers as told."""
         action = np.zeros(self.config.action_size, dtype=np.float32)
         action[0], action[1], action[2] = ahead, turn, right
-        action[6:8] = self.open
-        action[8] = 1.0
-        action[9:19] = self.arms.action(self.angles + self.bias)
+        hands, arms, kneel = self.at["hands"], self.at["arms"], self.at["kneel"]
+        action[hands:arms] = self.open
+        action[arms] = 1.0
+        action[arms + 1 : kneel] = self.arms.action(self.angles + self.bias)
         if self.step_to is not None:
-            action[STAND_AT] = 0.4
-            action[STAND_AT + 1] = 1.0
+            action[self.at["stand"]] = 0.4
+            action[self.at["stand"] + 1] = 1.0
             off = self.step_to - self._here()
-            action[KNEEL_AT + 1] = float(off @ ahead_of(self._heading()))
-            action[KNEEL_AT + 2] = float(off @ -right_of(self._heading()))
+            action[self.at["kneel"] + 1] = float(off @ ahead_of(self._heading()))
+            action[self.at["kneel"] + 2] = float(off @ -right_of(self._heading()))
         held = self.kneel_at if self.kneel_at is not None else self.stand_at
         if held is not None:
             heading = self._heading()
             off = held - np.array(self.room["robot_at"])
-            action[KNEEL_AT + 1] = float(off[[0, 2]] @ ahead_of(heading))
-            action[KNEEL_AT + 2] = float(off[[0, 2]] @ -right_of(heading))
-            action[KNEEL_AT + 3] = off[1]
-            action[KNEEL_AT if self.kneel_at is not None else STAND_AT] = 1.0
+            action[self.at["kneel"] + 1] = float(off[[0, 2]] @ ahead_of(heading))
+            action[self.at["kneel"] + 2] = float(off[[0, 2]] @ -right_of(heading))
+            action[self.at["kneel"] + 3] = off[1]
+            action[self.at["kneel"] if self.kneel_at is not None else self.at["stand"]] = 1.0
         look = held if held is not None else self.focus
-        if look is not None and len(action) > LOOK_AT:
+        if look is not None and len(action) > self.at["look"]:
             heading = self._heading()
             off = np.asarray(look) - np.array(self.room["robot_at"])
-            action[LOOK_AT] = 1.0
-            action[LOOK_AT + 1] = float(off[[0, 2]] @ ahead_of(heading))
-            action[LOOK_AT + 2] = float(off[[0, 2]] @ -right_of(heading))
-            action[LOOK_AT + 3] = off[1]
+            action[self.at["look"]] = 1.0
+            action[self.at["look"] + 1] = float(off[[0, 2]] @ ahead_of(heading))
+            action[self.at["look"] + 2] = float(off[[0, 2]] @ -right_of(heading))
+            action[self.at["look"] + 3] = off[1]
         return action
 
     def walk(self, ahead: float, turn: float) -> Array:
         """Arms as walking wants them, unless it carries something; then they hang."""
         action = self.rest(ahead, turn)
         if self.carrying is None:
-            action[8] = -1.0
+            action[self.at["arms"]] = -1.0
         return action
 
 

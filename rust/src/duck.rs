@@ -12,15 +12,10 @@ use serde::Deserialize;
 use crate::arm::{own_body, with_meshes};
 use crate::walker::{Network, ahead_left_up, joint_limits, remember};
 
-/// How the network was trained: `duck.py` in the training module.
-pub const RATE_HZ: f32 = 50.0;
-const FRAMES: usize = 5;
-const ACTION_RAD: f32 = 0.25;
-const MOST: f32 = 4.0;
+pub use crate::contract::duck::*;
+
 /// Below this, it leans so far that walking is over.
 const FALLEN_UP: f32 = 0.5;
-/// It steps while asked for more than this share of what it can.
-const STILL: f32 = 0.05;
 
 /// The part of a robot's design that only this kind has.
 #[derive(Clone, Debug, Deserialize)]
@@ -156,21 +151,28 @@ impl Duck {
         });
         let joints: Vec<_> = joints.collect::<Option<_>>()?;
         let (angles, speeds): (Vec<f32>, Vec<f32>) = joints.into_iter().unzip();
-        let mut row = wish.to_vec();
-        row.extend(ahead_left_up(imu.gyro_rad_s));
-        row.extend(ahead_left_up(imu.up?));
-        row.extend(angles);
-        row.extend(speeds.iter().map(|s| 0.05 * s));
-        row.extend(&self.last);
         let rhythm = self.phase.map_or([0.0; 2], |phase| {
             let (sin, cos) = (TAU * phase).sin_cos();
             [sin, cos]
         });
-        for (switch, lifts) in self.switches.iter().zip([rhythm[0], -rhythm[0]]) {
-            row.push(f32::from(io.switch(switch).unwrap_or(lifts <= 0.0)));
+        let mut switches = [0.0; 2];
+        for ((pressed, switch), lifts) in switches
+            .iter_mut()
+            .zip(&self.switches)
+            .zip([rhythm[0], -rhythm[0]])
+        {
+            *pressed = f32::from(io.switch(switch).unwrap_or(lifts <= 0.0));
         }
-        row.extend(rhythm);
-        Some(row)
+        Some(row(
+            wish,
+            ahead_left_up(imu.gyro_rad_s),
+            ahead_left_up(imu.up?),
+            &angles,
+            &speeds,
+            &self.last,
+            switches,
+            rhythm,
+        ))
     }
 }
 

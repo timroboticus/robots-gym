@@ -1,0 +1,273 @@
+//! What the programs here and the practices that train their networks (the training module) must agree on: rates,
+//! scales, sizes and the rows that the networks see. `SimConfig.CONTRACT` and `SimConfig.observation_row` give it to
+//! Python (ADR 0049).
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+/// The humanoid: `walker.rs`.
+pub mod humanoid {
+    /// How the networks were trained.
+    pub const RATE_HZ: f32 = 25.0;
+    /// What the actions ask for at 1, within what the designers' policy manages: speed ahead (m/s), turning right
+    /// (rad/s) and speed to the right (m/s).
+    pub const FULL: [f32; 3] = [0.5, 1.5, 0.5];
+    /// The same with `legs.bin`, which was trained by `legs.py`.
+    pub const LEGS_FULL: [f32; 3] = [1.0, 1.5, 0.5];
+    /// The designers' policy hardly turns on the spot, so it walks at least this fast while turning.
+    pub const TURNING_MPS: f32 = 0.35;
+    /// A joint's angle from where it starts, for an action of 1: walking and climbing, then getting up, kneeling
+    /// and stepping.
+    pub const ACTION_RAD: f32 = 0.25;
+    pub const GETUP_RAD: f32 = 0.5;
+    /// How many rows the networks that move the joints remember.
+    pub const FRAMES: usize = 5;
+    /// Actions beyond this are for holding the elbows against their stops.
+    pub const MOST: f32 = 8.0;
+    /// And beyond this for getting up, kneeling and stepping.
+    pub const GETUP_MOST: f32 = 6.0;
+    /// In the rows: what the gyroscope's numbers are multiplied by when getting up, and joints' speeds always.
+    pub const GYRO_SCALE: f32 = 0.25;
+    pub const SPEED_SCALE: f32 = 0.05;
+    /// Ways of getting up, told as one number each.
+    pub const WAYS: usize = 4;
+    /// Kneeling: whether to be down (above 0), and where the hand should go from the trunk's origin, ahead, left
+    /// and up (m).
+    pub const KNEEL_ACTIONS: usize = 4;
+    /// Whether to stand still and reach, and to take a step.
+    pub const STANCE_ACTIONS: usize = 2;
+    /// Whether to keep the camera on a place, and where that is from the trunk's origin, ahead, left and up (m).
+    pub const LOOK_ACTIONS: usize = 4;
+    /// Width and height of the depth camera's picture.
+    pub const DEPTH_PX: (u32, u32) = (32, 18);
+    pub const DEPTH_PIXELS: usize = (DEPTH_PX.0 * DEPTH_PX.1) as usize;
+    /// On a course, the camera's picture is this much finer. Its middle pixels are those of the smaller one.
+    pub const FINER: usize = 3;
+    pub const CAMERA_PX: (u32, u32) = (DEPTH_PX.0 * FINER as u32, DEPTH_PX.1 * FINER as u32);
+    /// The pilot decides this often, remembers this many rows and sees every other row and column.
+    pub const PILOT_HZ: f32 = 5.0;
+    pub const PILOT_FRAMES: usize = 3;
+    pub const PILOT_PIXELS: usize = DEPTH_PIXELS / 4;
+    /// Beside the picture: up, turning, the last wish with that of the head, and the head's angles.
+    pub const PILOT_REST: usize = 10;
+    pub const PILOT_ROW: usize = PILOT_PIXELS + PILOT_REST;
+    /// On a course it also gets where the post is: sine and cosine to the right, distance, time since it saw it,
+    /// and whether it ever did, those two over these.
+    pub const COURSE_SEEN: usize = 5;
+    pub const COURSE_ROW: usize = PILOT_ROW + COURSE_SEEN;
+    pub const COURSE_FAR_M: f32 = 5.0;
+    pub const COURSE_AGO_S: f32 = 5.0;
+    /// Height of its eyes, and what counts as 1 of what the camera sees standing on the floor.
+    pub const EYE_M: f32 = 0.82;
+    pub const TALL_M: f32 = 0.1;
+    /// How far from the floor a point may be to count as floor, at first and then again.
+    pub const FLOOR_M: [f32; 2] = [0.12, 0.03];
+    /// It climbs by this many pictures, this far apart.
+    pub const STAIRS_PICTURES: usize = 4;
+    pub const STAIRS_AGO_S: f32 = 0.48;
+    /// How fast a program of ours turns the arms when it holds them itself.
+    pub const ARM_RAD_S: f32 = 2.0;
+    /// A gripper is told to close this much past where its tips meet, so that they press on what they hold.
+    pub const SQUEEZE_M: f32 = 0.003;
+    /// Arms that hold something in front, for the left arm and then the right, as actions: shoulder pitch, roll,
+    /// yaw, elbow pitch and roll. The upper arms hang, the forearms point ahead, and the jaws close across.
+    pub const HOLDING: [f32; 10] = [
+        0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
+    ];
+
+    /// What getting up, kneeling and stepping remember of a moment.
+    pub fn still_row(
+        up: [f32; 3],
+        gyro: [f32; 3],
+        angles: &[f32],
+        speeds: &[f32],
+        last: &[f32],
+    ) -> Vec<f32> {
+        let mut row = up.to_vec();
+        row.extend(gyro.map(|w| w * GYRO_SCALE));
+        row.extend(angles);
+        row.extend(speeds.iter().map(|s| s * SPEED_SCALE));
+        row.extend(last);
+        row
+    }
+
+    /// What the networks that correct the walk and climb remember of a moment: the wish ahead, left and turning
+    /// left.
+    pub fn walk_row(
+        wish: [f32; 3],
+        gyro: [f32; 3],
+        up: [f32; 3],
+        angles: &[f32],
+        speeds: &[f32],
+        last: &[f32],
+    ) -> Vec<f32> {
+        let mut row = wish.to_vec();
+        row.extend(gyro);
+        row.extend(up.map(|u| -u));
+        row.extend(angles);
+        row.extend(speeds.iter().map(|s| s * SPEED_SCALE));
+        // Walking leaves far larger ones behind.
+        row.extend(last.iter().map(|a| a.clamp(-MOST, MOST)));
+        row
+    }
+}
+
+/// A small robot on legs: `duck.rs`.
+pub mod duck {
+    pub const RATE_HZ: f32 = 50.0;
+    pub const FRAMES: usize = 5;
+    pub const ACTION_RAD: f32 = 0.25;
+    pub const MOST: f32 = 4.0;
+    /// It steps while asked for more than this share of what it can.
+    pub const STILL: f32 = 0.05;
+    pub const SPEED_SCALE: f32 = 0.05;
+
+    /// What its network remembers of a moment: the wish ahead, left and turning left, then the switches under its
+    /// feet and the sine and cosine of its rhythm.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row(
+        wish: [f32; 3],
+        gyro: [f32; 3],
+        up: [f32; 3],
+        angles: &[f32],
+        speeds: &[f32],
+        last: &[f32],
+        switches: [f32; 2],
+        rhythm: [f32; 2],
+    ) -> Vec<f32> {
+        let mut row = wish.to_vec();
+        row.extend(gyro);
+        row.extend(up);
+        row.extend(angles);
+        row.extend(speeds.iter().map(|s| SPEED_SCALE * s));
+        row.extend(last);
+        row.extend(switches);
+        row.extend(rhythm);
+        row
+    }
+}
+
+/// `SimConfig.CONTRACT`.
+pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    use humanoid as h;
+    let humanoid = PyDict::new(py);
+    for (key, value) in [
+        ("rate_hz", h::RATE_HZ),
+        ("turning_mps", h::TURNING_MPS),
+        ("action_rad", h::ACTION_RAD),
+        ("getup_rad", h::GETUP_RAD),
+        ("most", h::MOST),
+        ("getup_most", h::GETUP_MOST),
+        ("gyro_scale", h::GYRO_SCALE),
+        ("speed_scale", h::SPEED_SCALE),
+        ("pilot_hz", h::PILOT_HZ),
+        ("course_far_m", h::COURSE_FAR_M),
+        ("course_ago_s", h::COURSE_AGO_S),
+        ("eye_m", h::EYE_M),
+        ("tall_m", h::TALL_M),
+        ("stairs_ago_s", h::STAIRS_AGO_S),
+        ("arm_rad_s", h::ARM_RAD_S),
+        ("squeeze_m", h::SQUEEZE_M),
+    ] {
+        humanoid.set_item(key, exact(value)?)?;
+    }
+    for (key, value) in [
+        ("frames", h::FRAMES),
+        ("ways", h::WAYS),
+        ("kneel_actions", h::KNEEL_ACTIONS),
+        ("stance_actions", h::STANCE_ACTIONS),
+        ("look_actions", h::LOOK_ACTIONS),
+        ("finer", h::FINER),
+        ("pilot_frames", h::PILOT_FRAMES),
+        ("pilot_rest", h::PILOT_REST),
+        ("course_seen", h::COURSE_SEEN),
+        ("stairs_pictures", h::STAIRS_PICTURES),
+    ] {
+        humanoid.set_item(key, value)?;
+    }
+    humanoid.set_item("full", exact_all(&h::FULL)?)?;
+    humanoid.set_item("legs_full", exact_all(&h::LEGS_FULL)?)?;
+    humanoid.set_item("floor_m", exact_all(&h::FLOOR_M)?)?;
+    humanoid.set_item("holding", exact_all(&h::HOLDING)?)?;
+    humanoid.set_item("depth_px", h::DEPTH_PX)?;
+    humanoid.set_item("camera_px", h::CAMERA_PX)?;
+    let pilot_px = (h::DEPTH_PX.0 / 2, h::DEPTH_PX.1 / 2);
+    humanoid.set_item("pilot_px", pilot_px)?;
+
+    let duck = PyDict::new(py);
+    for (key, value) in [
+        ("rate_hz", duck::RATE_HZ),
+        ("action_rad", duck::ACTION_RAD),
+        ("most", duck::MOST),
+        ("still", duck::STILL),
+        ("speed_scale", duck::SPEED_SCALE),
+    ] {
+        duck.set_item(key, exact(value)?)?;
+    }
+    duck.set_item("frames", duck::FRAMES)?;
+
+    let out = PyDict::new(py);
+    out.set_item("humanoid", humanoid)?;
+    out.set_item("duck", duck)?;
+    Ok(out)
+}
+
+/// As written here, not with the digits that `f32` adds.
+fn exact(value: f32) -> PyResult<f64> {
+    Ok(value.to_string().parse::<f64>()?)
+}
+
+fn exact_all(values: &[f32]) -> PyResult<Vec<f64>> {
+    values.iter().map(|v| exact(*v)).collect()
+}
+
+/// `SimConfig.observation_row`: the row that a network of the programs here sees, from the parts of a moment.
+pub fn observation_row(network: &str, parts: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<f32>> {
+    let get = |name: &str| -> PyResult<Vec<f32>> {
+        let value = parts.and_then(|p| p.get_item(name).ok().flatten());
+        let value = value.ok_or_else(|| PyValueError::new_err(format!("needs `{name}`")))?;
+        value.extract()
+    };
+    let three = |name: &str| -> PyResult<[f32; 3]> {
+        get(name)?
+            .try_into()
+            .map_err(|_| PyValueError::new_err(format!("`{name}` needs three numbers")))
+    };
+    let two = |name: &str| -> PyResult<[f32; 2]> {
+        get(name)?
+            .try_into()
+            .map_err(|_| PyValueError::new_err(format!("`{name}` needs two numbers")))
+    };
+    Ok(match network {
+        "still" => humanoid::still_row(
+            three("up")?,
+            three("gyro")?,
+            &get("angles")?,
+            &get("speeds")?,
+            &get("last")?,
+        ),
+        "walk" => humanoid::walk_row(
+            three("wish")?,
+            three("gyro")?,
+            three("up")?,
+            &get("angles")?,
+            &get("speeds")?,
+            &get("last")?,
+        ),
+        "duck" => duck::row(
+            three("wish")?,
+            three("gyro")?,
+            three("up")?,
+            &get("angles")?,
+            &get("speeds")?,
+            &get("last")?,
+            two("switches")?,
+            two("rhythm")?,
+        ),
+        _ => {
+            let message = format!("no network `{network}`: still, walk or duck");
+            return Err(PyValueError::new_err(message));
+        }
+    })
+}

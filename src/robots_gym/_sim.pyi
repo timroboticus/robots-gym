@@ -12,6 +12,11 @@ Signals = dict[str, NDArray[Any]]
 Numbers = Sequence[float] | NDArray[Any]
 
 class SimConfig:
+    CONTRACT: dict[str, dict[str, Any]]
+    @staticmethod
+    def observation_row(network: str, **parts: Numbers) -> list[float]: ...
+    @property
+    def action_at(self) -> dict[str, int] | None: ...
     def __init__(
         self, robot_ron: str, world: WorldConfig, objects: Path | None, bodies: Path
     ) -> None: ...

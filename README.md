@@ -362,6 +362,23 @@ folder that is.
 - It can't see behind itself or anything nearer than 0.3 m.
 - `python -m robots_gym.practice OUT.json [--hands]` writes the robot alone in MuJoCo's format (`mjcf`), with what each
   drive does (`joints`), to practise in another simulator. `SimConfig.practice()` returns the same.
+- `SimConfig.CONTRACT` is what the programs here and the practices that train their networks must agree on (ADR 0049
+  in the root), for the `humanoid` and the `duck` (a small robot on legs), as `rust/src/contract.rs` has it: the
+  networks' `rate_hz` and `frames`; `action_rad` (walking and climbing) and `getup_rad` (getting up, kneeling,
+  stepping) per action of 1; `most` and `getup_most`, the largest actions they see; `gyro_scale` and `speed_scale` in
+  their rows; what an action of 1 asks of the walk, `full` and with `legs.bin` `legs_full` (ahead m/s, turning right
+  rad/s, right m/s), and `turning_mps`; `ways` of getting up; `kneel_actions`, `stance_actions`, `look_actions`; the
+  cameras' `depth_px`, `camera_px` (`finer` times as fine) and `pilot_px`; the pilot's `pilot_hz`, `pilot_frames`,
+  `pilot_rest` (numbers beside the picture) and on a course `course_seen`, `course_far_m`, `course_ago_s`, `eye_m`,
+  `tall_m`, `floor_m`; climbing's `stairs_pictures` and `stairs_ago_s`; `arm_rad_s`, `squeeze_m` and `holding` (the
+  arms holding things in front, as actions). The duck's: `rate_hz`, `frames`, `action_rad`, `most`, `still` (the share
+  of its fastest below which it stands) and `speed_scale`.
+- `SimConfig.observation_row(network, **parts)` builds the row that a network of ours sees of a moment, as the program
+  does: `still` (getting up, kneeling, stepping: `up`, `gyro`, `angles` from the start, `speeds`, `last`), `walk`
+  (`legs.bin` and climbing: `wish` ahead, left and turning left, then `gyro`, `up`, `angles`, `speeds`, `last`) or
+  `duck` (as `walk`, then `switches` and `rhythm`).
+- `SimConfig.action_at`: of the humanoid with hands, where each part of its action begins, as a dict: `hands`, `arms`
+  (whether they do as told, then their angles), `kneel`, `stand` and `look`. `None` for other robots.
 - Every robot's file has `roles` (framework's `roles`, ADR 0035): its legs with their feet and knees, its arms with
   their hands, its head with its camera. The programs here find the parts by them, and building the robot checks them
   against its body. `SimConfig.practice()` returns them too, as `roles`, with the names its `mjcf` gives: `legs` (each
@@ -418,7 +435,7 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
   `power_lost` or `timeout`.
 - `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it with what the robot measures and sees, or with `place=False` only lifts.
   On 50 unseen tables it placed the block 50 times, `baseball` 48, `clock_alarm` 32 and `clock` 26 times: high things fall over.
-- `ArmPolicy(config, file)`: a network from `go-task arm:train` in training, as `observations -> actions` for `PickTask`, with its `macs`.
+- `ArmPolicy(config, file)`: a network from `go-task gpu:train ROBOT=arm` in training, as `observations -> actions` for `PickTask`, with its `macs`.
   Ours is `robots/so101/pick.bin`; it practised with blocks of 3 to 5.5 cm, and in 40 % of its tries with a joint that failed: limp, or
   with a dead servo that says nothing. Where a silent joint leaves the hand unknown, `PickTask` gives the goal and the thing from the
   arm's base instead.
