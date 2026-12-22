@@ -440,7 +440,11 @@ const SIGNALS: &[(&str, Width, Write)] = &[
             let at = r.pose.translation.xz();
             let step = r.episode.stairs.as_ref().map_or(0.0, |s| s.height_at(at));
             let terrain = r.episode.terrain.as_ref().map(|t| t.height_at(at));
-            out[0] = if step > 0.0 { step } else { terrain.unwrap_or(0.0) };
+            out[0] = if step > 0.0 {
+                step
+            } else {
+                terrain.unwrap_or(0.0)
+            };
         },
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),

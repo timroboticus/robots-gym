@@ -1734,6 +1734,7 @@ mod tests {
             fallen: false,
             fallen_where: "open".into(),
             stairs_m: None,
+            terrain: None,
             course: false,
             fine_depth: false,
             lighting: None,

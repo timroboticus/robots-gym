@@ -224,7 +224,8 @@ impl SimConfig {
         if world.terrain.is_some()
             && (world.furnished || world.course || world.fallen || machine.at_table())
         {
-            let message = "`terrain` is for an arena: not with `furnished`, `course`, `fallen` or an arm";
+            let message =
+                "`terrain` is for an arena: not with `furnished`, `course`, `fallen` or an arm";
             return Err(PyValueError::new_err(message));
         }
         if world
