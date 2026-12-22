@@ -27,6 +27,8 @@ from robots_gym.vocabulary import WORDS, Vocabulary
 RIGHT, LEFT = 1, 0
 MARGIN_RAD = 0.2
 """How far its kinematics keep the arms' joints from their limits, where they can."""
+END_RAD = 0.02
+"""A joint nearer its limit than this is at its end."""
 WALK_M = 0.42
 """Free floor around its middle while it walks: its hands hang 0.35 m to each side."""
 STAND_M = 0.56
@@ -509,10 +511,13 @@ class CleanRule:
         step_in: float = 0.0,
         across: Array | None = None,
     ) -> float:
-        """How near a hand gets there, after stepping `step_in` ahead."""
+        """How near a hand gets there, after stepping `step_in` ahead. Where that takes a joint to
+        its end, never: a servo at its end can't hold the arm up, and the robot falls reaching."""
         local_at, local_points, local_across = self._to_trunk(at, points, across)
         local_at[2] += step_in
-        return self._solve(side, local_at, local_points, local_across, None, MARGIN_RAD)[1]
+        q, off = self._solve(side, local_at, local_points, local_across, None, MARGIN_RAD)
+        low, high = self._limits[5 * side : 5 * side + 5].T
+        return math.inf if np.minimum(q - low, high - q).min() < END_RAD else off
 
     def _take(
         self, id: str, what: str, two_hands: bool = True
@@ -1255,7 +1260,9 @@ class CleanRule:
         ahead = LIFT_M if self.edge is None else min(self._edge_ahead() - 0.09, 0.5)
         for over in (0.03, 0.01, 0.0):
             lift = np.array([local_at[0], local_at[1] + over, -ahead])
-            q, off = self._solve(side, lift, np.array([0.0, 0.0, -1.0]), local_across)
+            q, off = self._solve(
+                side, lift, np.array([0.0, 0.0, -1.0]), local_across, None, MARGIN_RAD
+            )
             if off < 0.03:
                 break
         else:

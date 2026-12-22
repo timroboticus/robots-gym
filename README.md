@@ -591,6 +591,8 @@ repository). It is a first version: most tasks end in a report of what it can't 
 - The humanoid's hands: `SimConfig.hand_grip(angles)`, `hand_limits_rad`, and `reach(..., side=)` for its arms'
   kinematics. `robots_gym.reach`: `Floor(true_room["free"])` with
   `path(start, goal, radius)`, and `wrap(angle)`, an angle in radians brought to -π to π (floats or arrays).
+- Known issue: the cleaning rule's reach is alpha. In 200 rooms it falls while reaching as often as before the one
+  solver (ADR 0051), but such a fall breaks a part in 10 rooms against 3 (5.0 % [2.8, 9.0] against 1.5 % [0.5, 4.3]).
 - `Cleaning(operator=None, seed=0)` is a task and policy at once for `view`: the operator (scripted by default)
   talks whenever the robot is free, and the caption shows it. `clean_room(world, seed)` does the same without a
   window and returns an `Outcome` with the score, records, whether it fell and what it was doing then
