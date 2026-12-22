@@ -212,7 +212,7 @@ class Vocabulary:
         return self.say.get(cls, cls)
 
     def plural_name(self, noun: str) -> str:
-        if noun in self.groups:
+        if noun in self.groups or (noun in self.kinds_of and noun.endswith("s")):
             return noun
         return plural(self.name(noun))
 

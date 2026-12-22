@@ -116,6 +116,28 @@ the next episode goes on with the same robot until something essential breaks.
 `build()` raises `ValueError` listing every wiring problem, and gives a Python
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
+`world.at(level)` is the same world made harder, from itself at `level` 0 (the very same `WorldConfig`, so the same
+bits) to hard bounds at 1: wind up to 12 m/s (not in furnished rooms, which are indoors), dust down to 3 m of sight (not on a course), a dusty floor of friction 0.3
+to 0.5 (from 0.7), the messiest rooms from recipes, steps up to 18 cm (only if it has `stairs_m`), wear up to 0.3 (only
+with `damage`), and above 0.5 dim, flickering and dark light (only if `lighting` is set). Ranges only grow with
+`level`; what is already harder stays.
+
+### Scenarios: worlds to examine on
+`robots_gym.scenarios` keeps the seeds that examine apart from those that train. `is_test(seed)` is true for one seed
+in 16, by a hash of it. `test_seeds(base)` yields them from `base` up; `train_seed(rng)` draws a 63-bit seed that is
+none. `RobotVectorEnv(..., train_only=True)` starts its episodes on such seeds only (off by default, which keeps the
+seeds it always drew).
+
+`SCENARIOS` names a `Scenario(name, world, count, base)` for each kind of world here: `humanoid-getup`,
+`humanoid-walk`, `humanoid-kneel`, `humanoid-step`, `humanoid-stairs`, `humanoid-rooms`, `humanoid-living-room`,
+`humanoid-course`, `rover-goal`, `arm-pick` and `lekiwi-fetch`. `episode_seeds` are its first `count` test seeds from
+`base`, `seeds(n)` the first `n`, `reset_options()` `{"episode_seeds": [...]}` for `reset`, and `at(level)` the same
+seeds in a harder world. Each scenario has seeds of its own.
+
+`examples/worlds_report.py [SCENARIO...] [--worlds 20] [--level 0] [--check]` prints each scenario's settings and text
+histograms of what was drawn: the way to the goal, wind, light, battery and, in rooms from recipes, the objects.
+`--check` also builds the first worlds twice and compares them.
+
 ### Tasks
 Subclass `Task` for your own; no Rust needed. Everything is vectorised: every signal has shape
 (N, width) for N environments, also those of a single number. This one rewards speed:
@@ -207,7 +229,8 @@ python -m robots_gym.get humanoid   # into ~/.cache/robots, or --folder FOLDER
 ```
 
 They are not part of this package: the body is CC-BY-SA-4.0 and the policy MIT (`CREDITS.txt`). With
-another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
+another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in. `robots_gym.config.bodies_folder()` says which
+folder that is.
 
 - Actions are walking ahead (1 is 1 m/s), turning right (1.5 rad/s), stepping to the right (0.5 m/s),
   finding its own way, and turning its head to the right and up. At 0 the head looks ahead and 30° down.
@@ -439,6 +462,20 @@ it. No language model: a vocabulary, a small grammar and keyword rules, so the s
   with a `caption()` for the window. `exam(seed)` is all of it for one room. Your robot needs `hear(sentence) ->
   Reply` (at once) and `work() -> Reply | None` (a report, or None when it has nothing to do); an operator
   `respond(reply) -> str | None`.
+- `robots_gym.tasks.TaskSampler(room, capabilities, difficulty)` draws tasks for any `RoomView`:
+  `sample(rng)` (a `random.Random`) returns a chain of 1 to 3 tasks, longer with `difficulty` (0 to 1), of every
+  `Kind` that the robot can do. Each means one thing of the room alone, or all of a class ("all the cups"), and has
+  its `ids` resolved; `Dialogue(room)` hears `task.words()` as that very task, one sentence after another. Difficulty
+  opens ways of naming things in this order: the noun, its colour, where it is, the nearest, "the other one" (after a
+  task about one of its class) and "all the". Tasks of a chain are about different classes, and `tidy`, `come_here`
+  and `stop` only end one, so that doing a task doesn't change what the next means.
+  `capabilities_from(roles, wheels=False)` takes the roles of `SimConfig.practice()`: `HAND` if an arm has a hand,
+  `MOVE` with legs or wheels. Without a hand it asks for nothing but `stop` and `come_here`; without moving, for no
+  `tidy`, `vacuum` or `come_here` and nothing on or to the floor (`NEEDS` has what each kind needs).
+  `ScriptedOperator(room, seed, sampler=...)` says such a chain one task at a time instead of its own script, and
+  `done` says for each whether it was done when the robot fell quiet; `exam(seed, difficulty=0.5,
+  capabilities=...)` does that in a `random_room`, with `chain` and `chain_done` in the `Exam`. `achieved(task,
+  room)` is whether a room is as a resolved task wants it.
 - `robots_gym.chat.Typed()` is an operator who types, on a thread so that a window keeps running;
   `python -m robots_gym.chat` talks to the stub robot in the terminal.
 - `examples/clean.py --operator script|human` runs either, in the terminal or with `--view` beside the viewer, which

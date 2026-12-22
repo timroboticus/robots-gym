@@ -13,6 +13,8 @@ from typing import Protocol
 
 from robots_gym.language import Dialogue, Reply, Said, _ing
 from robots_gym.tasks import (
+    HAND,
+    MOVE,
     NEAR_M,
     Dirt,
     Item,
@@ -23,6 +25,7 @@ from robots_gym.tasks import (
     RoomView,
     Target,
     Task,
+    TaskSampler,
     at_place,
     candidates,
     describe,
@@ -492,6 +495,7 @@ class ScriptedOperator:
         several: float = 0.35,
         changes: float = 0.12,
         most_sentences: int = 40,
+        sampler: TaskSampler | None = None,
     ) -> None:
         self.room = room
         self.rng = random.Random(seed)
@@ -519,11 +523,17 @@ class ScriptedOperator:
         self.misunderstood: list[str] = []
         self.unexpected: list[tuple[str, str]] = []
         self._answer_where: Relation | None = None
+        self.chain = sampler.sample(self.rng) if sampler else None
+        self._told = 0
+        self.done: list[bool] = []
+        """Of each task of the chain, whether it was done when the robot fell quiet."""
 
     def score(self) -> Score:
         return judge(self.room, self.dirt_before, self.wanted_open)
 
     def respond(self, reply: Reply | None) -> str | None:
+        if reply is None and self.chain is not None:
+            return self._next_of_chain()
         if reply is None:
             self._check()
             return self._next()
@@ -550,6 +560,18 @@ class ScriptedOperator:
                         self.given_up.update(d.id for d in self.room.dirt())
                 return self._say(self.rng.choice(ACKS)) if self.rng.random() < 0.3 else None
         return None
+
+    def _next_of_chain(self) -> str | None:
+        assert self.chain is not None
+        if self._told:
+            self.done.append(achieved(self.chain[self._told - 1], self.room))
+            if not self.done[-1]:
+                self.misunderstood.append(self.said[-1])
+        if self._told == len(self.chain):
+            self.finished = True
+            return None
+        self._told += 1
+        return self._say(self.chain[self._told - 1].words(self.words))
 
     def _say(self, text: str) -> str:
         self.said.append(text)
@@ -1171,6 +1193,34 @@ class ScriptedOperator:
         return text[:1].upper() + text[1:]
 
 
+def achieved(task: Task, room: RoomView) -> bool:
+    """Whether `room` is as a resolved `task` wants it. Stopping and coming here always are."""
+    items = room.items()
+    by_id = {i.id: i for i in items}
+    chosen = [by_id[i] for i in (task.target.ids if task.target else ()) if i in by_id]
+    match task.kind:
+        case Kind.PICK_UP:
+            return all(i.on == "robot" for i in chosen)
+        case Kind.PUT:
+            assert task.destination is not None
+            return all(at_place(i, task.destination, items) for i in chosen)
+        case Kind.PUT_AWAY:
+            return all(in_place(i, by_id) for i in chosen)
+        case Kind.WIPE:
+            return not any(is_dirty(i, room) for i in chosen)
+        case Kind.OPEN | Kind.CLOSE:
+            return all(i.open == (task.kind is Kind.OPEN) for i in chosen)
+        case Kind.TIDY:
+            area = task.area
+            return all(
+                in_place(i, by_id) or (area is not None and not at_place(i, area, items))
+                for i in items
+            )
+        case Kind.VACUUM:
+            return not any(d.amount >= 0.05 and dirt_at(d, task.area, items) for d in room.dirt())
+    return True
+
+
 @dataclass
 class Exam:
     """The result of one room."""
@@ -1180,12 +1230,30 @@ class Exam:
     log: list[tuple[str, str]] = field(default_factory=list)
     misunderstood: list[str] = field(default_factory=list)
     unexpected: list[tuple[str, str]] = field(default_factory=list)
+    chain: list[Task] = field(default_factory=list)
+    """The sampled tasks, with a `TaskSampler`."""
+    chain_done: int = 0
 
 
-def exam(seed: int, **operator) -> Exam:
-    """A generated room, cleaned by the stub robot as the scripted operator asks."""
+def exam(
+    seed: int,
+    difficulty: float | None = None,
+    capabilities: frozenset[str] = frozenset({HAND, MOVE}),
+    **operator,
+) -> Exam:
+    """A generated room, cleaned by the stub robot as the scripted operator asks. With a
+    `difficulty`, the operator asks for a chain from a `TaskSampler` instead, one task at a time."""
     room = random_room(seed)
     robot = StubRobot(room)
-    person = ScriptedOperator(room, seed, **operator)
+    sampler = None if difficulty is None else TaskSampler(room, capabilities, difficulty)
+    person = ScriptedOperator(room, seed, sampler=sampler, **operator)
     log = converse(person, robot)
-    return Exam(seed, person.score(), log, person.misunderstood, person.unexpected)
+    return Exam(
+        seed,
+        person.score(),
+        log,
+        person.misunderstood,
+        person.unexpected,
+        person.chain or [],
+        sum(person.done),
+    )

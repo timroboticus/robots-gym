@@ -5,12 +5,13 @@ against what the robot knows of a room: anything that satisfies `RoomView`.
 """
 
 import math
+import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol
 
-from robots_gym.vocabulary import WORDS, Vocabulary
+from robots_gym.vocabulary import WORDS, Vocabulary, plural
 
 NEAR_M = 1.2
 """How far "by the door" reaches."""
@@ -386,3 +387,190 @@ def describe(
         if [i.id for i in candidates(t, room, kind, words=words)] == [item.id]:
             return t
     return None
+
+
+HAND = "hand"
+"""A capability: it can grip, so it can move things, open them and clean."""
+MOVE = "move"
+"""A capability: it goes about the room, on legs or wheels, and reaches the floor."""
+NEEDS: dict[Kind, frozenset[str]] = {
+    Kind.PICK_UP: frozenset({HAND}),
+    Kind.PUT: frozenset({HAND}),
+    Kind.PUT_AWAY: frozenset({HAND}),
+    Kind.WIPE: frozenset({HAND}),
+    Kind.OPEN: frozenset({HAND}),
+    Kind.CLOSE: frozenset({HAND}),
+    Kind.TIDY: frozenset({HAND, MOVE}),
+    Kind.VACUUM: frozenset({HAND, MOVE}),
+    Kind.COME_HERE: frozenset({MOVE}),
+    Kind.STOP: frozenset(),
+}
+LAST = (Kind.TIDY, Kind.COME_HERE, Kind.STOP)
+"""Kinds that end a chain: they move many things or the robot, which would change what later
+tasks mean."""
+RUNGS = ("noun", "colour", "where", "nearest", "other", "every")
+"""Ways of naming what a task is about, from the plainest; difficulty opens them in this order."""
+
+
+def capabilities_from(roles: dict, wheels: bool = False) -> frozenset[str]:
+    """What a robot can do from its roles (`SimConfig.practice()["roles"]`): `hand` if an arm has
+    one, `move` if it has legs, or `wheels`."""
+    found = set()
+    if any(arm.get("hand") for arm in roles.get("arms", ())):
+        found.add(HAND)
+    if roles.get("legs") or wheels:
+        found.add(MOVE)
+    return frozenset(found)
+
+
+class TaskSampler:
+    """Draws chains of tasks for a room that `Dialogue.hear` understands from their words, each
+    meaning one thing in the room (or all of a class, said so) and resolved to its ids.
+
+    `difficulty` 0 to 1 makes chains longer (1 to 3 tasks) and opens more ways of naming things:
+    by noun, colour, where it is, nearest, "the other one" and "all the". Tasks need what
+    `capabilities` has (`NEEDS`). Tasks of a chain are about different classes, so that doing one
+    doesn't change what the next means.
+    """
+
+    def __init__(
+        self,
+        room: RoomView,
+        capabilities: frozenset[str] = frozenset({HAND, MOVE}),
+        difficulty: float = 0.0,
+        words: Vocabulary = WORDS,
+    ) -> None:
+        self.room = room
+        self.capabilities = capabilities
+        self.difficulty = min(max(difficulty, 0.0), 1.0)
+        self.words = words
+        self.kinds = [k for k in Kind if NEEDS[k] <= capabilities]
+        self.rungs = RUNGS[: 1 + round(self.difficulty * (len(RUNGS) - 1))]
+        self._places = words.place_words()
+        self._things = words.thing_words()
+
+    def sample(self, rng: random.Random) -> list[Task]:
+        length = 1 + rng.randint(0, round(2 * self.difficulty))
+        chain: list[Task] = []
+        used: set[str] = set()
+        for _ in range(8 * length):
+            if len(chain) == length or (chain and chain[-1].kind in LAST):
+                break
+            task = self._task(rng, chain, used, last=len(chain) == length - 1)
+            if task is not None:
+                chain.append(task)
+        return chain
+
+    def _canon(self, cls: str, many: bool = False) -> str:
+        """The class, group, kind or area that the words for `cls` are heard as."""
+        name = self.words.name(cls)
+        said = tuple((plural(name) if many else name).split())
+        found = self._things.get(said) or self._places.get(said)
+        return found[0] if found else cls
+
+    def _relation(self, relation: Relation) -> Relation:
+        if relation.place == "floor":
+            return relation
+        return Relation(relation.prep, self._canon(relation.place))
+
+    def _task(
+        self, rng: random.Random, chain: list[Task], used: set[str], last: bool
+    ) -> Task | None:
+        kinds = [k for k in self.kinds if last or k not in LAST]
+        if not kinds:
+            return None
+        kind = rng.choice(kinds)
+        items = self.room.items()
+        moves = MOVE in self.capabilities
+        if kind in (Kind.STOP, Kind.COME_HERE):
+            return Task(kind)
+        if kind in (Kind.TIDY, Kind.VACUUM):
+            areas = sorted({i.area for i in items if i.area})
+            choices: list[Relation | None] = [None, *(Relation("in", a) for a in areas)]
+            if kind is Kind.VACUUM:
+                pieces = sorted(
+                    {self._canon(i.cls) for i in items if i.cls in self.words.furniture}
+                )
+                choices += [Relation("by", p) for p in pieces]
+            return Task(kind, area=rng.choice(choices))
+        things = [i for i in items if i.cls in self.words.things and i.on != "robot"]
+        pool = {
+            Kind.PICK_UP: things,
+            Kind.PUT: things,
+            Kind.PUT_AWAY: [i for i in things if i.belongs],
+            Kind.WIPE: [
+                i
+                for i in items
+                if i.cls in self.words.furniture and i.open is None and i.cls != "rug"
+            ],
+            Kind.OPEN: [i for i in items if i.open is False],
+            Kind.CLOSE: [i for i in items if i.open is True],
+        }[kind]
+        pool = [i for i in pool if moves or i.on is not None]
+        before = chain[-1].target if chain else None
+        others = []
+        if "other" in self.rungs and before and len(before.ids) == 1 and not before.every:
+            others = [
+                i for i in pool if self._canon(i.cls) == before.noun and i.id != before.ids[0]
+            ]
+        if before and others and rng.random() < 0.5:
+            item = rng.choice(others)
+            target = self._name(item, kind, rng, ["other"], before.ids)
+        else:
+            pool = [i for i in pool if self._canon(i.cls) not in used]
+            if not pool:
+                return None
+            item = rng.choice(pool)
+            rungs = [r for r in self.rungs if r != "other"]
+            rng.shuffle(rungs)
+            target = self._name(item, kind, rng, rungs)
+        if target is None:
+            return None
+        destination = None
+        if kind is Kind.PUT:
+            places = sorted(
+                {self._canon(i.cls) for i in items if i.cls in self.words.furniture}
+                - {"door", "window"}
+            )
+            relations = [Relation(self.words.prep_for(p), p) for p in places]
+            relations += [Relation("on", "floor")] if moves else []
+            destination = rng.choice(relations) if relations else None
+            if destination is None:
+                return None
+        used.add(self._canon(item.cls))
+        return Task(kind, target, destination)
+
+    def _name(
+        self,
+        item: Item,
+        kind: Kind,
+        rng: random.Random,
+        rungs: Sequence[str],
+        exclude: tuple[str, ...] = (),
+    ) -> Target | None:
+        """The first of `rungs` that names `item` alone (or all of its class, for `every`)."""
+        items = self.room.items()
+        noun = self._canon(item.cls)
+        for rung in rungs:
+            if rung == "noun":
+                target = Target(noun)
+            elif rung == "colour" and item.colour:
+                target = Target(noun, item.colour)
+            elif rung == "where":
+                places = location(item, items, self.words)
+                if not places:
+                    continue
+                colour = item.colour if rng.random() < 0.3 else None
+                target = Target(noun, colour, self._relation(rng.choice(places)))
+            elif rung == "nearest":
+                target = Target(noun, nearest=True)
+            elif rung == "other":
+                target = Target(noun, other=True)
+            elif rung == "every":
+                target = Target(self._canon(item.cls, many=True), every=True)
+            else:
+                continue
+            found = [i.id for i in candidates(target, self.room, kind, exclude, self.words)]
+            if (target.every and len(found) > 1) or found == [item.id]:
+                return replace(target, ids=tuple(found))
+        return None

@@ -2,7 +2,7 @@
 
 import os
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from robots_gym._sim import SimConfig
@@ -37,6 +37,19 @@ def bodies_folder() -> Path:
     """Where `robots_gym.get` puts its robots, unless `$ROBOTS_BODIES` says otherwise."""
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     return Path(os.environ.get("ROBOTS_BODIES", cache / "robots"))
+
+
+HARD_WIND_MPS = 12.0
+HARD_VISIBILITY_M = (3.0, 50.0)
+HARD_FRICTION = (0.3, 0.5)
+CALM_FRICTION = 0.7
+HARD_STAIRS_M = 0.18
+HARD_WEAR = 0.3
+DARK = ("dim", "flickering", "dark")
+
+
+def _lerp(calm: float, hard: float, level: float) -> float:
+    return calm + (hard - calm) * level
 
 
 @dataclass(frozen=True)
@@ -169,6 +182,40 @@ class WorldConfig:
     its hands without its walk. Before it a table with this thing (an object's id, such as
     `"mug_ace"`) on it, the bench with the tools (`"vacuum"`, `"cloth"`), a cupboard with its door
     open (`"door"`) or a dresser with a drawer out (`"drawer"`)."""
+
+    def at(self, level: float) -> "WorldConfig":
+        """This world made harder, from itself at `level` 0 to the hard bounds at 1: wind up to
+        12 m/s (not indoors), dust down to 3 m of sight (not on a course), a dusty floor of friction
+        0.3 to 0.5, the messiest rooms from recipes, steps up to 18 cm (if it has stairs), wear up
+        to 0.3 (with `damage`) and, above 0.5, dim, flickering and dark light (if `lighting` is
+        set)."""
+        level = min(max(float(level), 0.0), 1.0)
+        if level == 0.0:
+            return self
+        changes: dict = {}
+        if not self.furnished:
+            lo, hi = self.wind_mps or (0.0, 0.0)
+            changes["wind_mps"] = (lo, max(hi, HARD_WIND_MPS * level))
+        if not self.course:
+            far = _lerp(HARD_VISIBILITY_M[1], HARD_VISIBILITY_M[0], level)
+            lo, hi = self.visibility_m or (HARD_VISIBILITY_M[1], HARD_VISIBILITY_M[1])
+            changes["visibility_m"] = (min(lo, far), hi)
+        lo, hi = self.floor_friction or (CALM_FRICTION, CALM_FRICTION)
+        changes["floor_friction"] = (
+            min(lo, _lerp(CALM_FRICTION, HARD_FRICTION[0], level)),
+            min(hi, _lerp(CALM_FRICTION, HARD_FRICTION[1], level)),
+        )
+        if self.room_type is not None:
+            changes["mess"] = max(self.mess or 0, round(3 * level))
+        if self.stairs_m is not None:
+            lo, hi = self.stairs_m
+            changes["stairs_m"] = (lo, max(hi, _lerp(hi, HARD_STAIRS_M, level)))
+        if self.damage:
+            lo, hi = self.wear or (0.0, 0.0)
+            changes["wear"] = (lo, max(hi, HARD_WEAR * level))
+        if self.lighting is not None and level > 0.5:
+            changes["lighting"] = self.lighting + tuple(k for k in DARK if k not in self.lighting)
+        return replace(self, **changes)
 
     def build(self) -> SimConfig:
         """Loads and validates the robot. Raises `ValueError` listing every wiring problem,
