@@ -99,7 +99,8 @@ impl Fall {
             Place::Open => {}
             Place::Wall => blocks.push(wall(rng.random_range(0.02..0.2))),
             Place::Corner => {
-                blocks.push(wall(rng.random_range(0.02..0.2)));
+                let wall_gap = rng.random_range(0.02..0.2);
+                blocks.push(wall(wall_gap));
                 let gap = rng.random_range(0.02..0.2);
                 let end = if rng.random_bool(0.5) {
                     HEAD_M
@@ -107,7 +108,10 @@ impl Fall {
                     -FEET_M
                 };
                 let z = end + (gap + 0.05) * end.signum();
-                blocks.push(block(0.0, z, Vec3::new(3.0, 1.0, 0.1)));
+                // From 1.5 m on the other side up to the wall, which it meets.
+                let inner = SIDE_M + wall_gap;
+                let x = side * (inner - 1.5) / 2.0;
+                blocks.push(block(x, z, Vec3::new(1.5 + inner, 1.0, 0.1)));
             }
             Place::Gap => {
                 // Standing up needs 0.6 m at the height of its hands, less below them.

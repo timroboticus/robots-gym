@@ -68,6 +68,10 @@ Class names are those of the operator's vocabulary (`robots_gym.rooms.WORDS`).
 inside each other by more than `depth_m`, a robot or thing against furniture or another thing, deepest
 first: `(shape, shape, depth_m, contact)`, `contact` saying whether the simulator had a contact between them.
 Solid things must never pass through each other, so a test can check any world with it.
+`RobotVectorEnv.penetrations(index, tolerance_m=0.001)` and `RobotEnv.penetrations(tolerance_m=0.001)` do the
+same, and also check what the world is built of against itself: walls, steps and furniture that stand still. Ask
+it right after `reset()` to check a generator. Fixed shapes are named `static/<name>/<number>`, such as
+`static/wall/4294967301`. `go-task worlds:audit` in the root asks it of every kind of world with every robot.
 
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a

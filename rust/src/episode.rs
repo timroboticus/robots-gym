@@ -772,13 +772,21 @@ pub fn start(
                 fall = Fall::random(config.place, walker, start, &mut rng);
             }
             let low = build.lowest(&fall.posture);
-            if low < 0.0 {
+            if low < FALL_CLEAR_M {
                 fall.posture.trunk.translation.y += FALL_CLEAR_M - low;
             }
             Some(fall)
         }
         _ => None,
     };
+    let mut arena = arena;
+    if let (Some(arena), Some(fall)) = (&mut arena, &fall) {
+        let stairs = fall.stairs.iter().flat_map(Stairs::blocks);
+        let around: Vec<Block> = fall.blocks.iter().cloned().chain(stairs).collect();
+        arena
+            .obstacles
+            .retain(|o| around.iter().all(|b| !o.overlaps(b, 0.0)));
+    }
     let mut commands = world.commands();
     if let Some(arena) = &arena {
         let lighting = config.arena.lighting.as_ref().map(|lighting| {

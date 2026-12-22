@@ -174,6 +174,22 @@ impl VecSim {
         Ok(physics.overlaps(depth_m))
     }
 
+    /// Like `overlaps`, and also what the world was built of, such as walls, steps and furniture
+    /// that stands still, inside each other by more than `tolerance_m`.
+    #[pyo3(signature = (index, tolerance_m = 0.001))]
+    fn penetrations(
+        &mut self,
+        index: usize,
+        tolerance_m: f64,
+    ) -> PyResult<Vec<(String, String, f64, bool)>> {
+        let sim = self
+            .sims
+            .get_mut(index)
+            .ok_or_else(|| PyValueError::new_err("no simulation of that index"))?;
+        let mut physics = sim.world_mut().resource_mut::<engine::prelude::Physics>();
+        Ok(physics.penetrations(tolerance_m))
+    }
+
     /// The current state of every simulation, as arrays with one row each.
     fn signals<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let columns = signals::columns(&self.config);
