@@ -1754,6 +1754,7 @@ mod tests {
             clean: false,
             room_type: None,
             mess: None,
+            object_variety: false,
             dirt_specks: 0,
             rig: None,
         }

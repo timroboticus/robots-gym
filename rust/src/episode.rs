@@ -578,8 +578,10 @@ fn sample_chores(
         let room = furnished.make(rng.random())?;
         let plan = match (furnished.recipe.as_ref(), rig) {
             (Some(_), _) => crate::clean::tool_plan(&room, rng),
-            (None, Some(what)) => crate::clean::Plan::rig(&room, &furnished.objects, what, rng)?,
-            (None, None) => crate::clean::Plan::draw(&room, &furnished.objects, rng),
+            (None, Some(what)) => {
+                crate::clean::Plan::rig(&room, room.objects(&furnished.objects), what, rng)?
+            }
+            (None, None) => crate::clean::Plan::draw(&room, room.objects(&furnished.objects), rng),
         };
         if let Some(plan) = plan {
             return Ok(Scene {
@@ -804,8 +806,11 @@ pub fn start(
             .expect("set in SimConfig");
         room.spawn(&mut commands, &furnished.objects, floor);
     }
-    let chores = match (&chores, &config.room) {
-        (Some(plan), Some(furnished)) => Some(plan.spawn(&mut commands, &furnished.objects)),
+    let chores = match (&chores, &config.room, &room) {
+        (Some(plan), Some(furnished), Some(room)) => {
+            Some(plan.spawn(&mut commands, room.objects(&furnished.objects)))
+        }
+        (Some(plan), Some(furnished), None) => Some(plan.spawn(&mut commands, &furnished.objects)),
         _ => None,
     };
     let wood = config.arena.obstacle_material.as_ref();
@@ -873,7 +878,7 @@ pub fn start(
     let mut chores = chores;
     if let (Some(chores), Some(room), Some(furnished)) = (&mut chores, &room, &config.room) {
         if furnished.recipe.is_some() {
-            crate::clean::adopt(world, chores, room, &furnished.objects);
+            crate::clean::adopt(world, chores, room, room.objects(&furnished.objects));
         } else {
             let mut dirt = world.resource_mut::<Dirt>();
             crate::clean::scatter(

@@ -64,6 +64,10 @@ the piece it is on, `None` on the floor and `robot` when held), `dirt()` (`Dirt(
 amount, on, area)`, one per zone, from the specks left) and `robot_at()`; `refresh()` reads it again.
 Class names are those of the operator's vocabulary (`robots_gym.rooms.WORDS`).
 
+`object_variety=True` (with `furnished=True`) varies the objects from room to room: each is one of
+eight variants of it in size (within the real sizes of its kind), proportions and colour, and its
+density and friction are drawn anew. Off by default, which gives the rooms of before.
+
 `RobotVectorEnv.overlaps(index, depth_m=0.005)` and `RobotEnv.overlaps(depth_m=0.005)` list solid shapes
 inside each other by more than `depth_m`, a robot or thing against furniture or another thing, deepest
 first: `(shape, shape, depth_m, contact)`, `contact` saying whether the simulator had a contact between them.

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
-use objects::{FurnishConfig, Objects, Recipe, RoomConfig};
+use objects::{FurnishConfig, Objects, Recipe, RoomConfig, Variation};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -53,6 +53,7 @@ pub struct Settings {
     pub target: Option<String>,
     pub room_type: Option<String>,
     pub mess: Option<u8>,
+    pub object_variety: bool,
     pub vision_s: Option<f32>,
     pub thing: Option<String>,
     pub reach_m: (f32, f32),
@@ -244,6 +245,10 @@ impl SimConfig {
         if world.room_type.is_some() && !world.furnished {
             return Err(PyValueError::new_err("`room_type` needs `furnished`"));
         }
+        if world.object_variety && !world.furnished {
+            return Err(PyValueError::new_err("`object_variety` needs `furnished`"));
+        }
+        let variation = world.object_variety.then(Variation::default);
         if world.mess.is_some_and(|m| m > 3) {
             return Err(PyValueError::new_err("`mess` is 0 to 3"));
         }
@@ -302,6 +307,7 @@ impl SimConfig {
                             mess: world.mess,
                             target: world.target.clone(),
                             wall_space: world.clean.then(crate::clean::wall_space),
+                            variation,
                             lighting: LightingConfig {
                                 kinds: indoors.clone(),
                                 margin_m: 0.0,
@@ -320,6 +326,7 @@ impl SimConfig {
                     things: world.things,
                     target: world.target.clone(),
                     platform_m: world.stairs_m,
+                    variation,
                     lighting: LightingConfig {
                         kinds: indoors,
                         margin_m: 0.0,
