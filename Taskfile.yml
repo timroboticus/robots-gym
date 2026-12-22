@@ -1,9 +1,14 @@
 version: "3"
 
-# PyO3 builds against this Python; in the devcontainer there is no plain `python3` on the PATH.
+# PyO3 builds against this Python, and the Rust tests load its libpython: in the devcontainer there is no plain
+# `python3` on the PATH, and uv's Python lives outside the library paths.
 env:
   PYO3_PYTHON:
     sh: echo "${PYO3_PYTHON:-$(uv python find)}"
+  LD_LIBRARY_PATH:
+    sh: |
+      lib=$("${PYO3_PYTHON:-$(uv python find)}" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
+      echo "$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 tasks:
   setup:
