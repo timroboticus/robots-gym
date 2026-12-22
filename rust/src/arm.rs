@@ -283,7 +283,7 @@ impl Arm {
     /// both, its place counts and its direction comes as close as it can.
     pub fn reach(&self, angles_rad: &[f32], goal: Grip) -> Vec<f32> {
         let ends: Vec<_> = self.joints.iter().map(|j| j.ends).collect();
-        self.search(angles_rad, goal, &ends, false)
+        self.search(angles_rad, goal, &ends, false, false)
     }
 
     /// As [`Arm::reach`], with the settings of `how`, and how far from the place the hand stays.
@@ -313,51 +313,83 @@ impl Arm {
                 (f32::INFINITY, f32::INFINITY)
             }
         };
+        let tier = |off: f32| {
+            if off < THERE_M {
+                0
+            } else if off < NEAR_M {
+                1
+            } else {
+                2
+            }
+        };
         let mut best: Option<(Vec<f32>, f32, f32)> = None;
-        let starts = std::iter::once(angles_rad).chain(how.starts.iter().map(Vec::as_slice));
-        for start in starts {
-            let mut angles = self.search(start, goal, &ends, how.either_way);
-            if m > 0.0 {
-                let mut inner = start.to_vec();
-                for (angle, (low, high)) in inner.iter_mut().zip(&inside) {
-                    *angle = angle.clamp(*low, *high);
-                }
-                let inner = self.search(&inner, goal, &inside, how.either_way);
-                if judge(&inner).0 <= judge(&angles).0.max(THERE_M) {
-                    angles = inner;
-                }
-            }
-            if angles.iter().any(|a| !a.is_finite()) {
-                angles = start.to_vec();
-                self.keep_to_limits(&mut angles);
-            }
+        let mut offer = |angles: Vec<f32>| {
             let (off, miss) = judge(&angles);
             let better = best.as_ref().is_none_or(|&(_, best_off, best_miss)| {
-                match (off < NEAR_M, best_off < NEAR_M) {
-                    (true, false) => true,
-                    (false, true) => false,
-                    (true, true) => miss < best_miss,
-                    (false, false) => off < best_off,
+                match tier(off).cmp(&tier(best_off)) {
+                    std::cmp::Ordering::Less => true,
+                    std::cmp::Ordering::Greater => false,
+                    std::cmp::Ordering::Equal if off < THERE_M => miss < best_miss,
+                    std::cmp::Ordering::Equal => off < best_off,
                 }
             });
             if better {
                 best = Some((angles, off, miss));
             }
-            if off < THERE_M {
+            off < THERE_M
+        };
+        let ew = how.either_way;
+        let mut starts: Vec<&[f32]> = vec![angles_rad];
+        starts.extend(how.starts.iter().map(Vec::as_slice));
+        let finite = |mut angles: Vec<f32>, start: &[f32]| {
+            if angles.iter().any(|a| !a.is_finite()) {
+                angles = start.to_vec();
+                self.keep_to_limits(&mut angles);
+            }
+            angles
+        };
+        let mut there = false;
+        for &start in &starts {
+            let mut angles = self.search(start, goal, &ends, ew, false);
+            if m > 0.0 {
+                let mut inner = start.to_vec();
+                for (angle, (low, high)) in inner.iter_mut().zip(&inside) {
+                    *angle = angle.clamp(*low, *high);
+                }
+                let inner = self.search(&inner, goal, &inside, ew, false);
+                if judge(&inner).0 <= judge(&angles).0.max(THERE_M) {
+                    angles = inner;
+                }
+            }
+            if offer(finite(angles, start)) {
+                there = true;
                 break;
+            }
+        }
+        // Where pointing the hand led every search astray, the place alone first, then the direction from there.
+        if !there {
+            for &start in &starts {
+                let placed = finite(self.search(start, goal, &ends, ew, true), start);
+                let pointed = finite(self.search(&placed, goal, &ends, ew, false), &placed);
+                offer(placed);
+                if offer(pointed) {
+                    break;
+                }
             }
         }
         let (angles, off, _) = best.expect("at least the given angles");
         (angles, off)
     }
 
-    /// The search of [`Arm::reach`] within `ends`, and with `either_way` for the jaw.
+    /// The search of [`Arm::reach`] within `ends`, with `either_way` for the jaw, and with `place_only` not turning
+    /// the hand.
     fn search(
         &self,
         angles_rad: &[f32],
         goal: Grip,
         ends: &[(f32, f32)],
         either_way: bool,
+        place_only: bool,
     ) -> Vec<f32> {
         const DAMPING: f32 = 1e-4;
         let mut angles = angles_rad.to_vec();
@@ -375,7 +407,7 @@ impl Arm {
                 };
                 turn += is.cross(wanted.normalize());
             }
-            turn = if left < 40 {
+            turn = if left < 40 || place_only {
                 Vec3::ZERO
             } else {
                 turn.clamp_length_max(0.3)
