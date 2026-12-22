@@ -282,7 +282,10 @@ def main() -> None:
         if uv is None:
             raise SystemExit("needs uv (https://docs.astral.sh/uv), or the Python package onnx")
         run = [uv, "run", "--script", __file__, args.robot, "--folder", str(folder)]
-        raise SystemExit(subprocess.run(run).returncode)
+        # Run as a script, its folder comes first on the path, and our operator.py would hide
+        # the standard library's.
+        env = {**os.environ, "PYTHONSAFEPATH": "1"}
+        raise SystemExit(subprocess.run(run, env=env).returncode)
     print(get_humanoid(folder))
 
 
