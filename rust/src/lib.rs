@@ -1,6 +1,7 @@
 //! Python bindings: many headless simulations stepped in parallel, and a viewer for one.
 
 mod arm;
+mod body;
 mod clean;
 mod config;
 mod course;
@@ -10,6 +11,8 @@ mod explored;
 mod kiwi;
 mod kneel;
 mod look;
+mod machine;
+mod network;
 mod places;
 mod room_view;
 mod signals;

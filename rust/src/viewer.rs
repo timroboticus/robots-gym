@@ -10,8 +10,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::arm::{Arm, Grip};
-use crate::episode::{Episode, EpisodeConfig, Machine, act, observe_update, start};
+use crate::episode::{Episode, EpisodeConfig, act, observe_update, start};
 use crate::kiwi::MOVES;
+use crate::machine::Machine;
 use crate::signals;
 use crate::walker::Walker;
 
@@ -184,13 +185,7 @@ fn begin(world: &mut World) {
             return;
         }
         let robot = world.resource::<Episode>().robot;
-        let (distance_m, height_m) = match session.config.machine {
-            Machine::Wheels(..) => (0.9, 0.6),
-            Machine::Legs(..) => (1.6, 0.7),
-            Machine::Duck(..) => (0.8, 0.4),
-            Machine::Arm(..) => (0.75, 0.55),
-            Machine::Kiwi(..) => (1.1, 0.8),
-        };
+        let (distance_m, height_m) = session.config.machine.chase_camera();
         let camera = ChaseCamera {
             distance_m,
             height_m,
@@ -206,7 +201,7 @@ const SHOVE_MPS: f32 = 1.2;
 /// E step sideways on legs, where I, J, K and L turn the head. With hands, Z and X close and open the left
 /// and the right gripper, and F holds both arms out in front or lets them go.
 fn steer_by_hand(
-    machine: &Machine,
+    machine: &dyn Machine,
     keys: &ButtonInput<KeyCode>,
     by_hand: &mut ByHand,
     action: &mut [f32],
@@ -217,13 +212,13 @@ fn steer_by_hand(
     use KeyCode::*;
     let drive = axis([ArrowUp, KeyW], [ArrowDown, KeyS]);
     let turn = axis([ArrowRight, KeyD], [ArrowLeft, KeyA]);
-    if let Machine::Legs(..) | Machine::Duck(..) = machine {
+    if machine.walks() {
         let side = axis([KeyE; 2], [KeyQ; 2]);
         if [drive, turn, side] != [0.0; 3] {
             action.fill(0.0);
             action[..3].copy_from_slice(&[drive, turn, side]);
         }
-        if let Machine::Duck(..) = machine {
+        if !machine.turns_head() {
             return;
         }
         let head = [axis([KeyL; 2], [KeyJ; 2]), axis([KeyI; 2], [KeyK; 2])];
@@ -434,7 +429,7 @@ fn update(world: &mut World) {
         let tab = keys.pressed(KeyCode::Tab);
         if tab && !std::mem::replace(&mut session.by_hand.tab_down, tab) {
             session.by_hand.joints ^= true;
-            if session.config.machine.kiwi().is_some() {
+            if session.config.machine.carries_arm() {
                 let what = if session.by_hand.joints {
                     "move the arm"
                 } else {
@@ -482,10 +477,13 @@ fn update(world: &mut World) {
                 config, by_hand, ..
             } = &mut *session;
             let dt = config.updates_per_action as f32 / TIMESTEP_HZ as f32;
-            match &config.machine {
-                Machine::Arm(_, arm) => move_by_hand(arm, by_hand, keys, dt, &mut action),
-                Machine::Kiwi(_, kiwi) => drive_or_move(&kiwi.arm, by_hand, keys, dt, &mut action),
-                machine => steer_by_hand(machine, keys, by_hand, &mut action),
+            let machine = &*config.machine;
+            match machine.arm() {
+                Some(arm) if machine.at_table() => {
+                    move_by_hand(arm, by_hand, keys, dt, &mut action)
+                }
+                Some(arm) => drive_or_move(arm, by_hand, keys, dt, &mut action),
+                None => steer_by_hand(machine, keys, by_hand, &mut action),
             }
             act(world, &session.config, &action);
             if let Some(panels) = panels {

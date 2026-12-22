@@ -2,6 +2,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::Path;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use engine::prelude::*;
@@ -11,7 +12,10 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
 
-use crate::arm::{Arm, RATE_HZ, describe, own_body, read_body, with_meshes};
+use crate::arm::{Arm, RATE_HZ, describe};
+use crate::body::{own_body, read_body, with_meshes};
+use crate::episode::RobotLayout;
+use crate::machine::{Loading, Machine, Robot};
 use crate::wheeled::{Odometry, forward};
 
 /// Ahead, to the right, and turning to the right.
@@ -222,4 +226,77 @@ pub fn lies_on_floor(
         let at = room.start + side * far;
         way.then_some((Vec3::new(at.x, 0.0, at.y), turned))
     })
+}
+
+/// Loads a robot whose file has `omni` wheels.
+pub fn machine(file: &Loading) -> Option<Result<Arc<dyn Machine>, String>> {
+    let omni = file.kind.omni.as_ref()?;
+    let extras = file.extras();
+    let loaded = load(
+        file.design,
+        omni,
+        file.bodies,
+        file.catalog,
+        &extras,
+        file.body,
+    );
+    Some(loaded.map(|(build, program)| Arc::new(Robot { build, program }) as Arc<dyn Machine>))
+}
+
+impl Machine for Robot<JointedBuild, Kiwi> {
+    fn netlist(&self) -> &Netlist {
+        &self.build.netlist
+    }
+
+    fn report(&self) -> &Report {
+        &self.build.report
+    }
+
+    fn action_size(&self) -> usize {
+        self.program.action_size()
+    }
+
+    fn command(&self, action: &[f32]) -> PolicyCommand {
+        self.program.command(action)
+    }
+
+    fn spawn(
+        &self,
+        commands: &mut Commands,
+        at: Transform,
+        _posture: Option<&Posture>,
+        _computer: &str,
+    ) -> Entity {
+        spawn_jointed(commands, &self.build, at, self.program.clone())
+    }
+
+    fn chase_camera(&self) -> (f32, f32) {
+        (1.1, 0.8)
+    }
+
+    fn jointed(&self) -> Option<&JointedBuild> {
+        Some(&self.build)
+    }
+
+    fn rest_action(&self) -> Option<Vec<f32>> {
+        Some(self.program.rest_action())
+    }
+
+    fn reckon(&self, odometry: &mut Odometry, circuit: &Circuit, layout: &RobotLayout) {
+        let counts = |i: usize| {
+            let drive = layout.wheel_drives[i];
+            circuit.state.encoder_counts.get(&drive).copied()
+        };
+        if let (Some(a), Some(b), Some(c)) = (counts(0), counts(1), counts(2)) {
+            self.program.track(odometry, [a, b, c]);
+        }
+    }
+
+    fn arm(&self) -> Option<&Arm> {
+        Some(&self.program.arm)
+    }
+
+    fn arm_base(&self) -> Option<(&str, Vec3)> {
+        Some((&self.program.arm_base, self.program.arm_base_m()))
+    }
 }

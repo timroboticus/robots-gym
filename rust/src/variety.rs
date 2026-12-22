@@ -8,7 +8,8 @@ use framework::variants::Variants;
 use pyo3::PyResult;
 
 use crate::config::Settings;
-use crate::episode::{EpisodeConfig, Kind};
+use crate::episode::EpisodeConfig;
+use crate::machine::Kind;
 use crate::signals;
 
 /// Of the variant that an episode gets.
