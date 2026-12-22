@@ -20,6 +20,8 @@ manifest-path = "rust/Cargo.toml"
 python-source = "src"
 module-name = "robots_gym._sim"
 profile = "release"
+# framework's robots, which rust/build.rs writes there and git ignores.
+include = [{ path = "src/robots_gym/robots/**/*.ron", format = "wheel" }]
 
 [tool.uv]
 # Rebuild the extension when the Rust code changes.

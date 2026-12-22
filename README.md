@@ -636,6 +636,9 @@ go-task sync    # install dependencies and build the extension
 go-task check   # Rust and Python: format, lint, types, tests
 ```
 
+`SO101`, `LEKIWI` and `OPEN_DUCK_MINI` come from framework (`framework::robots`): building the extension writes
+them into `src/robots_gym/robots/`, with a `.gitignore` that names them, so they are never committed here.
+
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
