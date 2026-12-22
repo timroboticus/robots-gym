@@ -113,7 +113,9 @@ impl Course {
                 let mut x = -half + rng.random_range(0.0..gap);
                 while x < half {
                     let off = rng.random_range(-0.2..0.2);
-                    blocks.push(block(x, z + off, Vec3::new(0.1, height, 0.1)));
+                    // Never into the walls of the lane.
+                    let at = x.clamp(-half + 0.05, half - 0.05);
+                    blocks.push(block(at, z + off, Vec3::new(0.1, height, 0.1)));
                     x += gap + 0.1 + rng.random_range(0.0..0.3);
                 }
             }
