@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -452,6 +454,7 @@ impl Machine for Robot<JointedBuild, Arm> {
         Some((self.spawn(commands, table.base, None, computer), thing))
     }
 
+    #[cfg(feature = "python")]
     fn describe(&self, robot: &Bound<PyDict>, world: &Settings) -> PyResult<()> {
         let hand = self.program.hand();
         let row = PyDict::new(robot.py());

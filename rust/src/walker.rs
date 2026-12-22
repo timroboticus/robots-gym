@@ -3,14 +3,16 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::prelude::{Commands, Entity, Transform};
 use engine::bevy::math::{Mat3, Quat, Vec2, Vec3};
 use engine::prelude::*;
 use framework::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
@@ -120,8 +122,21 @@ pub enum Mode {
     Standing,
 }
 
-/// What the program tells about itself while it runs.
+/// Which network moves the legs while it is up.
+#[derive(Clone, Default)]
+pub enum Choice {
+    /// Walks, and climbs where it sees steps.
+    #[default]
+    Own,
+    Walk,
+    /// This one always, with the inputs of `stairs.bin`, and what the actions ask of it at 1.
+    Always(Arc<Network>, [f32; 3]),
+}
+
+/// What the program tells about itself while it runs, and hears from outside.
 pub struct Shared {
+    /// Taken at the next tick.
+    pub choose: Mutex<Option<Choice>>,
     /// As a [`Mode`].
     pub mode: AtomicU8,
     /// Bits of where it believes the post is: rad to the right, m and seconds ago.
@@ -131,6 +146,7 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self {
+            choose: Mutex::default(),
             mode: AtomicU8::new(0),
             post: [0; 3].map(|_| AtomicU32::new(f32::NAN.to_bits())),
         }
@@ -183,8 +199,8 @@ pub struct Walker {
     steady_left_rad: f32,
     /// Turning left that it last asked of its legs (rad/s).
     asked_turn: f32,
-    /// In a `ninja` world with `agility.bin`: that network moves it whenever it is up.
-    agile: bool,
+    /// In a `ninja` world `agility.bin`, if there is one.
+    choice: Choice,
     /// Its joints may give their peak torque while the operator holds the arms up.
     arms_peak: bool,
     imu: String,
@@ -382,7 +398,22 @@ impl Walker {
 
     /// A `ninja` world: `agility.bin` takes over, if there is one.
     pub fn on_ninja_course(&mut self) {
-        self.agile = self.extras.agility.is_some();
+        if let Some(agility) = &self.extras.agility {
+            self.choice = Choice::Always(Arc::new(agility.clone()), NINJA_FULL);
+        }
+    }
+
+    /// Does what it was told from outside, unless it is down: then once it is up.
+    fn hear_choice(&mut self, now: f32) {
+        if !matches!(self.mode, Mode::Walking | Mode::Climbing) {
+            return;
+        }
+        let choose = &self.doing.choose;
+        let new = choose.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(choice) = new {
+            self.choice = choice;
+            self.switch(Mode::Walking, now);
+        }
     }
 
     /// While the operator holds the arms, every joint may give its peak torque: the shoulders' 4 N·m that they
@@ -401,7 +432,9 @@ impl Walker {
             Mode::Walking | Mode::Climbing if body.up[2] < FALLEN_UP => {
                 self.switch(Mode::Fallen, now)
             }
-            Mode::Walking if self.agile => self.switch(Mode::Climbing, now),
+            Mode::Walking if matches!(self.choice, Choice::Always(..)) => {
+                self.switch(Mode::Climbing, now)
+            }
             Mode::Walking
                 if self.kneel_wish[0] > 0.0
                     && (self.extras.kneel.is_some() || self.kneeler.is_some()) =>
@@ -417,7 +450,11 @@ impl Walker {
             {
                 self.switch(Mode::Standing, now)
             }
-            Mode::Walking if self.step_seen_s == now && self.extras.stairs.is_some() => {
+            Mode::Walking
+                if self.step_seen_s == now
+                    && self.extras.stairs.is_some()
+                    && matches!(self.choice, Choice::Own) =>
+            {
                 self.switch(Mode::Climbing, now)
             }
             Mode::Kneeling if body.up[2] < KNEEL_FALLEN_UP => self.switch(Mode::Fallen, now),
@@ -438,7 +475,10 @@ impl Walker {
             {
                 self.switch(Mode::Walking, now)
             }
-            Mode::Climbing if !self.agile && now - self.step_seen_s > STAIRS_OVER_S => {
+            Mode::Climbing
+                if !matches!(self.choice, Choice::Always(..))
+                    && now - self.step_seen_s > STAIRS_OVER_S =>
+            {
                 self.switch(Mode::Walking, now)
             }
             Mode::Fallen if self.extras.getup.is_some() => {
@@ -496,6 +536,7 @@ impl Program for Walker {
             self.hold_gaze(io);
             self.asked_mps = Vec2::ZERO;
             self.asked_turn = 0.0;
+            self.hear_choice(io.time_s);
             self.decide(&body, io.time_s);
             match self.mode {
                 Mode::Walking => {
@@ -691,7 +732,25 @@ impl Machine for Robot<JointedBuild, Walker> {
         Some((robot, None))
     }
 
+    #[cfg(feature = "python")]
     fn describe(&self, robot: &Bound<PyDict>, _world: &Settings) -> PyResult<()> {
         robot.set_item("walking", self.program.walking.to_string_lossy())
+    }
+}
+
+impl Walker {
+    /// Numbers in and out of a network that can take the place of `stairs.bin` or `agility.bin`.
+    pub fn climber_size(&self) -> (usize, usize) {
+        let count = self.joints.len();
+        let pictures = STAIRS_PICTURES * (DEPTH_PIXELS + 2);
+        (FRAMES * (9 + 3 * count) + pictures, count)
+    }
+
+    pub fn stairs(&self) -> Option<&Network> {
+        self.extras.stairs.as_ref()
+    }
+
+    pub fn agility(&self) -> Option<&Network> {
+        self.extras.agility.as_ref()
     }
 }

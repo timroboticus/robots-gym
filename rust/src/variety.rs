@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use framework::check::{RobotFile, check};
 use framework::variants::Variants;
-use pyo3::PyResult;
 
 use crate::config::Settings;
 use crate::episode::EpisodeConfig;
@@ -31,7 +30,7 @@ impl Variety {
         world: &Settings,
         bodies: &Path,
         original: &EpisodeConfig,
-        make: impl Fn(&str, Option<&str>) -> PyResult<EpisodeConfig>,
+        make: impl Fn(&str, Option<&str>) -> Result<EpisodeConfig, String>,
     ) -> Result<Self, String> {
         let variants = Variants::read(file)?;
         let own = Own::find(&world.robot, design, bodies)?;
@@ -54,7 +53,7 @@ impl Variety {
                     if let Some(reason) = report.reason() {
                         return Err(reason);
                     }
-                    let config = make(&text, body.as_deref()).map_err(|e| e.to_string())?;
+                    let config = make(&text, body.as_deref())?;
                     if signals::columns(&config) != columns {
                         return Err("its signals differ from the robot's".into());
                     }
@@ -146,13 +145,15 @@ impl Own {
     }
 }
 
+#[cfg(feature = "python")]
 /// Choices of a file of variants, each with the names of its options, the original first.
 #[pyo3::pyfunction]
-pub fn design_choices(variants: PathBuf) -> PyResult<Vec<(String, Vec<String>)>> {
+pub fn design_choices(variants: PathBuf) -> pyo3::PyResult<Vec<(String, Vec<String>)>> {
     let variants = Variants::read(&variants).map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok(variants.options())
 }
 
+#[cfg(feature = "python")]
 /// The robot file and its body (or `None`) with one option of each choice of a file of variants, 0 for the
 /// original.
 #[pyo3::pyfunction]
@@ -161,7 +162,7 @@ pub fn design_variant(
     robot: PathBuf,
     picks: Vec<usize>,
     bodies: PathBuf,
-) -> PyResult<(String, Option<String>)> {
+) -> pyo3::PyResult<(String, Option<String>)> {
     let made = || {
         let variant = Variants::read(&variants)?.pick(&picks)?;
         let design =

@@ -652,6 +652,29 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 | `joint_temperatures_c` | | `true_temperatures_c`, `true_damage` (0 to 1), `true_harm` (damage since the last action), `true_load` (highest since the last action, as a share of what breaks or burns it), `true_broken` (something is that the robot can't do without) |
 | `images`, `wrist_images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |
 
+## The humanoid from Rust
+
+Without its default feature `python`, the crate is a plain Rust library. The key names it, because the library itself
+is called `_sim`:
+
+```toml
+robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/robots-gym", tag = "v0.10.0", default-features = false }
+```
+
+- `Legged::load(&robots().join("humanoid.ron"), bodies)` reads a robot on two legs with its networks; `bodies` is the
+  folder with its body, which `python -m robots_gym.get humanoid` makes. `spawn(&mut commands, at)` puts it into any
+  world of `engine`, with a `Brain`.
+- `Brain::choose(&Legs)` switches the network that moves the legs, also while it walks: `Own` (it walks, and climbs
+  where it sees steps), `Walk`, `Stairs`, `Agility` or `File(path)`, a student's `policy.bin` from the training module.
+  Fallen, it gets up with its own network and then goes on with the chosen one. The time that its computer needs is
+  always that of the built-in networks.
+- `Circuit::send_command(Brain::command(&legs, [ahead m/s, turning right rad/s, to the right m/s]))` drives it.
+  `Brain::mode()` is what it is doing.
+- `Ninja::course(seed, level, stations)` gives a course and the side of an arena that holds it; `spawn`, `start_pose`,
+  `along_aside`, `length_m`. A seed gives other courses than `WorldConfig.ninja` does.
+
+[`examples/humanoid`](https://github.com/timroboticus/robots/tree/main/examples/humanoid) is a whole program.
+
 ## Bring your own robot
 
 The design needs `drive_pins`, encoders on both wheel motors, a computer (such as `raspberry-pi-5`)

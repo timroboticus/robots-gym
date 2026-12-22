@@ -8,18 +8,23 @@ license = "MIT OR Apache-2.0"
 name = "_sim"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["python"]
+# The extension for Python. Without it this is a plain Rust library.
+python = ["dep:numpy", "dep:pyo3", "dep:rayon"]
+
 [dependencies]
 bevy = { version = "0.20.1", default-features = false }
 engine = { git = "https://github.com/timroboticus/engine", tag = "v0.15.0" }
 framework = { git = "https://github.com/timroboticus/framework", tag = "v0.13.0" }
-numpy = "0.30"
+numpy = { version = "0.30", optional = true }
 objects = { git = "https://github.com/timroboticus/objects", tag = "v0.7.0" }
 parts = { git = "https://github.com/timroboticus/parts", tag = "v0.13.0" }
-pyo3 = { version = "0.30", features = ["abi3-py312"] }
+pyo3 = { version = "0.30", features = ["abi3-py312"], optional = true }
 rand = "0.9"
 rand_chacha = "0.9"
 rand_distr = "0.5"
-rayon = "1.12"
+rayon = { version = "1.12", optional = true }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 

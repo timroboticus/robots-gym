@@ -3,9 +3,13 @@
 use bevy::prelude::*;
 use engine::health::Item;
 use engine::prelude::*;
+#[cfg(feature = "python")]
 use numpy::IntoPyArray;
+#[cfg(feature = "python")]
 use numpy::ndarray::{Array2, Array4, s};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 
 use std::sync::atomic::Ordering;
@@ -722,6 +726,7 @@ pub fn write(world: &World, config: &EpisodeConfig, mut out: &mut [f32]) {
     }
 }
 
+#[cfg(feature = "python")]
 /// The newest picture that each robot's computer has received, as `images`, and `wrist_images` if there is a
 /// second camera: one row, height, width,
 /// colour. Black before the first one and after the camera lost power.
@@ -760,6 +765,7 @@ pub fn add_images<'a>(
     Ok(())
 }
 
+#[cfg(feature = "python")]
 pub fn to_dict<'py>(
     py: Python<'py>,
     rows: Array2<f32>,

@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use objects::{Listed, Motion, Objects, Rect, RoomLayout};
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::{PyBytes, PyDict, PyList};
 use rand::Rng;
 use rand::seq::IndexedRandom;
@@ -1489,6 +1491,7 @@ fn v3(v: Vec3) -> [f32; 3] {
     v.to_array()
 }
 
+#[cfg(feature = "python")]
 /// What is where in a room to clean, for scripted rules and judging: `None` in other worlds.
 pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'py, PyDict>>> {
     let Some(episode) = world.get_resource::<Episode>() else {
@@ -1692,6 +1695,7 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     Ok(Some(out))
 }
 
+#[cfg(feature = "python")]
 /// Adds `true_room`, one dictionary per world, to the signals of rooms to clean.
 pub fn add_room<'a>(
     signals: &Bound<'_, PyDict>,

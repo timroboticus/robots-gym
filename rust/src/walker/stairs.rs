@@ -5,11 +5,11 @@ impl Walker {
         let Some(newest) = self.pictures.back().map(|p| p.0) else {
             return;
         };
-        let agility = self.extras.agility.as_ref().filter(|_| self.agile);
-        let Some(stairs) = agility.or(self.extras.stairs.as_ref()) else {
-            return;
+        let (network, full) = match (&self.choice, &self.extras.stairs) {
+            (Choice::Always(network, full), _) => (&**network, *full),
+            (_, Some(stairs)) => (stairs, FULL),
+            _ => return,
         };
-        let full = if self.agile { NINJA_FULL } else { FULL };
         let [ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * full[i]);
         let row = self.senses([ahead, -right, -right_turn], body);
         self.asked_mps = Vec2::new(ahead, -right);
@@ -20,7 +20,7 @@ impl Walker {
             let picture = older.find(|p| p.0 <= then).unwrap_or(&self.pictures[0]);
             seen.extend(&picture.1);
         }
-        self.last_action = stairs.run(seen);
+        self.last_action = network.run(seen);
         for action in &mut self.last_action {
             *action = action.clamp(-MOST, MOST);
         }

@@ -5,8 +5,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::prelude::{ArenaConfig, LightingConfig, LightingKind, TIMESTEP_HZ};
 use objects::{FurnishConfig, Objects, Recipe, RoomConfig, Variation};
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::{PyDict, PyList};
 
 use crate::arm::{Arm, Grip};
@@ -17,7 +20,8 @@ use crate::signals;
 use crate::table::{BLOCK, Thing};
 
 /// Read by name from Python's `WorldConfig`, which says what they mean.
-#[derive(Clone, FromPyObject)]
+#[derive(Clone)]
+#[cfg_attr(feature = "python", derive(FromPyObject))]
 pub struct Settings {
     pub robot: PathBuf,
     pub parts_dirs: Vec<String>,
@@ -140,7 +144,7 @@ impl Settings {
 }
 
 /// Every world shares one copy of the objects, which take a second to load.
-fn load_objects(folder: PathBuf) -> PyResult<Arc<Objects>> {
+fn load_objects(folder: PathBuf) -> Result<Arc<Objects>, String> {
     static LOADED: Mutex<Option<(PathBuf, Arc<Objects>)>> = Mutex::new(None);
     let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((from, objects)) = &*loaded
@@ -148,11 +152,12 @@ fn load_objects(folder: PathBuf) -> PyResult<Arc<Objects>> {
     {
         return Ok(objects.clone());
     }
-    let objects = Arc::new(Objects::load(&folder).map_err(PyValueError::new_err)?);
+    let objects = Arc::new(Objects::load(&folder)?);
     *loaded = Some((folder, objects.clone()));
     Ok(objects)
 }
 
+#[cfg(feature = "python")]
 /// Everything about a simulation except its seed.
 #[pyclass(frozen, from_py_object)]
 #[derive(Clone)]
@@ -160,6 +165,7 @@ pub struct SimConfig {
     pub inner: EpisodeConfig,
 }
 
+#[cfg(feature = "python")]
 #[pymethods]
 impl SimConfig {
     /// `objects` is their folder, for a furnished room or a real thing on an arm's table. `bodies` has the folders that
@@ -175,7 +181,7 @@ impl SimConfig {
         let make = |robot_ron: &str, body: Option<&str>| {
             configure(robot_ron, body, world.clone(), objects.clone(), &bodies)
         };
-        let mut inner = make(robot_ron, None)?;
+        let mut inner = make(robot_ron, None).map_err(PyValueError::new_err)?;
         if let Some(file) = variants {
             let variety =
                 crate::variety::Variety::new(&file, robot_ron, &world, &bodies, &inner, make);
@@ -430,24 +436,23 @@ pub(crate) fn configure(
     mut world: Settings,
     objects: Option<PathBuf>,
     bodies: &Path,
-) -> PyResult<EpisodeConfig> {
+) -> Result<EpisodeConfig, String> {
     let update_hz = TIMESTEP_HZ as u32;
     let control_hz = world.control_hz;
     if control_hz == 0 || !update_hz.is_multiple_of(control_hz) {
-        return Err(PyValueError::new_err(format!(
+        return Err(format!(
             "control_hz must divide {update_hz}, got {control_hz}"
-        )));
+        ));
     }
-    world.check_weather().map_err(PyValueError::new_err)?;
-    let machine =
-        load_robot(&world.robot, robot_ron, &world, bodies, body).map_err(PyValueError::new_err)?;
+    world.check_weather()?;
+    let machine = load_robot(&world.robot, robot_ron, &world, bodies, body)?;
     if machine.at_table() {
         // Its camera only measures distances, which takes no graphics card.
         world.picture_px = None;
     }
     let catalog = parts::catalog();
-    let layout = RobotLayout::new(&*machine).map_err(PyValueError::new_err)?;
-    world.check_health(&layout).map_err(PyValueError::new_err)?;
+    let layout = RobotLayout::new(&*machine)?;
+    world.check_health(&layout)?;
     let layout = RobotLayout {
         wrist_camera: layout.wrist_camera.filter(|_| world.picture_px.is_some()),
         camera: layout.camera.filter(|_| world.picture_px.is_some()),
@@ -457,12 +462,12 @@ pub(crate) fn configure(
         .picture_px
         .is_some_and(|(width, height)| width < 32 || height < 18)
     {
-        return Err(PyValueError::new_err("pictures must be at least 32 x 18"));
+        return Err("pictures must be at least 32 x 18".into());
     }
     let fastest_hz = control_hz as f32;
     if (world.picture_hz).is_some_and(|hz| !(hz > 0.0 && hz <= fastest_hz)) {
         let message = format!("`picture_hz` must be above 0 and at most {control_hz}");
-        return Err(PyValueError::new_err(message));
+        return Err(message);
     }
     if machine.carries_arm() {
         let problem = if world.course || world.fallen || world.stairs_m.is_some() {
@@ -473,7 +478,7 @@ pub(crate) fn configure(
             None
         };
         if let Some(problem) = problem {
-            return Err(PyValueError::new_err(problem));
+            return Err(problem);
         }
     } else if machine.at_table() {
         let (near, far) = world.reach_m;
@@ -489,59 +494,59 @@ pub(crate) fn configure(
             None
         };
         if let Some(problem) = problem {
-            return Err(PyValueError::new_err(problem));
+            return Err(problem);
         }
     } else if !machine.gets_up() && (world.course || world.fallen) {
         let message = "`course` and `fallen` are for robots that get up, such as the humanoid";
-        return Err(PyValueError::new_err(message));
+        return Err(message.into());
     } else if world.thing.is_some() {
-        return Err(PyValueError::new_err("`thing` is for robot arms"));
+        return Err("`thing` is for robot arms".into());
     }
     if world.terrain.is_some()
         && (world.furnished || world.course || world.fallen || machine.at_table())
     {
         let message =
             "`terrain` is for an arena: not with `furnished`, `course`, `fallen` or an arm";
-        return Err(PyValueError::new_err(message));
+        return Err(message.into());
     }
     if world
         .terrain
         .is_some_and(|(low, high)| !(0.0..=1.0).contains(&low) || !(low..=1.0).contains(&high))
     {
-        return Err(PyValueError::new_err("`terrain` is a range within 0 to 1"));
+        return Err("`terrain` is a range within 0 to 1".into());
     }
     if world.clean
         && (machine.hands().is_empty() || !world.furnished || world.course || world.fallen)
     {
         let message = "`clean` needs a robot with `hands=True`, such as the humanoid, in a `furnished` room, without `course` or `fallen`";
-        return Err(PyValueError::new_err(message));
+        return Err(message.into());
     }
     if world.rig.is_some() && (!world.clean || world.room_type.is_some()) {
         let message = "`rig` needs `clean`, without `room_type`";
-        return Err(PyValueError::new_err(message));
+        return Err(message.into());
     }
     let thing = match (&world.thing, &objects) {
         (None, _) => None,
         (Some(name), _) if name == BLOCK => Some(Thing::Block),
         (Some(name), Some(folder)) => {
             let objects = load_objects(folder.clone())?;
-            Some(Thing::object(objects, name).map_err(PyValueError::new_err)?)
+            Some(Thing::object(objects, name)?)
         }
         (Some(name), None) => {
             let message = format!("`{name}` is a real object: give their folder");
-            return Err(PyValueError::new_err(message));
+            return Err(message);
         }
     };
     let objects = objects.filter(|_| world.furnished);
     if world.room_type.is_some() && !world.furnished {
-        return Err(PyValueError::new_err("`room_type` needs `furnished`"));
+        return Err("`room_type` needs `furnished`".into());
     }
     if world.object_variety && !world.furnished {
-        return Err(PyValueError::new_err("`object_variety` needs `furnished`"));
+        return Err("`object_variety` needs `furnished`".into());
     }
     let variation = world.object_variety.then(Variation::default);
     if world.mess.is_some_and(|m| m > 3) {
-        return Err(PyValueError::new_err("`mess` is 0 to 3"));
+        return Err("`mess` is 0 to 3".into());
     }
     if world.course {
         let problem = if world.stairs_m.is_some() || world.fallen {
@@ -552,12 +557,11 @@ pub(crate) fn configure(
             None
         };
         if let Some(problem) = problem {
-            return Err(PyValueError::new_err(problem));
+            return Err(problem);
         }
     }
     if let Some((low, high)) = world.ninja {
-        let stations = crate::ninja::stations(world.ninja_stations.as_deref())
-            .map_err(PyValueError::new_err)?;
+        let stations = crate::ninja::stations(world.ninja_stations.as_deref())?;
         let needs = crate::ninja::arena_m(&stations);
         let alone = !(world.course
             || world.furnished
@@ -581,10 +585,10 @@ pub(crate) fn configure(
             None
         };
         if let Some(problem) = problem {
-            return Err(PyValueError::new_err(problem));
+            return Err(problem);
         }
     } else if world.ninja_stations.is_some() {
-        return Err(PyValueError::new_err("`ninja_stations` needs `ninja`"));
+        return Err("`ninja_stations` needs `ninja`".into());
     }
     let place = Place::ALL
         .into_iter()
@@ -592,20 +596,19 @@ pub(crate) fn configure(
         .ok_or_else(|| {
             let names = Place::ALL.map(Place::name).join(", ");
             let place = &world.fallen_where;
-            PyValueError::new_err(format!("unknown place `{place}` to fall; there is {names}"))
+            format!("unknown place `{place}` to fall; there is {names}")
         })?;
     if objects.is_some() && place != Place::Open {
         let message = "`fallen_where` is for arenas, not furnished rooms";
-        return Err(PyValueError::new_err(message));
+        return Err(message.into());
     }
     let kind = |name: &String| {
         let names = || LightingKind::ALL.map(LightingKind::name).join(", ");
-        LightingKind::from_name(name).ok_or_else(|| {
-            PyValueError::new_err(format!("unknown lighting `{name}`; there is {}", names()))
-        })
+        LightingKind::from_name(name)
+            .ok_or_else(|| format!("unknown lighting `{name}`; there is {}", names()))
     };
     let lighting = match &world.lighting {
-        Some(names) => Some(names.iter().map(kind).collect::<PyResult<Vec<_>>>()?),
+        Some(names) => Some(names.iter().map(kind).collect::<Result<Vec<_>, String>>()?),
         None if layout.camera.is_some() => Some(LightingKind::ALL.to_vec()),
         None => None,
     };
@@ -614,14 +617,14 @@ pub(crate) fn configure(
     indoors.retain(|kind| *kind != LightingKind::Outdoors);
     if objects.is_some() && indoors.is_empty() {
         let message = "a furnished room needs a kind of light other than `outdoors`";
-        return Err(PyValueError::new_err(message));
+        return Err(message.into());
     }
     let room = match objects {
         Some(folder) => Some(Furnished {
             objects: load_objects(folder)?,
             recipe: match &world.room_type {
                 Some(name) => {
-                    let recipe = Recipe::named(name).map_err(PyValueError::new_err)?;
+                    let recipe = Recipe::named(name)?;
                     let config = FurnishConfig {
                         robot_radius_m: world.robot_radius_m,
                         mess: world.mess,
@@ -670,8 +673,7 @@ pub(crate) fn configure(
         }),
         ..Default::default()
     }
-    .with_materials(&catalog, &world.floor, "plywood")
-    .map_err(PyValueError::new_err)?;
+    .with_materials(&catalog, &world.floor, "plywood")?;
     Ok(EpisodeConfig {
         machine,
         layout,
@@ -685,6 +687,7 @@ pub(crate) fn configure(
     })
 }
 
+#[cfg(feature = "python")]
 /// The ranges within which robots of a build differ at a `spread` of 1 (framework's `BuildSpread`).
 fn spread<'py>(
     py: Python<'py>,
@@ -717,6 +720,7 @@ fn spread<'py>(
     Ok(out)
 }
 
+#[cfg(feature = "python")]
 /// The roles of a robot's parts (framework's `roles`), with the names that its MJCF gives joints, bodies and
 /// shapes.
 fn roles<'py>(
@@ -790,6 +794,7 @@ fn roles<'py>(
     Ok(out)
 }
 
+#[cfg(feature = "python")]
 impl SimConfig {
     fn hand_arms(&self) -> &[Arm] {
         self.inner.machine.hand_arms()

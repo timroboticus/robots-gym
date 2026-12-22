@@ -2,8 +2,11 @@
 //! scales, sizes and the rows that the networks see. `SimConfig.CONTRACT` and `SimConfig.observation_row` give it to
 //! Python (ADR 0049).
 
+#[cfg(feature = "python")]
 use pyo3::exceptions::PyValueError;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 
 /// The humanoid: `walker.rs`.
@@ -150,6 +153,7 @@ pub mod duck {
     }
 }
 
+#[cfg(feature = "python")]
 /// `SimConfig.CONTRACT`.
 pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     use humanoid as h;
@@ -216,15 +220,18 @@ pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(out)
 }
 
+#[cfg(feature = "python")]
 /// As written here, not with the digits that `f32` adds.
 fn exact(value: f32) -> PyResult<f64> {
     Ok(value.to_string().parse::<f64>()?)
 }
 
+#[cfg(feature = "python")]
 fn exact_all(values: &[f32]) -> PyResult<Vec<f64>> {
     values.iter().map(|v| exact(*v)).collect()
 }
 
+#[cfg(feature = "python")]
 /// `SimConfig.observation_row`: the row that a network of the programs here sees, from the parts of a moment.
 pub fn observation_row(network: &str, parts: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<f32>> {
     let get = |name: &str| -> PyResult<Vec<f32>> {

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 use rand_chacha::ChaCha8Rng;
 use serde::Deserialize;
@@ -151,6 +153,7 @@ pub trait Machine: Send + Sync {
         None
     }
 
+    #[cfg(feature = "python")]
     /// What practice elsewhere needs to know of this kind, added to `robot`.
     fn describe(&self, _robot: &Bound<PyDict>, _world: &Settings) -> PyResult<()> {
         Ok(())

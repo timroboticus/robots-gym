@@ -242,7 +242,7 @@ pub fn load(
         arm_joints,
         arm_setpoint: None,
         arms_peak: false,
-        agile: false,
+        choice: Choice::Own,
         kneel_wish: [0.0; KNEEL_ACTIONS],
         stance_wish: [0.0; STANCE_ACTIONS],
         stepped: false,

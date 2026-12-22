@@ -8,7 +8,9 @@ use std::sync::Arc;
 use bevy::prelude::{Commands, Entity, Transform};
 use engine::prelude::*;
 use framework::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
+#[cfg(feature = "python")]
 use pyo3::types::PyDict;
 use serde::Deserialize;
 
@@ -291,6 +293,7 @@ impl Machine for Robot<JointedBuild, Duck> {
         Some((robot, None))
     }
 
+    #[cfg(feature = "python")]
     fn describe(&self, robot: &Bound<PyDict>, _world: &Settings) -> PyResult<()> {
         let gait = &self.program.gait;
         let row = PyDict::new(robot.py());

@@ -4,7 +4,7 @@ use std::f32::consts::PI;
 
 use bevy::prelude::*;
 use engine::prelude::*;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// In the order of a whole course. `true_station` counts in it.
@@ -217,6 +217,21 @@ pub fn arena_m(stations: &[usize]) -> f32 {
 }
 
 impl Ninja {
+    /// A course for a seed: `level` is how hard it is, 0 to 1, and `stations` which of [`STATIONS`], or all.
+    /// Also the side of an arena that holds it.
+    pub fn course(seed: u64, level: f32, names: Option<&[String]>) -> Result<(Self, f32), String> {
+        let stations = stations(names)?;
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let course = Self::generate(&stations, level, &mut rng);
+        Ok((course, arena_m(&stations)))
+    }
+
+    /// Where a robot starts, facing along the lane.
+    pub fn start_pose(&self) -> Transform {
+        Transform::from_xyz(self.start.x, 0.0, self.start.y)
+            .with_rotation(Quat::from_rotation_y(self.heading))
+    }
+
     /// The lane goes through the middle of the arena, any way round.
     pub fn generate(stations: &[usize], level: f32, rng: &mut ChaCha8Rng) -> Self {
         let mut builder = Builder {
@@ -331,7 +346,6 @@ impl Ninja {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::SeedableRng;
 
     #[test]
     fn every_course_builds_and_fits() {
