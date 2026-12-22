@@ -1,5 +1,13 @@
 version: "3"
 
+# The tasks every Python module shares (here only setup) are in the devcontainer image.
+includes:
+  shared:
+    taskfile: '{{env "ROBOTS_TASKS"}}/python.yml'
+    flatten: true
+    optional: true
+    excludes: [check, fmt]
+
 # PyO3 builds against this Python, and the Rust tests load its libpython: in the devcontainer there is no plain
 # `python3` on the PATH, and uv's Python lives outside the library paths.
 env:
@@ -11,12 +19,6 @@ env:
       echo "$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 tasks:
-  setup:
-    desc: Install dependencies, install the git hooks
-    cmds:
-      - task: sync
-      - pre-commit install --config "${ROBOTS_HOOKS:?run this in the devcontainer}"
-
   sync:
     desc: Install dependencies and build the extension
     cmds:
