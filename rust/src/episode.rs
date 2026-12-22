@@ -214,6 +214,8 @@ pub struct EpisodeConfig {
     /// Simulation updates (1/60 s) per action.
     pub updates_per_action: usize,
     pub world: Settings,
+    /// Designs of the robot that episodes draw from, if `world.variants` names a file.
+    pub variety: Option<Arc<crate::variety::Variety>>,
 }
 
 /// A room with real objects.
@@ -381,23 +383,34 @@ pub fn unusable(circuit: &Circuit, layout: &RobotLayout) -> bool {
 
 /// Only designs for a body from elsewhere name one.
 #[derive(Deserialize)]
-struct Kind {
-    body: Option<String>,
+pub(crate) struct Kind {
+    pub body: Option<String>,
     #[serde(default)]
-    omni: Option<Omni>,
+    pub omni: Option<Omni>,
     #[serde(default)]
-    gait: Option<Gait>,
+    pub gait: Option<Gait>,
     #[serde(default)]
     hands: Option<walker::Hands>,
+    #[serde(default)]
+    pub bolted: bool,
+}
+
+impl Kind {
+    pub fn of(design: &str) -> Result<Self, String> {
+        let options = ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
+        options.from_str(design).map_err(|e| e.to_string())
+    }
 }
 
 /// `design` is the contents of `file`, whose folder may have one with the same name that holds
-/// networks. `bodies` has a folder for every body.
+/// networks. `bodies` has a folder for every body. `body` replaces the text of the robot's own body.
 pub fn load_robot(
     file: &Path,
     design: &str,
     settings: &Settings,
     bodies: &Path,
+    body: Option<&str>,
 ) -> Result<Machine, String> {
     let mut catalog: PartCatalog = parts::catalog();
     for dir in &settings.parts_dirs {
@@ -420,20 +433,20 @@ pub fn load_robot(
         };
         let extras = file.with_extension("");
         if let Some(omni) = kind.omni {
-            let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras)?;
+            let (build, kiwi) = kiwi::load(&design, &omni, bodies, &catalog, &extras, body)?;
             return Ok(Machine::Kiwi(Box::new(build), Box::new(kiwi)));
         }
         if let Some(gait) = kind.gait {
-            let (build, duck) = duck::load(&design, &gait, bodies, &catalog, &extras)?;
+            let (build, duck) = duck::load(&design, &gait, bodies, &catalog, &extras, body)?;
             return Ok(Machine::Duck(Box::new(build), Box::new(duck)));
         }
         if design.bolted {
-            let (build, arm) = arm::load(&design, bodies, &catalog, &extras)?;
+            let (build, arm) = arm::load(&design, bodies, &catalog, &extras, body)?;
             return Ok(Machine::Arm(Box::new(build), Box::new(arm)));
         }
         let mut design = design;
         design.bolted = settings.rig.is_some();
-        let (build, mut walker) = walker::load(&design, bodies, &catalog, &extras, hands)?;
+        let (build, mut walker) = walker::load(&design, bodies, &catalog, &extras, hands, body)?;
         if settings.clean {
             walker.on_flat_floors();
             walker.with_arms_at_peak();
@@ -1064,6 +1077,8 @@ pub fn act(world: &mut World, config: &EpisodeConfig, action: &[f32]) {
 /// A headless world for one environment of a [`crate::VecSim`]. Can move between threads.
 pub struct HeadlessSim {
     world: World,
+    /// Of the robot's designs, see [`EpisodeConfig::variant`].
+    variant: usize,
 }
 
 impl HeadlessSim {
@@ -1078,21 +1093,32 @@ impl HeadlessSim {
         app.cleanup();
         let mut sim = Self {
             world: std::mem::take(app.world_mut()),
+            variant: 0,
         };
         sim.reset(config, seed, false)?;
         Ok(sim)
     }
 
-    /// See [`start`] for `keep`.
+    /// See [`start`] for `keep`. Without it, the episode draws a design of the robot.
     pub fn reset(&mut self, config: &EpisodeConfig, seed: u64, keep: bool) -> Result<(), String> {
+        if !keep {
+            self.variant = config.pick(seed);
+        }
+        let config = config.variant(self.variant);
         start(&mut self.world, config, seed, keep)?;
         self.advance(config, SETTLE_UPDATES);
         Ok(())
     }
 
     pub fn step(&mut self, config: &EpisodeConfig, action: &[f32]) {
+        let config = config.variant(self.variant);
         act(&mut self.world, config, action);
         self.advance(config, config.updates_per_action);
+    }
+
+    /// That of the design of the robot in this episode.
+    pub fn config<'a>(&self, config: &'a EpisodeConfig) -> &'a EpisodeConfig {
+        config.variant(self.variant)
     }
 
     fn advance(&mut self, config: &EpisodeConfig, updates: usize) {

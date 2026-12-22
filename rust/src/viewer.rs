@@ -519,7 +519,7 @@ mod tests {
         let design = framework::prelude::JointedDesign::from_ron(&design).unwrap();
         let extras = robots.join("so101");
         let (_, arm) =
-            crate::arm::load(&design, Path::new("none"), &parts::catalog(), &extras).unwrap();
+            crate::arm::load(&design, Path::new("none"), &parts::catalog(), &extras, None).unwrap();
         let mut by_hand = ByHand::default();
         let mut hold = |keys: &[KeyCode], joints: bool| {
             by_hand.joints = joints;
@@ -553,7 +553,7 @@ mod tests {
         let design = framework::prelude::JointedDesign::from_ron(&design).unwrap();
         let extras = robots.join("so101");
         let (_, arm) =
-            crate::arm::load(&design, Path::new("none"), &parts::catalog(), &extras).unwrap();
+            crate::arm::load(&design, Path::new("none"), &parts::catalog(), &extras, None).unwrap();
         let mut by_hand = ByHand::default();
         let mut hold = |keys: &[KeyCode], moves_arm: bool| {
             by_hand.joints = moves_arm;

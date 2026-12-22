@@ -1,0 +1,29 @@
+// A family of Open Duck Minis for WorldConfig(robot=OPEN_DUCK_MINI, variants=...): heavier and lighter trunks,
+// stronger and weaker servos, longer and shorter shins, other soles. Shins that leave their servo out of reach of
+// the knee are dropped by the check.
+(
+    count: 50,
+    choices: [
+        (name: "trunk", range: (paths: ["body.inertial.mass_kg"], low: 0.85, high: 1.2, scale: true)),
+        (name: "servos", range: (
+            paths: [
+                "joints.left_hip_yaw.torque_limit_nm", "joints.left_hip_roll.torque_limit_nm",
+                "joints.left_hip_pitch.torque_limit_nm", "joints.left_knee.torque_limit_nm",
+                "joints.left_ankle.torque_limit_nm", "joints.right_hip_yaw.torque_limit_nm",
+                "joints.right_hip_roll.torque_limit_nm", "joints.right_hip_pitch.torque_limit_nm",
+                "joints.right_knee.torque_limit_nm", "joints.right_ankle.torque_limit_nm",
+            ],
+            low: 0.85, high: 1.1, scale: true,
+        )),
+        (name: "shins", range: (
+            paths: ["body.links.left_foot.position_m.x", "body.links.right_foot.position_m.x"],
+            low: 0.9, high: 1.6, scale: true,
+        )),
+        (name: "soles", options: [
+            (name: "pla soles", set: {
+                "body.links.left_foot.shapes.0.made_of": "pla",
+                "body.links.right_foot.shapes.0.made_of": "pla",
+            }),
+        ]),
+    ],
+)

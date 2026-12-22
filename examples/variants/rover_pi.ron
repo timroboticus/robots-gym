@@ -1,0 +1,17 @@
+// A family of rovers for WorldConfig(robot=ROVER_PI, variants=...): plates, wheels, axles and where the pack sits.
+// A pack moved too far back runs into the Pi, and the check drops that rover.
+(
+    count: 50,
+    choices: [
+        (name: "plate", options: [
+            (name: "aluminium", set: {"base.chassis_material": "aluminium-6061"}),
+            (name: "pla", set: {"base.chassis_material": "pla"}),
+        ]),
+        (name: "wheels", options: [
+            (name: "70 mm", set: {"base.wheel_radius_m": 0.035, "base.wheel_mass_kg": 0.0105, "mounts.Caster.spacer_m": 0.0192}),
+            (name: "80 mm", set: {"base.wheel_radius_m": 0.04, "base.wheel_mass_kg": 0.012, "mounts.Caster.spacer_m": 0.0242}),
+        ]),
+        (name: "axle", range: (paths: ["base.axle_offset_m"], low: 0.02, high: 0.06)),
+        (name: "pack z", range: (paths: ["mounts.battery.position_m.z"], low: -0.045, high: -0.028)),
+    ],
+)
