@@ -1,5 +1,10 @@
 version: "3"
 
+# PyO3 builds against this Python; in the devcontainer there is no plain `python3` on the PATH.
+env:
+  PYO3_PYTHON:
+    sh: echo "${PYO3_PYTHON:-$(uv python find)}"
+
 tasks:
   setup:
     desc: Install dependencies, install the git hooks
