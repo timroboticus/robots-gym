@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from robots_gym import WorldConfig
-from robots_gym.config import HUMANOID, ROBOTS
+from robots_gym.config import HUMANOID, ROBOTS, bodies_folder
 
 SOURCES = Path(__file__).parents[1]
 PART_NAMES = re.compile(
@@ -15,10 +15,17 @@ PART_NAMES = re.compile(
 """Names of the parts of our robots. Code finds parts by their roles (ADR 0035)."""
 
 
+NEEDS_HUMANOID = pytest.mark.skipif(
+    not (bodies_folder() / "humanoid").exists(),
+    reason="needs python -m robots_gym.get humanoid",
+)
+
+
 @pytest.mark.parametrize(
     ("robot", "hands"),
-    [(HUMANOID, False), (HUMANOID, True), (ROBOTS / "so101.ron", False),
-     (ROBOTS / "open-duck-mini.ron", False)],
+    [pytest.param(HUMANOID, False, marks=NEEDS_HUMANOID),
+     pytest.param(HUMANOID, True, marks=NEEDS_HUMANOID),
+     (ROBOTS / "so101.ron", False), (ROBOTS / "open-duck-mini.ron", False)],
 )  # fmt: skip
 def test_the_roles_name_what_the_exported_robot_has(robot: Path, hands: bool) -> None:
     config = WorldConfig(robot=robot, obstacles=0, picture_px=None, hands=hands).build()
