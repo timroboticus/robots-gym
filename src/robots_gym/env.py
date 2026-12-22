@@ -142,6 +142,14 @@ class RobotVectorEnv(VectorEnv):
             raise RuntimeError("call reset() first")
         return self._sim.overlaps(index, depth_m)
 
+    def penetrations(
+        self, index: int = 0, tolerance_m: float = 0.001
+    ) -> list[tuple[str, str, float, bool]]:
+        """Like `overlaps`, and also the walls, steps and furniture that stand still."""
+        if self._sim is None:
+            raise RuntimeError("call reset() first")
+        return self._sim.penetrations(index, tolerance_m)
+
 
 class RobotEnv(gym.Env[Observation, Array]):
     """One simulation with the standard Gymnasium interface."""
@@ -203,6 +211,12 @@ class RobotEnv(gym.Env[Observation, Array]):
         if self._sim is None:
             raise RuntimeError("call reset() first")
         return self._sim.overlaps(0, depth_m)
+
+    def penetrations(self, tolerance_m: float = 0.001) -> list[tuple[str, str, float, bool]]:
+        """Like `overlaps`, and also the walls, steps and furniture that stand still."""
+        if self._sim is None:
+            raise RuntimeError("call reset() first")
+        return self._sim.penetrations(0, tolerance_m)
 
 
 def view(

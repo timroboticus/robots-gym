@@ -94,6 +94,10 @@ density and friction are drawn anew. Off by default, which gives the rooms of be
 inside each other by more than `depth_m`, a robot or thing against furniture or another thing, deepest
 first: `(shape, shape, depth_m, contact)`, `contact` saying whether the simulator had a contact between them.
 Solid things must never pass through each other, so a test can check any world with it.
+`RobotVectorEnv.penetrations(index, tolerance_m=0.001)` and `RobotEnv.penetrations(tolerance_m=0.001)` do the
+same, and also check what the world is built of against itself: walls, steps and furniture that stand still. Ask
+it right after `reset()` to check a generator. Fixed shapes are named `static/<name>/<number>`, such as
+`static/wall/4294967301`. `go-task worlds:audit` in the root asks it of every kind of world with every robot.
 
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a
@@ -101,6 +105,12 @@ robot with legs, so that it starts lying somehow; never in the floor, and with i
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
 at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.
+
+`terrain=(0.0, 1.0)` makes the floor of an arena uneven, with a roughness drawn from the range for each episode: 0 is
+flat, 1 has slopes of up to 9°, ground that rolls by 8 cm, bumps of 3 cm, ramps of 25 cm, kerbs of 12 cm and stones of
+up to 6 cm (engine's `TerrainConfig::rough`). Robots, obstacles and the goal stand on it; the ground is level under
+stairs and around the start. The roughness has its own seed, so with `None` (the default) a seed gives the same world
+as before. Not with `furnished`, `course`, `fallen` or an arm.
 
 `wind_mps=(0, 10)` lets the wind blow from a random side, with `wind_gusts` (standard deviation as a share of the wind,
 0.2). It pushes the robot and light things and cools the computer. It is the wind at the robot: near the ground it is
@@ -579,7 +589,7 @@ table. Those about the thing need a `thing`. `images` is N × height × width ×
 | `gyro_rad_s`, `accel_mps2` | `computer_utilisation` | `goal` (in the frame odometry starts in) |
 | `wheel_counts`, `joint_angles_rad`, `joint_speeds_rad_s`, `foot_switches` | `computer_latency_s` | `collided`, `powered` |
 | `odometry` (x, z, heading) | `computer_speed` (0 when off) | `battery_soc` (0 without a battery), `time_s`, `true_wind_mps` (with gusts) |
-| `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
+| `depth_m`, `tag` (where the robot believes the post of a course is: rad to the right, m, and seconds since it saw it) | `mode` (what its program does) | `true_way_m` (shortest way to the post of a course, from the start), `touching_s` (time touching anything but the floor), `true_ground_m` (height of the floor, terrain or step below the robot), `true_explored` (share of a furnished room's reachable floor it has been to) |
 | `joint_currents_a`, `hand_m` (between the fingers) and `hand_points`, worked out from the joints' angles, `hand_width_m` and `hand_load_nm` (of a humanoid's grippers), `goal_m` (told to it), `thing_seen_m` and `thing_seen_box` (by its camera) | | `true_thing_m`, `true_thing_turn` (how it is turned), `true_held` (both fingers touch it, and nothing else does) |
 | `joint_temperatures_c` | | `true_temperatures_c`, `true_damage` (0 to 1), `true_harm` (damage since the last action), `true_load` (highest since the last action, as a share of what breaks or burns it), `true_broken` (something is that the robot can't do without) |
 | `images`, `wrist_images`, `picture`, `picture_s` (only with a camera) | `looking_at`, `seen` (only with `vision_s`) | `true_distance_m` (to the target of a furnished room), `lighting` (index into `LIGHTING`, or −1) |

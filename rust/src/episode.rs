@@ -473,6 +473,8 @@ pub struct Episode {
     /// The room, if it is furnished.
     pub room: Option<Arc<RoomLayout>>,
     pub stairs: Option<Stairs>,
+    /// Uneven ground of the arena.
+    pub terrain: Option<Arc<Terrain>>,
     /// Shortest way to the post of a course.
     pub way_m: Option<f32>,
     /// The newest picture and its number, counted from 1.
@@ -505,7 +507,11 @@ struct Scene {
     chores: Option<crate::clean::Plan>,
 }
 
-fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, String> {
+fn sample_scene(
+    config: &EpisodeConfig,
+    roughness: Option<f32>,
+    rng: &mut ChaCha8Rng,
+) -> Result<Scene, String> {
     if let Machine::Arm(_, arm) = &config.machine {
         let table = Table::sample(&config.world, config.thing.as_ref(), arm.rest_m(), rng);
         let empty = ArenaConfig {
@@ -529,7 +535,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
         return sample_course(config, rng);
     }
     let Some(furnished) = &config.room else {
-        let (mut arena, heading, mut goal) = sample_arena(config, rng)?;
+        let (mut arena, heading, mut goal) = sample_arena(config, roughness, rng)?;
         let stairs = config.world.stairs_m.map(|rise| {
             let rise_m = sample(rng, rise);
             stairs_ahead(rise_m, heading, rng)
@@ -546,6 +552,7 @@ fn sample_scene(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, S
                 let nearest = start + ahead * (middle - start).dot(ahead).clamp(0.0, goal.length());
                 middle.distance(nearest) > stairs.width_m / 2.0 + block.size.xz().length() / 2.0
             });
+            arena.keep_flat(&stairs.blocks());
         }
         return Ok(Scene {
             arena: Some(arena),
@@ -685,13 +692,18 @@ fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, 
 /// An arena, the robot's heading in it, and a goal.
 fn sample_arena(
     config: &EpisodeConfig,
+    roughness: Option<f32>,
     rng: &mut ChaCha8Rng,
 ) -> Result<(ArenaLayout, f32, Vec2), String> {
+    let terrain = ArenaConfig {
+        terrain: roughness.map(TerrainConfig::rough),
+        ..config.arena.clone()
+    };
     let reach = config.arena.size / 2.0 - config.world.goal_clearance_m;
     let (near, far) = config.world.goal_distance_m;
     if reach > 0.0 {
         for _ in 0..100 {
-            let arena = ArenaLayout::generate(rng.random(), &config.arena)?;
+            let arena = ArenaLayout::generate(rng.random(), &terrain)?;
             let heading = rng.random_range(-PI..PI);
             for _ in 0..1000 {
                 let goal = Vec2::new(
@@ -731,6 +743,10 @@ pub fn start(
         _ => seed,
     };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let roughness = config.world.terrain.map(|range| {
+        let mut own = ChaCha8Rng::seed_from_u64(seed ^ TERRAIN_SALT);
+        sample(&mut own, range)
+    });
     let Scene {
         arena,
         room,
@@ -742,7 +758,10 @@ pub fn start(
         table,
         thing,
         chores,
-    } = sample_scene(config, &mut rng)?;
+    } = sample_scene(config, roughness, &mut rng)?;
+    let ground = |at: Vec2| arena.as_ref().map_or(0.0, |a| a.height_at(at));
+    let (start_y, goal_y) = (ground(start), ground(goal));
+    let terrain = arena.as_ref().and_then(|a| a.terrain.clone());
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
             With<StaticGeom>,
@@ -772,8 +791,8 @@ pub fn start(
     let soc = sample(&mut rng, config.world.battery_soc);
     world.insert_resource(ambient);
 
-    let pose =
-        Transform::from_xyz(start.x, 0.0, start.y).with_rotation(Quat::from_rotation_y(heading));
+    let pose = Transform::from_xyz(start.x, start_y, start.y)
+        .with_rotation(Quat::from_rotation_y(heading));
     let pose = table.as_ref().map_or(pose, |t| t.base);
     let fall = match &config.machine {
         Machine::Legs(build, walker) if config.world.fallen => {
@@ -792,13 +811,21 @@ pub fn start(
                 fall = Fall::random(config.place, walker, start, &mut rng);
             }
             let low = build.lowest(&fall.posture);
-            if low < 0.0 {
+            if low < FALL_CLEAR_M {
                 fall.posture.trunk.translation.y += FALL_CLEAR_M - low;
             }
             Some(fall)
         }
         _ => None,
     };
+    let mut arena = arena;
+    if let (Some(arena), Some(fall)) = (&mut arena, &fall) {
+        let stairs = fall.stairs.iter().flat_map(Stairs::blocks);
+        let around: Vec<Block> = fall.blocks.iter().cloned().chain(stairs).collect();
+        arena
+            .obstacles
+            .retain(|o| around.iter().all(|b| !o.overlaps(b, 0.0)));
+    }
     let mut commands = world.commands();
     if let Some(arena) = &arena {
         let lighting = config.arena.lighting.as_ref().map(|lighting| {
@@ -877,7 +904,7 @@ pub fn start(
             StaticGeom(
                 GeomDef::new("marker", shape, 0.0, material).colored(Color::srgb(0.9, 0.12, 0.05)),
             ),
-            Transform::from_xyz(goal.x, MARKER_HEIGHT_M / 2.0, goal.y),
+            Transform::from_xyz(goal.x, goal_y + MARKER_HEIGHT_M / 2.0, goal.y),
         ));
     } else if room.is_none() || on_floor.is_some() {
         commands.spawn((
@@ -889,7 +916,7 @@ pub fn start(
                 },
                 Color::srgb(0.2, 0.8, 0.3),
             ),
-            Transform::from_xyz(goal.x, 0.002, goal.y),
+            Transform::from_xyz(goal.x, goal_y + 0.002, goal.y),
         ));
     }
     world.flush();
@@ -988,6 +1015,7 @@ pub fn start(
             .map(|r| Explored::new(r, config.world.robot_radius_m)),
         room,
         stairs,
+        terrain: terrain.map(Arc::new),
         way_m,
         picture: None,
         table,
@@ -1013,6 +1041,9 @@ pub struct Looking(pub Arc<Sight>);
 /// Marks the goal's visual.
 #[derive(Component)]
 pub struct Goal;
+
+/// Terrain draws its roughness apart from the rest, so a seed keeps its world without terrain.
+const TERRAIN_SALT: u64 = 0x5eed_7e22_a1d5_0001;
 
 fn sample(rng: &mut ChaCha8Rng, (low, high): (f32, f32)) -> f32 {
     if low < high {
