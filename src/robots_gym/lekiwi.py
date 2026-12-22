@@ -94,7 +94,7 @@ class ArmAlone:
         self.arm_action = config.arm_action
         self.arm_angles = config.arm_angles
         self.arm_hand = config.arm_hand
-        self.arm_reach = config.arm_reach
+        self.reach = config.reach
 
 
 class FetchRule:
@@ -228,6 +228,6 @@ class _Fetch:
 
     def _lift(self, dt: float, fingers: float = SHUT_RAD) -> None:
         self.aim[1] += self.LOWER_MPS * dt
-        angles = self.config.arm_reach(self.angles, self.aim.tolist(), DOWN)
+        angles = self.config.reach(self.angles, self.aim.tolist(), DOWN)[0]
         self.angles = [*angles[:-1], fingers]
         self.arm = self.config.arm_action(self.angles)

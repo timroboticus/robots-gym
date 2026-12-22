@@ -435,8 +435,14 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
 - An action is one angle per joint, in the order of the robot file: -1 to 1 spans what the joint can do, and the last one opens the gripper.
   A program on the computer turns the joints there no faster than their `max_speed_rad_s`. Zeros are therefore the middle of
   every range; `SimConfig.rest_action` keeps the arm as it starts.
-- `SimConfig.arm_reach(angles_rad, at_m, points, across=None)`: angles that bring the hand to a place, pointing some way and with the
-  fingers closing along `across`. The place counts most. `arm_hand(angles_rad)` is the other way round, and
+- `SimConfig.reach(angles_rad, at_m, points, across=None, *, side=None, margin_rad=0.0, either_way=False, starts=None)`:
+  angles that bring the hand to a place, searched from `angles_rad`, and how far from the place the hand stays. The place
+  counts first; then the fingers point along `points` and close along `across` as near as they can, and without `across`
+  the hand doesn't roll. It is the one solver for every arm: without `side` the robot's arm (also LeKiwi's), with `side`
+  0 or 1 the humanoid's left or right hand in the frame of its trunk. `margin_rad` keeps the joints that far from their
+  ends as long as the hand still gets there; `either_way` lets the jaw close against `across` too; `starts` are more
+  angles to search from where `angles_rad` don't get there, such as `SimConfig.hand_starts_rad[side]`, the humanoid's arm
+  held out (its standing reach starts from them too). `arm_hand(angles_rad)` is the other way round, and
   `arm_action(angles_rad)` and `arm_angles(action)` convert between angles and actions.
 - `ReachTask`: bring the hand within 1.5 cm of `goal_m` for 0.5 s without touching the table. Ends with `success`, `collision`,
   `power_lost` or `timeout`.
@@ -465,7 +471,7 @@ first lines).
   `fallen` and `stairs_m` don't go with it.
 - An action has nine numbers: speed ahead, to the right, and turning to the right, where 1 is 0.2 m/s or 1.05 rad/s, then the six of the
   arm. All of them from -1 to 1. Where the wheels would have to turn faster than their servos can, it drives slower in the same direction.
-  `SimConfig.rest_action` stands still with the arm as it starts. `arm_action`, `arm_angles`, `arm_hand` and `arm_reach` are about the
+  `SimConfig.rest_action` stands still with the arm as it starts. `arm_action`, `arm_angles`, `arm_hand` and `reach` are about the
   arm's six joints alone, and `arm_base_m` is where the arm's base is on the robot.
 - It has no IMU: `odometry` comes from its three wheels alone. `images` is what the camera on its front sees, `wrist_images` the one at its
   hand.
@@ -582,9 +588,11 @@ repository). It is a first version: most tasks end in a report of what it can't 
   is told, and opens and closes doors and drawers by the handle, pushing them shut with its closed hand. Each skill
   checks the grip with `hand_width_m` and `hand_load_nm` and tries again or reports. It answers `need_help` for
   clothes, wiping and vacuuming, `too_heavy` and `cant_find`. `records` has each task, how it ended and how long it took.
-- `robots_gym.reach`: `Arms(config)` with `grip(angles)` and `solve(side, at, points, across)` (the arms'
-  kinematics, from `SimConfig.hand_grip` and `hand_limits_rad`), and `Floor(true_room["free"])` with
+- The humanoid's hands: `SimConfig.hand_grip(angles)`, `hand_limits_rad`, and `reach(..., side=)` for its arms'
+  kinematics. `robots_gym.reach`: `Floor(true_room["free"])` with
   `path(start, goal, radius)`, and `wrap(angle)`, an angle in radians brought to -π to π (floats or arrays).
+- Known issue: the cleaning rule's reach is alpha. In 200 rooms it falls while reaching as often as before the one
+  solver (ADR 0051), but such a fall breaks a part in 10 rooms against 3 (5.0 % [2.8, 9.0] against 1.5 % [0.5, 4.3]).
 - `Cleaning(operator=None, seed=0)` is a task and policy at once for `view`: the operator (scripted by default)
   talks whenever the robot is free, and the caption shows it. `clean_room(world, seed)` does the same without a
   window and returns an `Outcome` with the score, records, whether it fell and what it was doing then

@@ -1,5 +1,5 @@
-"""Where the humanoid's hands are and how to bring them somewhere: its arms' kinematics, and a way
-across a room's floor. Frames are Bevy's: y up, the robot's forward is its -z."""
+"""A way across a room's floor, and turns and headings. Frames are Bevy's: y up, the robot's forward
+is its -z. The arms' kinematics are `SimConfig.reach` and `SimConfig.hand_grip`."""
 
 import heapq
 import math
@@ -9,7 +9,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from robots_gym._sim import SimConfig
 from robots_gym.task import Array
 
 Vec = Sequence[float] | NDArray[Any]
@@ -37,104 +36,6 @@ def ahead_of(angle: float) -> Array:
 def wrap[T: (float, Array)](angle: T) -> T:
     """`angle` in radians, from -π to π. Arrays keep their dtype."""
     return (angle + math.pi) % (2 * math.pi) - math.pi
-
-
-class Arms:
-    """The two arms of `HUMANOID` with hands, in the frame of its trunk."""
-
-    # Starting points for the search, for the left arm (the right one mirrors it): hanging, forward
-    # and bent, forward and up.
-    STARTS = ((0.0, 0.0, 0.0, 0.0, 0.0), (-0.6, 0.2, 0.0, 0.9, 0.0), (-1.2, 0.2, 0.0, 0.5, 0.0))
-
-    def __init__(self, config: SimConfig) -> None:
-        self.config = config
-        self.limits = np.array(config.hand_limits_rad)
-        self.either_way = True
-        """Whether `solve` may close the jaw against `across` too. `across` points from the fixed
-        jaw to the one that moves."""
-
-    def grip(self, angles: Vec) -> Array:
-        """(2, 3, 3): per hand, the middle between its pads, where its fingers point, and the way
-        its jaw closes."""
-        return np.array(self.config.hand_grip([float(a) for a in angles]))
-
-    def _one(self, side: int, q: Array) -> Array:
-        full = np.zeros(10)
-        full[5 * side : 5 * side + 5] = q
-        return self.grip(full)[side]
-
-    def solve(
-        self,
-        side: int,
-        at: Vec,
-        points: Vec | None = None,
-        across: Vec | None = None,
-        start: Vec | None = None,
-        turn_weight: float = 0.1,
-        margin: float = 0.0,
-    ) -> tuple[Array, float]:
-        """Five angles that bring one hand to `at`, pointing as near as it can to `points` with the
-        jaw closing along `across` (either way), and how far from `at` it stays. With a `margin`,
-        it keeps the joints that far from their limits where it can: a servo at its limit can't be
-        told more to hold up a load."""
-        low, high = self.limits[5 * side : 5 * side + 5].T
-        starts = [np.asarray(start, dtype=float)] if start is not None else []
-        mirror = -np.ones(5) if side else np.ones(5)
-        starts += [np.array(s) * mirror for s in self.STARTS]
-        best, best_cost, best_off = np.zeros(5), math.inf, math.inf
-        goal = np.asarray(at, dtype=float)
-        want_p = None if points is None else np.asarray(points) / np.linalg.norm(points)
-        want_a = None if across is None else np.asarray(across) / np.linalg.norm(across)
-
-        def residual(q: Array) -> Array:
-            g = self._one(side, q)
-            parts = [goal - g[0]]
-            if want_p is not None:
-                parts.append(turn_weight * (want_p - g[1]))
-            if want_a is not None:
-                sign = 1.0 if float(g[2] @ want_a) >= 0 or not self.either_way else -1.0
-                parts.append(turn_weight * 0.5 * (sign * want_a - g[2]))
-            if margin > 0:
-                parts.append(
-                    0.05 * (np.maximum(low + margin - q, 0) + np.maximum(q - high + margin, 0))
-                )
-            return np.concatenate(parts)
-
-        for q in starts:
-            q = np.clip(q, low, high)
-            r = residual(q)
-            damping = 1e-3
-            for _ in range(40):
-                jac = np.empty((len(r), 5))
-                for j in range(5):
-                    dq = q.copy()
-                    dq[j] += 1e-4
-                    jac[:, j] = (residual(dq) - r) / 1e-4
-                step = np.linalg.solve(jac.T @ jac + damping * np.eye(5), -jac.T @ r)
-                step *= min(1.0, 0.4 / max(np.abs(step).max(), 1e-9))
-                tried = np.clip(q + step, low, high)
-                r_new = residual(tried)
-                if r_new @ r_new < r @ r:
-                    q, r = tried, r_new
-                    damping = max(damping * 0.3, 1e-6)
-                else:
-                    damping *= 10
-                if np.linalg.norm(r[:3]) < 1e-3 and damping > 1e3:
-                    break
-            off = float(np.linalg.norm(r[:3]))
-            cost = float(r @ r)
-            if (off < 0.01 and best_off >= 0.01) or (
-                cost < best_cost and (off < 0.01) == (best_off < 0.01)
-            ):
-                best, best_cost, best_off = q, cost, off
-            if best_off < 0.005:
-                break
-        return best, best_off
-
-    def action(self, angles: Vec) -> Array:
-        """The ten numbers of an action that turn the arms to these angles."""
-        low, high = self.limits.T
-        return np.clip((np.asarray(angles) - low) / (high - low) * 2 - 1, -1, 1)
 
 
 class Floor:

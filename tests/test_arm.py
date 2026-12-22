@@ -52,20 +52,39 @@ def test_the_hand_reaches_a_place_and_points_as_told(arm: SimConfig) -> None:
     assert rest is not None
     down, across = [0.0, -1.0, 0.0], [0.6, 0.0, -0.8]
     for at in ([0.1, 0.03, -0.15], [-0.15, 0.03, -0.1], [0.0, 0.05, -0.25]):
-        hand = arm.arm_hand(arm.arm_reach(arm.arm_angles(rest), at, down, across))
+        hand = arm.arm_hand(arm.reach(arm.arm_angles(rest), at, down, across)[0])
         np.testing.assert_allclose(hand[0], at, atol=1e-3)
         np.testing.assert_allclose(hand[1:], [down, across], atol=5e-3)
     # Too high to still point down: its place counts.
     at = [0.0, 0.2, -0.2]
-    hand = arm.arm_hand(arm.arm_reach(arm.arm_angles(rest), at, down))
+    hand = arm.arm_hand(arm.reach(arm.arm_angles(rest), at, down)[0])
     np.testing.assert_allclose(hand[0], at, atol=1e-3)
     # Around the base without rolling the hand.
     angles = arm.arm_angles(rest)
     for side in np.linspace(-1, 1, 20):
         at = [0.2 * np.sin(side), 0.03, -0.2 * np.cos(side)]
-        angles = arm.arm_reach(angles, at, down)
+        angles = arm.reach(angles, at, down)[0]
         np.testing.assert_allclose(arm.arm_hand(angles)[0], at, atol=1e-3)
     assert angles[4] == arm.arm_angles(rest)[4]
+
+
+def test_reach_keeps_off_the_ends_tries_more_starts_and_may_close_either_way(
+    arm: SimConfig,
+) -> None:
+    low, high = (np.array(arm.arm_angles([end] * 6)) for end in (-1.0, 1.0))
+    wanted = low + (high - low) * np.array([0.3, 0.6, 0.4, 0.7, 0.5, 0.5])
+    at, points, across = arm.arm_hand(wanted.tolist())
+    rest = arm.arm_angles(arm.rest_action or [])
+    angles, off = arm.reach(
+        rest, at, points, (-np.array(across)).tolist(), margin_rad=0.2, either_way=True
+    )
+    assert off < 1e-3
+    assert np.minimum(angles - low, high - angles)[:5].min() > 0.2 - 1e-4
+    assert abs(np.dot(arm.arm_hand(angles)[2], across)) > 0.99
+    stuck = low.tolist()
+    _, alone = arm.reach(stuck, [0.0, 0.05, -0.25], [0.0, -1.0, 0.0])
+    _, helped = arm.reach(stuck, [0.0, 0.05, -0.25], [0.0, -1.0, 0.0], starts=[rest])
+    assert helped < 1e-3 < 0.01 < alone
 
 
 def test_same_seed_same_rollout_on_any_number_of_threads() -> None:
@@ -92,7 +111,7 @@ def test_the_goal_of_reaching_can_be_reached() -> None:
         # It gives way under its own weight, so it aims further.
         aim += 0.1 * np.clip(signals["goal_m"] - signals["hand_m"], -0.02, 0.02)
         for i in np.flatnonzero(~done):
-            angles[i] = config.arm_reach(angles[i], aim[i], signals["hand_points"][i])
+            angles[i] = config.reach(angles[i], aim[i], signals["hand_points"][i])[0]
         _, _, terminated, truncated, info = env.step(actions(config, angles))
         for i in np.flatnonzero((terminated | truncated) & ~done):
             outcome[i] = next(name for name, mask in info["outcome"].items() if mask[i])
