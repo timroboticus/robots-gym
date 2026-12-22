@@ -67,6 +67,11 @@ pub struct Settings {
     pub dirt_specks: u32,
     pub rig: Option<String>,
     pub variants: Option<PathBuf>,
+    pub bounce: bool,
+    pub sensor_bias: bool,
+    pub bus_drop_rate: Option<f32>,
+    pub gear_play: bool,
+    pub lens_dust: bool,
 }
 
 impl Settings {
@@ -88,6 +93,9 @@ impl Settings {
         }
         if !(0.0..=1.0).contains(&self.spread) {
             return Err("`spread` must be from 0 to 1".into());
+        }
+        if self.bus_drop_rate.is_some_and(|p| !(0.0..1.0).contains(&p)) {
+            return Err("`bus_drop_rate` must be from 0 to below 1".into());
         }
         if self.course && self.visibility_m.is_some() {
             // Tags are found without pictures, so dust would not hide them.

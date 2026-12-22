@@ -89,6 +89,20 @@ def test_weather_is_the_same_on_any_number_of_threads_and_in_reused_worlds() -> 
     np.testing.assert_equal(fresh, weathered(STORM, reused=True))
 
 
+IMPERFECT = WorldConfig(
+    bounce=True, sensor_bias=True, bus_drop_rate=0.01, gear_play=True, lens_dust=True
+)
+
+
+def test_imperfections_change_nothing_else_about_a_seed() -> None:
+    perfect, imperfect = weathered(WorldConfig())[0], weathered(IMPERFECT)
+    for name in ("goal", "battery_soc"):
+        np.testing.assert_array_equal(perfect[name], imperfect[0][name])
+    np.testing.assert_equal(imperfect, weathered(IMPERFECT, threads=4))
+    with pytest.raises(ValueError, match="bus_drop_rate"):
+        WorldConfig(bus_drop_rate=1.0).build()
+
+
 def test_impossible_weather_is_an_error() -> None:
     for world in (
         WorldConfig(wind_mps=(0.0, 40.0)),
