@@ -2,9 +2,10 @@ version: "3"
 
 tasks:
   setup:
-    desc: Install dependencies
+    desc: Install dependencies, install the git hooks
     cmds:
       - task: sync
+      - pre-commit install --config "${ROBOTS_HOOKS:?run this in the devcontainer}"
 
   sync:
     desc: Install dependencies and build the extension
@@ -12,14 +13,17 @@ tasks:
       - uv sync
 
   check:
-    desc: Lint, format check, type check, test
+    desc: The git hooks on every file (format, lint, types), then the tests
     cmds:
-      - cd rust && cargo fmt --check
-      - cd rust && cargo clippy --locked --all-targets -- -D warnings
-      - uv run ruff check .
-      - uv run ruff format --check .
-      - uv run pyright
-      - uv run pytest -q
+      - uv sync --locked --inexact
+      - pre-commit run --all-files --config "${ROBOTS_HOOKS:?run this in the devcontainer}"
+      - cd rust && cargo test --locked
+      - uv run --no-sync pytest -q
+
+  audit:
+    desc: "Build every kind of world with every robot; overlaps must be 0 (SEEDS=100; needs $ROBOTS_OBJECTS and $ROBOTS_BODIES)"
+    cmds:
+      - uv run --no-sync python examples/worlds_audit.py --seeds {{.SEEDS | default 100}}
 
   fmt:
     desc: Format and autofix
