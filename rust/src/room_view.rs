@@ -26,6 +26,7 @@ pub fn room<'py>(
     let Some(interior) = &layout.interior else {
         return Ok(None);
     };
+    let objects = layout.objects(objects);
     let mut now: HashMap<String, (Entity, Vec3)> = HashMap::new();
     let listed = world.try_query::<(Entity, &Listed, &Transform, Option<&ClothShape>)>();
     if let Some(mut query) = listed {

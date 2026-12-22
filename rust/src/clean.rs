@@ -1524,6 +1524,7 @@ pub fn describe<'py>(py: Python<'py>, world: &World) -> PyResult<Option<Bound<'p
     // Furniture of the furnished room, as obstacles.
     let others = PyList::empty(py);
     if let (Some(room), Some(objects)) = (&episode.room, &episode.objects) {
+        let objects = room.objects(objects);
         for (i, piece) in room.pieces.iter().enumerate() {
             let object = &objects.all[piece.object];
             let d = PyDict::new(py);

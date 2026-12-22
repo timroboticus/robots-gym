@@ -132,6 +132,9 @@ class WorldConfig:
     dirt. `room_size_m` and `things` don't apply."""
     mess: int | None = None
     """How messy a room from a recipe is, 0 (tidy) to 3; drawn for each room if `None`."""
+    object_variety: bool = False
+    """The objects of a furnished room differ from room to room: one of eight variants of each in
+    size, proportions and colour, with density and friction drawn anew."""
     vision_s: float | None = None
     """Time that a vision model takes per picture on the onboard computer, if it runs one: sets how
     late its results come, and the computer's load and heat. See `signals["seen"]`."""
