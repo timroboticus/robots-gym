@@ -1750,6 +1750,7 @@ mod tests {
             broken: (0, 0),
             broken_parts: Vec::new(),
             keep_wear: false,
+            spread: 0.0,
             hands,
             clean: false,
             room_type: None,

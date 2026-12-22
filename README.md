@@ -289,6 +289,11 @@ another folder, set `$ROBOTS_BODIES` to the one that `humanoid` is in.
   `joint`, `link`, `at_m`, `points`, `across`, the shapes of the fixed and the moving finger's `pads`, and `pad_m` and
   `face_m` of its width if it has one), `head` (`pan`, `tilt`, the `camera`'s body, or `None`) and `mirrors` (each
   joint of a left limb with the right one's).
+- `WorldConfig(spread=...)` builds each robot slightly differently, from 0 (as designed) to 1 (by the full tolerance of
+  its parts and materials, ADR 0039), drawn anew every episode. `SimConfig.practice()` returns the ranges at 1 as
+  `spread`, with the names its `mjcf` gives: `shapes` (each `friction` and `mass_kg`, low and high; a mesh's pieces add
+  `/` and their number), `bodies` (mass, low and high) and `joints` (each `strength` and `friction` as factors, low and
+  high, and how far off its zero may be, `zero_offset_rad`).
 - Use a `robot_radius_m` of 0.3 in a furnished room. Tasks of this package need wheels: write your own.
 
 ### A small robot that one can build

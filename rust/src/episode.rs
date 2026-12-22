@@ -710,6 +710,11 @@ pub fn start(
     let last = last.filter(|_| keep).and_then(|r| world.get::<Circuit>(r));
     let kept = last.filter(|c| !unusable(c, &config.layout));
     let kept = kept.map(|c| c.health.wear());
+    // The same robot keeps how it was built.
+    let built = match (&kept, world.get_resource::<Spread>()) {
+        (Some(_), Some(spread)) => spread.seed,
+        _ => seed,
+    };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let Scene {
         arena,
@@ -889,6 +894,10 @@ pub fn start(
     let weather = draw_weather(&config.world, &mut rng);
     world.insert_resource(weather);
     world.insert_resource(DamageEffects(config.world.damage));
+    world.insert_resource(Spread {
+        amount: config.world.spread,
+        seed: built,
+    });
     let drawn = draw_wear(config, &mut rng);
 
     let mut circuit = world
@@ -901,6 +910,7 @@ pub fn start(
         Machine::Legs(_, walker) => walker.macs(),
         Machine::Duck(_, duck) => duck.macs(),
     };
+    circuit.vary(config.world.spread, built);
     circuit.health.set_wear(kept.unwrap_or(drawn));
     circuit.set_workload(Workload::macs(macs));
     circuit.set_vision(config.world.vision_s.map(|seconds| Vision {

@@ -146,6 +146,11 @@ class WorldConfig:
     keep_wear: bool = False
     """The next episode goes on with the same robot, until something breaks that it can't do
     without. Then, and after `reset()`, it is a new one. Needs `damage`."""
+    spread: float = 0.0
+    """How much each robot is built differently from the next, drawn anew for every episode: 0 not
+    at all, 1 by the full tolerance of its parts and materials (ADR 0039). Motors, drives and
+    batteries differ by their datasheets' tolerances, servos are off their zero, shapes differ in
+    friction and mass by their material's. `SimConfig.practice()["spread"]` gives the ranges."""
     hands: bool = False
     """Grippers on the arms of `HUMANOID`, arms that a policy can move, and knee pads to kneel
     on. Its action then has 25 numbers: the 6 of walking, the width of the left and the right
