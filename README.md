@@ -101,7 +101,7 @@ it right after `reset()` to check a generator. Fixed shapes are named `static/<n
 
 `picture_px=None` takes no pictures, which is much faster; a depth camera still measures. `picture_hz` takes fewer than one
 for every action. `fallen=True` drops a
-robot with legs, so that it starts lying somehow; never in the floor, and with its grippers outside the rest of it. `fallen_where` says what is around it then: `open` (nothing),
+robot with legs, so that it starts lying somehow; never in the floor, and with its grippers outside the rest of it. The episode starts once it has landed (every body slower than 0.15 m/s for 0.1 s, at most 2 s), before its firmware begins to get up. `fallen_where` says what is around it then: `open` (nothing),
 `wall`, `corner`, `gap` (between two objects), `table` (under it) or `steps`. `stairs_m=(0.04, 0.12)` puts a flight
 of four steps of such a height ahead of the robot, up and down again, with the goal behind it. It needs an arena of
 at least 12 m. In a furnished room the steps lead to a platform against a wall, and `fallen_where` can't be used.

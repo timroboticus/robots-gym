@@ -27,6 +27,13 @@ use crate::wheeled::{Odometry, Wheeled};
 
 /// Time for the robot to settle on its wheels and for its electronics to start.
 pub const SETTLE_UPDATES: usize = 12;
+/// A robot that starts fallen is dropped and lands before the episode begins: a link that hits the floor at 2 m/s
+/// goes 3 mm into it for a few steps, as contacts stop it within their time constant. Landed is every body slower
+/// than this for [`LANDED_UPDATES`], which ends before its firmware (calm for 0.3 s) starts to get up.
+const LANDED_MPS: f32 = 0.15;
+const LANDED_UPDATES: usize = 6;
+/// At most, after settling.
+const LAND_UPDATES: usize = 120;
 
 /// A robot and what moves it.
 #[derive(Clone)]
@@ -761,6 +768,8 @@ pub fn start(
     } = sample_scene(config, roughness, &mut rng)?;
     let ground = |at: Vec2| arena.as_ref().map_or(0.0, |a| a.height_at(at));
     let (start_y, goal_y) = (ground(start), ground(goal));
+    let radius = config.world.robot_radius_m;
+    let start_y = start_y + room.as_ref().map_or(0.0, |r| r.floor_height(start, radius));
     let terrain = arena.as_ref().and_then(|a| a.terrain.clone());
     let old: Vec<Entity> = world
         .query_filtered::<Entity, Or<(
@@ -1161,7 +1170,35 @@ impl HeadlessSim {
         let config = config.variant(self.variant);
         start(&mut self.world, config, seed, keep)?;
         self.advance(config, SETTLE_UPDATES);
+        if config.world.fallen {
+            self.land(config);
+        }
         Ok(())
+    }
+
+    fn land(&mut self, config: &EpisodeConfig) {
+        let mut calm = 0;
+        for _ in 0..LAND_UPDATES {
+            if calm == LANDED_UPDATES {
+                return;
+            }
+            self.advance(config, 1);
+            calm = if self.fastest_mps() < LANDED_MPS {
+                calm + 1
+            } else {
+                0
+            };
+        }
+    }
+
+    fn fastest_mps(&self) -> f32 {
+        let robot = self.world.resource::<Episode>().robot;
+        let physics = self.world.resource::<Physics>();
+        let bodies = self.world.get::<TreeBodies>(robot).into_iter();
+        bodies
+            .flat_map(|b| b.0.values())
+            .filter_map(|&body| physics.body_velocity(body))
+            .fold(0.0, |most, (linear, _)| most.max(linear.length()))
     }
 
     pub fn step(&mut self, config: &EpisodeConfig, action: &[f32]) {
