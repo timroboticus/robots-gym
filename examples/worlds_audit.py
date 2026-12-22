@@ -37,8 +37,10 @@ def worlds(robot: str) -> Iterator[tuple[str, list[dict]]]:
         yield "table", [dict(), dict(thing="block")]
         return
     yield "arena", [dict(), dict(arena_size_m=8.0, obstacles=40, obstacle_size_m=(0.2, 1.0))]
+    yield "terrain", [dict(terrain=(0.0, 1.0)), dict(terrain=(1.0, 1.0), obstacles=25)]
     if robot in ON_LEGS:
         yield "stairs", [dict(arena_size_m=12.0, stairs_m=(0.04, 0.12))]
+        yield "terrain+stairs", [dict(arena_size_m=12.0, stairs_m=(0.04, 0.12), terrain=(0.5, 1.0))]
     if robot in FALLEN:
         yield "course", [dict(course=True, arena_size_m=10.0), dict(course=True, furnished=True)]
         yield "fallen", [dict(fallen=True, fallen_where=p, arena_size_m=6.0) for p in PLACES]

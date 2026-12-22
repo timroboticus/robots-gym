@@ -92,6 +92,9 @@ class WorldConfig:
     """Range of the height of steps, for a flight of stairs ahead of the robot, up and down again,
     with the goal behind it. Needs an arena of at least 12 m. In a furnished room, the steps lead to
     a platform against a wall."""
+    terrain: tuple[float, float] | None = None
+    """Range of roughness, from 0 (flat) to 1, of uneven ground in an arena: slopes, rolling ground,
+    rough patches, ramps, kerbs and gravel. `None` is a flat floor."""
     fine_depth: bool = False
     """Lets the humanoid see small things on the floor when it goes to a place, as it always does on
     a course. Takes three times as long to simulate."""

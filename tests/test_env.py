@@ -128,6 +128,19 @@ def test_results_of_a_task_need_one_number_per_robot() -> None:
         env.step(np.zeros((2, 2)))
 
 
+def test_terrain_changes_nothing_else_about_a_seed_and_nothing_is_inside_it() -> None:
+    flat, rough = weathered(WorldConfig())[0], weathered(WorldConfig(terrain=(1.0, 1.0)))[0]
+    np.testing.assert_array_equal(flat["battery_soc"], rough["battery_soc"])
+    env = RobotVectorEnv(4, WorldConfig(terrain=(1.0, 1.0)))
+    signals = env.reset(seed=0)[1]["signals"]
+    for _ in range(30):
+        signals = env.step(np.tile([0.5, 0.0], (4, 1)))[4]["signals"]
+    for i in range(4):
+        assert env.penetrations(i) == []
+    above = signals["true_position"][:, 1] - signals["true_ground_m"][:, 0]
+    assert (above > 0.0).all() and (above < 0.2).all(), above
+
+
 def test_drives_straight_and_knows_where_it_is() -> None:
     env = RobotVectorEnv(8, WorldConfig(obstacles=0, arena_size_m=8.0))
     start = env.reset(seed=0)[1]["signals"]["true_position"]

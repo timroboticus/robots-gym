@@ -43,6 +43,7 @@ pub struct Settings {
     pub fallen: bool,
     pub fallen_where: String,
     pub stairs_m: Option<(f32, f32)>,
+    pub terrain: Option<(f32, f32)>,
     pub course: bool,
     pub fine_depth: bool,
     pub lighting: Option<Vec<String>>,
@@ -219,6 +220,18 @@ impl SimConfig {
             return Err(PyValueError::new_err(message));
         } else if world.thing.is_some() {
             return Err(PyValueError::new_err("`thing` is for robot arms"));
+        }
+        if world.terrain.is_some()
+            && (world.furnished || world.course || world.fallen || machine.at_table())
+        {
+            let message = "`terrain` is for an arena: not with `furnished`, `course`, `fallen` or an arm";
+            return Err(PyValueError::new_err(message));
+        }
+        if world
+            .terrain
+            .is_some_and(|(low, high)| !(0.0..=1.0).contains(&low) || !(low..=1.0).contains(&high))
+        {
+            return Err(PyValueError::new_err("`terrain` is a range within 0 to 1"));
         }
         if world.clean && (!world.hands || !world.furnished || world.course || world.fallen) {
             let message = "`clean` needs the humanoid with `hands=True` in a `furnished` room, without `course` or `fallen`";
