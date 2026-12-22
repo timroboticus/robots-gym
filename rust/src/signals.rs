@@ -99,6 +99,13 @@ impl Robot<'_> {
         Some(self.config.machine.netlist().part(&hand.drive)?.0)
     }
 
+    /// The lane of a `ninja` world, and how far along and to the right of its middle the robot is.
+    fn lane(&self) -> Option<(&crate::ninja::Ninja, f32, f32)> {
+        let ninja = self.episode.ninja.as_deref()?;
+        let (along, aside) = ninja.along_aside(self.pose.translation.xz());
+        Some((ninja, along, aside))
+    }
+
     fn computer(&self) -> &ComputerState {
         &self.state.computers[&self.config.layout.computer]
     }
@@ -112,6 +119,14 @@ impl Robot<'_> {
 fn put(v: Vec3, out: &mut [f32]) {
     if !out.is_empty() {
         v.write_to_slice(out);
+    }
+}
+
+fn ninja_only<const WIDTH: usize>(config: &EpisodeConfig) -> usize {
+    if config.world.ninja.is_some() {
+        WIDTH
+    } else {
+        0
     }
 }
 
@@ -440,14 +455,51 @@ const SIGNALS: &[(&str, Width, Write)] = &[
             let at = r.pose.translation.xz();
             let step = r.episode.stairs.as_ref().map_or(0.0, |s| s.height_at(at));
             let terrain = r.episode.terrain.as_ref().map(|t| t.height_at(at));
+            let ninja = r.episode.ninja.as_ref().map(|n| n.height_at(at));
             out[0] = if step > 0.0 {
                 step
             } else {
-                terrain.unwrap_or(0.0)
+                terrain.or(ninja).unwrap_or(0.0)
             };
         },
     ),
     ("true_heading", |_| 1, |r, out| out[0] = heading_of(r.pose)),
+    // In a `ninja` world: the station at hand, as an index into `NINJA_STATIONS`. Each also has half of the flat
+    // floor before and after it.
+    ("true_station", ninja_only::<1>, |r, out| {
+        if let Some((ninja, along, _)) = r.lane() {
+            out[0] = ninja.station_at(along).0 as f32;
+        }
+    }),
+    // Where that station begins and ends along the lane, from the start.
+    ("true_station_m", ninja_only::<2>, |r, out| {
+        if let Some((ninja, along, _)) = r.lane() {
+            let (_, from, to) = ninja.station_at(along);
+            out.copy_from_slice(&[from, to]);
+        }
+    }),
+    // How far the robot is along the lane from its start, and to the right of the lane's middle.
+    ("true_along_m", ninja_only::<1>, |r, out| {
+        if let Some((_, along, _)) = r.lane() {
+            out[0] = along;
+        }
+    }),
+    ("true_aside_m", ninja_only::<1>, |r, out| {
+        if let Some((_, _, aside)) = r.lane() {
+            out[0] = aside;
+        }
+    }),
+    // From the start to the goal, and the `true_heading` of a robot that faces along the lane.
+    ("true_lane_m", ninja_only::<1>, |r, out| {
+        if let Some(ninja) = &r.episode.ninja {
+            out[0] = ninja.length_m;
+        }
+    }),
+    ("true_lane_heading", ninja_only::<1>, |r, out| {
+        if let Some(ninja) = &r.episode.ninja {
+            out[0] = ninja.heading;
+        }
+    }),
     // Of a robot on legs with `hands=True`: between the middles of the pads of each gripper, left then right, in the
     // frame of `true_position`.
     (

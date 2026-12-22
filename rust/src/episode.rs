@@ -19,6 +19,7 @@ use crate::explored::Explored;
 use crate::kiwi::lies_on_floor;
 use crate::look;
 use crate::machine::{Kind, Loading, Machine, Robot};
+use crate::ninja::Ninja;
 use crate::places::{Place, spawn_stairs, stairs_ahead};
 use crate::table::{Table, Thing};
 use crate::walker::{CAMERA_PX, DEPTH_PX, Shared};
@@ -307,6 +308,7 @@ pub struct Episode {
     pub terrain: Option<Arc<Terrain>>,
     /// Shortest way to the post of a course.
     pub way_m: Option<f32>,
+    pub ninja: Option<Arc<Ninja>>,
     /// The newest picture and its number, counted from 1.
     pub picture: Option<(u64, Arc<Picture>)>,
     pub table: Option<Table>,
@@ -331,6 +333,7 @@ struct Scene {
     goal: Vec2,
     stairs: Option<Stairs>,
     way_m: Option<f32>,
+    ninja: Option<Ninja>,
     table: Option<Table>,
     /// A thing on the floor.
     thing: Option<Transform>,
@@ -356,6 +359,7 @@ fn sample_scene(
             goal: table.base.transform_point(table.goal_m).xz(),
             stairs: None,
             way_m: None,
+            ninja: None,
             table: Some(table),
             thing: None,
             chores: None,
@@ -363,6 +367,27 @@ fn sample_scene(
     }
     if config.world.course {
         return sample_course(config, rng);
+    }
+    if let Some(level) = config.world.ninja {
+        let stations = crate::ninja::stations(config.world.ninja_stations.as_deref())?;
+        let ninja = Ninja::generate(&stations, sample(rng, level), rng);
+        let empty = ArenaConfig {
+            obstacle_count: 0,
+            ..config.arena.clone()
+        };
+        return Ok(Scene {
+            arena: Some(ArenaLayout::generate(0, &empty)?),
+            room: None,
+            start: ninja.start,
+            heading: ninja.heading,
+            goal: ninja.goal,
+            stairs: None,
+            way_m: None,
+            ninja: Some(ninja),
+            table: None,
+            thing: None,
+            chores: None,
+        });
     }
     let Some(furnished) = &config.room else {
         let (mut arena, heading, mut goal) = sample_arena(config, roughness, rng)?;
@@ -392,6 +417,7 @@ fn sample_scene(
             goal,
             stairs,
             way_m: None,
+            ninja: None,
             table: None,
             thing: None,
             chores: None,
@@ -412,6 +438,7 @@ fn sample_scene(
         stairs: room.platform.clone(),
         room: Some(Arc::new(room)),
         way_m: None,
+        ninja: None,
         table: None,
         thing: None,
         chores: None,
@@ -442,6 +469,7 @@ fn sample_chores(
                 stairs: None,
                 room: Some(Arc::new(room)),
                 way_m: None,
+                ninja: None,
                 table: None,
                 thing: None,
                 chores: Some(plan),
@@ -478,6 +506,7 @@ fn sample_errand(
                 stairs: None,
                 room: Some(Arc::new(room)),
                 way_m: None,
+                ninja: None,
                 table: None,
                 thing: Some(thing.stands(at, Quat::from_rotation_y(turned))),
                 chores: None,
@@ -496,6 +525,7 @@ fn sample_course(config: &EpisodeConfig, rng: &mut ChaCha8Rng) -> Result<Scene, 
         goal: course.post,
         stairs: None,
         way_m: Some(course.way_m),
+        ninja: None,
         table: None,
         thing: None,
         chores: None,
@@ -585,6 +615,7 @@ pub fn start(
         goal,
         mut stairs,
         way_m,
+        ninja,
         table,
         thing,
         chores,
@@ -653,6 +684,9 @@ pub fn start(
             fall.spawn(&mut commands, wood);
             stairs = fall.stairs.clone().or(stairs);
         }
+        if let Some(ninja) = &ninja {
+            ninja.spawn(&mut commands, wood);
+        }
     }
     if let (Some(room), Some(furnished)) = (&room, &config.room) {
         let floor = config
@@ -699,6 +733,8 @@ pub fn start(
         ));
     } else if way_m.is_some() {
         spawn_post(goal, &mut commands, wood);
+    } else if ninja.is_some() {
+        // Its posts mark the goal.
     } else if config.world.marker {
         let shape = Shape::Cylinder {
             radius: MARKER_RADIUS_M,
@@ -823,6 +859,7 @@ pub fn start(
         stairs,
         terrain: terrain.map(Arc::new),
         way_m,
+        ninja: ninja.map(Arc::new),
         picture: None,
         table,
         thing,

@@ -14,6 +14,7 @@ mod kneel;
 mod look;
 mod machine;
 mod network;
+mod ninja;
 mod places;
 mod room_view;
 mod signals;
@@ -227,6 +228,7 @@ fn _sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "LIGHTING",
         LightingKind::ALL.map(LightingKind::name).to_vec(),
     )?;
+    m.add("NINJA_STATIONS", ninja::STATIONS.to_vec())?;
     m.add("ROOM_TYPES", objects::ROOM_TYPES.to_vec())?;
     m.add_class::<SimConfig>()?;
     m.add_class::<VecSim>()?;

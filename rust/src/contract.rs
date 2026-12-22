@@ -15,6 +15,8 @@ pub mod humanoid {
     pub const FULL: [f32; 3] = [0.5, 1.5, 0.5];
     /// The same with `legs.bin`, which was trained by `legs.py`.
     pub const LEGS_FULL: [f32; 3] = [1.0, 1.5, 0.5];
+    /// The same with `agility.bin` in a `ninja` world, which was trained by `agility.py`.
+    pub const NINJA_FULL: [f32; 3] = [1.5, 1.5, 0.5];
     /// The designers' policy hardly turns on the spot, so it walks at least this fast while turning.
     pub const TURNING_MPS: f32 = 0.35;
     /// A joint's angle from where it starts, for an action of 1: walking and climbing, then getting up, kneeling
@@ -188,6 +190,7 @@ pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     }
     humanoid.set_item("full", exact_all(&h::FULL)?)?;
     humanoid.set_item("legs_full", exact_all(&h::LEGS_FULL)?)?;
+    humanoid.set_item("ninja_full", exact_all(&h::NINJA_FULL)?)?;
     humanoid.set_item("floor_m", exact_all(&h::FLOOR_M)?)?;
     humanoid.set_item("holding", exact_all(&h::HOLDING)?)?;
     humanoid.set_item("depth_px", h::DEPTH_PX)?;

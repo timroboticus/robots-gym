@@ -115,6 +115,13 @@ class WorldConfig:
     """An agility course for a robot with legs: a post with printed tags that it has to find and get
     to. In an arena (at least 10 m), behind rows of obstacles with gaps of 0.8 to 1.2 m. In a
     furnished room, at least 3 m away. `signals["tag"]` says where the robot believes it is."""
+    ninja: tuple[float, float] | None = None
+    """Range of difficulty, 0 to 1, of a lane of stations to run, jump and balance over, straight ahead
+    of a robot that gets up: `NINJA_STATIONS`. The goal is 1.2 m behind the last one. All of them need
+    an arena of 34.4 m. Not with `course`, `furnished`, `stairs_m`, `terrain` or `fallen`."""
+    ninja_stations: tuple[str, ...] | None = None
+    """The stations of a `ninja` lane, in this order. By default all of them, in the order of
+    `NINJA_STATIONS`."""
     lighting: tuple[str, ...] | None = None
     """Kinds of light to draw from, out of `LIGHTING`. By default all of them for a robot with a
     camera; without one, light makes no difference."""

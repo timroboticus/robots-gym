@@ -8,6 +8,7 @@ from numpy.typing import NDArray
 from robots_gym.config import WorldConfig
 
 LIGHTING: list[str]
+NINJA_STATIONS: list[str]
 ROOM_TYPES: list[str]
 Signals = dict[str, NDArray[Any]]
 Numbers = Sequence[float] | NDArray[Any]

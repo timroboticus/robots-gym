@@ -85,6 +85,8 @@ const FALLEN_UP: f32 = 0.6;
 struct Extras {
     getup: Option<Network>,
     stairs: Option<Network>,
+    /// Runs a `ninja` course, with `agility.bin`, trained by `agility.py`: sees and moves as `stairs` does.
+    agility: Option<Network>,
     pilot: Option<Network>,
     course: Option<Network>,
     legs: Option<Network>,
@@ -181,6 +183,8 @@ pub struct Walker {
     steady_left_rad: f32,
     /// Turning left that it last asked of its legs (rad/s).
     asked_turn: f32,
+    /// In a `ninja` world with `agility.bin`: that network moves it whenever it is up.
+    agile: bool,
     /// Its joints may give their peak torque while the operator holds the arms up.
     arms_peak: bool,
     imu: String,
@@ -263,7 +267,7 @@ impl Walker {
         let pilot = macs(&self.extras.pilot).max(macs(&self.extras.course));
         let walking = self.network.macs() + macs(&self.extras.legs);
         let getup = self.extras.getup.as_ref().map_or(0.0, Network::macs);
-        let stairs = self.extras.stairs.as_ref().map_or(0.0, Network::macs);
+        let stairs = macs(&self.extras.stairs).max(macs(&self.extras.agility));
         let kneel = macs(&self.extras.kneel).max(macs(&self.extras.step));
         // Only one of them moves the joints at a time.
         walking.max(getup).max(stairs).max(kneel) + pilot * f64::from(PILOT_HZ / RATE_HZ)
@@ -376,6 +380,11 @@ impl Walker {
         self.extras.stairs = None;
     }
 
+    /// A `ninja` world: `agility.bin` takes over, if there is one.
+    pub fn on_ninja_course(&mut self) {
+        self.agile = self.extras.agility.is_some();
+    }
+
     /// While the operator holds the arms, every joint may give its peak torque: the shoulders' 4 N·m that they
     /// keep up for long nearly all go to holding the arm itself out at table height.
     pub fn with_arms_at_peak(&mut self) {
@@ -392,6 +401,7 @@ impl Walker {
             Mode::Walking | Mode::Climbing if body.up[2] < FALLEN_UP => {
                 self.switch(Mode::Fallen, now)
             }
+            Mode::Walking if self.agile => self.switch(Mode::Climbing, now),
             Mode::Walking
                 if self.kneel_wish[0] > 0.0
                     && (self.extras.kneel.is_some() || self.kneeler.is_some()) =>
@@ -428,7 +438,7 @@ impl Walker {
             {
                 self.switch(Mode::Walking, now)
             }
-            Mode::Climbing if now - self.step_seen_s > STAIRS_OVER_S => {
+            Mode::Climbing if !self.agile && now - self.step_seen_s > STAIRS_OVER_S => {
                 self.switch(Mode::Walking, now)
             }
             Mode::Fallen if self.extras.getup.is_some() => {
@@ -564,6 +574,9 @@ pub const KIND: JointedKind = JointedKind {
             hands,
             file.body,
         )?;
+        if file.settings.ninja.is_some() {
+            program.on_ninja_course();
+        }
         if file.settings.clean {
             program.on_flat_floors();
             program.with_arms_at_peak();

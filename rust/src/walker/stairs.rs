@@ -5,10 +5,12 @@ impl Walker {
         let Some(newest) = self.pictures.back().map(|p| p.0) else {
             return;
         };
-        let Some(stairs) = &self.extras.stairs else {
+        let agility = self.extras.agility.as_ref().filter(|_| self.agile);
+        let Some(stairs) = agility.or(self.extras.stairs.as_ref()) else {
             return;
         };
-        let [ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * FULL[i]);
+        let full = if self.agile { NINJA_FULL } else { FULL };
+        let [ahead, right_turn, right] = std::array::from_fn(|i| wish[i] * full[i]);
         let row = self.senses([ahead, -right, -right_turn], body);
         self.asked_mps = Vec2::new(ahead, -right);
         let mut seen = remember(&mut self.frames, row, FRAMES);

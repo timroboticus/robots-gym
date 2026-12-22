@@ -45,6 +45,8 @@ pub struct Settings {
     pub stairs_m: Option<(f32, f32)>,
     pub terrain: Option<(f32, f32)>,
     pub course: bool,
+    pub ninja: Option<(f32, f32)>,
+    pub ninja_stations: Option<Vec<String>>,
     pub fine_depth: bool,
     pub lighting: Option<Vec<String>>,
     pub furnished: bool,
@@ -552,6 +554,37 @@ pub(crate) fn configure(
         if let Some(problem) = problem {
             return Err(PyValueError::new_err(problem));
         }
+    }
+    if let Some((low, high)) = world.ninja {
+        let stations = crate::ninja::stations(world.ninja_stations.as_deref())
+            .map_err(PyValueError::new_err)?;
+        let needs = crate::ninja::arena_m(&stations);
+        let alone = !(world.course
+            || world.furnished
+            || world.fallen
+            || world.stairs_m.is_some()
+            || world.terrain.is_some());
+        let problem = if !machine.gets_up() {
+            Some("`ninja` is for robots that get up, such as the humanoid".to_string())
+        } else if !alone {
+            Some(
+                "`ninja` goes with none of `course`, `furnished`, `stairs_m`, `terrain` and `fallen`"
+                    .to_string(),
+            )
+        } else if !(0.0..=1.0).contains(&low) || !(low..=1.0).contains(&high) {
+            Some("`ninja` is a range within 0 to 1".to_string())
+        } else if world.arena_size_m < needs {
+            Some(format!(
+                "this `ninja` course needs an arena of at least {needs:.1} m"
+            ))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(PyValueError::new_err(problem));
+        }
+    } else if world.ninja_stations.is_some() {
+        return Err(PyValueError::new_err("`ninja_stations` needs `ninja`"));
     }
     let place = Place::ALL
         .into_iter()

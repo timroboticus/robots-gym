@@ -63,7 +63,7 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
             (spawn_caption, |world: &mut World| next_episode(world)),
         )
         .add_systems(FixedPostUpdate, update)
-        .add_systems(Update, take_screenshots);
+        .add_systems(Update, (take_screenshots, follow_lane));
     if dirt {
         app.add_plugins(DirtPlugin);
     }
@@ -117,30 +117,42 @@ fn set_caption(world: &mut World, caption: String) {
     }
 }
 
-/// With `$ROBOTS_SHOTS` a folder: saves the window every 2 simulated seconds as `t0042.png`, with
-/// the caption at that moment in `captions.txt`, and closes after `$ROBOTS_SHOTS_S` simulated seconds.
-fn take_screenshots(world: &mut World, mut next_s: Local<f64>) {
+/// With `$ROBOTS_SHOTS` a folder: saves the window every 2 simulated seconds as `t0042.png`, or every
+/// `$ROBOTS_SHOTS_EVERY` seconds, with the caption at that moment in `captions.txt`, and closes after
+/// `$ROBOTS_SHOTS_S` simulated seconds. An interval that isn't whole seconds counts the shots instead: `s000042.png`.
+fn take_screenshots(world: &mut World, mut shots: Local<u64>) {
     let Ok(folder) = std::env::var("ROBOTS_SHOTS") else {
         return;
     };
+    let every_s: f64 = std::env::var("ROBOTS_SHOTS_EVERY")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|s| *s > 0.0)
+        .unwrap_or(2.0);
     let now = world.resource::<Physics>().time_s();
-    if now < *next_s {
+    // Counted, so that an interval like 0.04 s doesn't drift.
+    if now < *shots as f64 * every_s {
         return;
     }
-    *next_s = now + 2.0;
+    let name = if every_s.fract() == 0.0 {
+        format!("t{:04}", now.round() as u64)
+    } else {
+        format!("s{:06}", *shots)
+    };
+    *shots += 1;
     let last_s: f64 = std::env::var("ROBOTS_SHOTS_S")
         .map_or(f64::INFINITY, |v| v.parse().unwrap_or(f64::INFINITY));
     if now > last_s {
         world.write_message(AppExit::Success);
         return;
     }
-    let path = format!("{folder}/t{:04}.png", now.round() as u64);
+    let path = format!("{folder}/{name}.png");
     let caption: Vec<String> = world
         .query_filtered::<&Text, With<Caption>>()
         .iter(world)
         .map(|t| t.0.replace('\n', " / "))
         .collect();
-    let line = format!("t{:04} {}\n", now.round() as u64, caption.join(" "));
+    let line = format!("{name} {}\n", caption.join(" "));
     let log = format!("{folder}/captions.txt");
     let _ = std::fs::OpenOptions::new()
         .create(true)
@@ -190,8 +202,35 @@ fn begin(world: &mut World) {
             distance_m,
             height_m,
         };
-        world.entity_mut(robot).insert((CameraTarget, camera));
+        let Some(ninja) = world.resource::<Episode>().ninja.clone() else {
+            world.entity_mut(robot).insert((CameraTarget, camera));
+            return;
+        };
+        // From the side and a little behind, turned with the lane and not with the robot, so that one sees the
+        // obstacles under its feet.
+        let camera = ChaseCamera {
+            distance_m: 3.2,
+            height_m: 1.1,
+        };
+        let turn = Quat::from_rotation_y(ninja.heading - 1.1);
+        let at = Transform::from_rotation(turn);
+        world.spawn((crate::episode::Goal, LaneCamera, CameraTarget, camera, at));
     });
+}
+
+/// What the camera follows on a `ninja` course instead of the robot.
+#[derive(Component)]
+struct LaneCamera;
+
+fn follow_lane(
+    episode: Option<Res<Episode>>,
+    robots: Query<&Transform, Without<LaneCamera>>,
+    mut targets: Query<&mut Transform, With<LaneCamera>>,
+) {
+    let robot = episode.and_then(|e| robots.get(e.robot).ok().copied());
+    if let (Some(robot), Ok(mut target)) = (robot, targets.single_mut()) {
+        target.translation = robot.translation.with_y(0.45);
+    }
 }
 
 /// How fast a shove makes a robot.

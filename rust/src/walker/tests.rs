@@ -34,6 +34,8 @@ fn settings(hands: bool) -> Settings {
         stairs_m: None,
         terrain: None,
         course: false,
+        ninja: None,
+        ninja_stations: None,
         fine_depth: false,
         lighting: None,
         furnished: false,

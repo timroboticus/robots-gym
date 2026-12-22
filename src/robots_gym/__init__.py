@@ -2,7 +2,7 @@
 
 import gymnasium
 
-from robots_gym._sim import LIGHTING
+from robots_gym._sim import LIGHTING, NINJA_STATIONS
 from robots_gym.arm import ArmPolicy, PickRule, PickTask, ReachTask
 from robots_gym.capacity import keep_to_share
 from robots_gym.config import (
@@ -38,6 +38,7 @@ __all__ = [
     "HUMANOID",
     "LEKIWI",
     "LIGHTING",
+    "NINJA_STATIONS",
     "OPEN_DUCK_MINI",
     "ROOM_TYPES",
     "ROVER_CAM",
