@@ -316,17 +316,20 @@ impl Arm {
         let mut best: Option<(Vec<f32>, f32, f32)> = None;
         let starts = std::iter::once(angles_rad).chain(how.starts.iter().map(Vec::as_slice));
         for start in starts {
-            let mut angles = if m > 0.0 {
-                let mut angles = start.to_vec();
-                for (angle, (low, high)) in angles.iter_mut().zip(&inside) {
+            let mut angles = self.search(start, goal, &ends, how.either_way);
+            if m > 0.0 {
+                let mut inner = start.to_vec();
+                for (angle, (low, high)) in inner.iter_mut().zip(&inside) {
                     *angle = angle.clamp(*low, *high);
                 }
-                self.search(&angles, goal, &inside, how.either_way)
-            } else {
-                self.search(start, goal, &ends, how.either_way)
-            };
-            if m > 0.0 && judge(&angles).0 > THERE_M {
-                angles = self.search(&angles, goal, &ends, how.either_way);
+                let inner = self.search(&inner, goal, &inside, how.either_way);
+                if judge(&inner).0 <= judge(&angles).0.max(THERE_M) {
+                    angles = inner;
+                }
+            }
+            if angles.iter().any(|a| !a.is_finite()) {
+                angles = start.to_vec();
+                self.keep_to_limits(&mut angles);
             }
             let (off, miss) = judge(&angles);
             let better = best.as_ref().is_none_or(|&(_, best_off, best_miss)| {
