@@ -185,14 +185,17 @@ class WorldConfig:
 
     def at(self, level: float) -> "WorldConfig":
         """This world made harder, from itself at `level` 0 to the hard bounds at 1: wind up to
-        12 m/s, dust down to 3 m of sight (not on a course), a dusty floor of friction 0.3 to 0.5,
-        the messiest rooms from recipes, steps up to 18 cm (if it has stairs), wear up to 0.3 (with
-        `damage`) and, above 0.5, dim, flickering and dark light (if `lighting` is set)."""
+        12 m/s (not indoors), dust down to 3 m of sight (not on a course), a dusty floor of friction
+        0.3 to 0.5, the messiest rooms from recipes, steps up to 18 cm (if it has stairs), wear up
+        to 0.3 (with `damage`) and, above 0.5, dim, flickering and dark light (if `lighting` is
+        set)."""
         level = min(max(float(level), 0.0), 1.0)
         if level == 0.0:
             return self
-        lo, hi = self.wind_mps or (0.0, 0.0)
-        changes: dict = {"wind_mps": (lo, max(hi, HARD_WIND_MPS * level))}
+        changes: dict = {}
+        if not self.furnished:
+            lo, hi = self.wind_mps or (0.0, 0.0)
+            changes["wind_mps"] = (lo, max(hi, HARD_WIND_MPS * level))
         if not self.course:
             far = _lerp(HARD_VISIBILITY_M[1], HARD_VISIBILITY_M[0], level)
             lo, hi = self.visibility_m or (HARD_VISIBILITY_M[1], HARD_VISIBILITY_M[1])

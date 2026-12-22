@@ -98,7 +98,7 @@ the next episode goes on with the same robot until something essential breaks.
 warning for what works but is risky, such as a 6 V motor on an 8.4 V pack.
 
 `world.at(level)` is the same world made harder, from itself at `level` 0 (the very same `WorldConfig`, so the same
-bits) to hard bounds at 1: wind up to 12 m/s, dust down to 3 m of sight (not on a course), a dusty floor of friction 0.3
+bits) to hard bounds at 1: wind up to 12 m/s (not in furnished rooms, which are indoors), dust down to 3 m of sight (not on a course), a dusty floor of friction 0.3
 to 0.5 (from 0.7), the messiest rooms from recipes, steps up to 18 cm (only if it has `stairs_m`), wear up to 0.3 (only
 with `damage`), and above 0.5 dim, flickering and dark light (only if `lighting` is set). Ranges only grow with
 `level`; what is already harder stays.

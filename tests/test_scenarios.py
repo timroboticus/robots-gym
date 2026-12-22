@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import replace
 
 import numpy as np
 
@@ -53,14 +54,15 @@ def test_level_one_is_the_hard_bounds_and_it_grows_with_level():
         lighting=("office",),
     )
     hard = world.at(1)
-    assert hard.wind_mps == (0.0, 12.0)
+    assert hard.wind_mps is None
+    assert replace(world, furnished=False).at(1).wind_mps == (0.0, 12.0)
     assert hard.visibility_m == (3.0, 50.0)
     assert hard.floor_friction == (0.3, 0.5)
     assert hard.mess == 3
     assert hard.stairs_m == (0.04, 0.18)
     assert hard.wear == (0.0, 0.3)
     assert hard.lighting == ("office", "dim", "flickering", "dark")
-    levels = [world.at(x) for x in np.linspace(0.1, 1, 10)]
+    levels = [replace(world, furnished=False).at(x) for x in np.linspace(0.1, 1, 10)]
     for easy, harder in zip(levels, levels[1:], strict=False):
         assert easy.wind_mps and harder.wind_mps and easy.wind_mps[1] <= harder.wind_mps[1]
         assert easy.visibility_m and harder.visibility_m
