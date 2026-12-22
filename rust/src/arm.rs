@@ -367,7 +367,8 @@ impl Arm {
             }
         }
         // Where pointing the hand led every search astray, the place alone first, then the direction from there.
-        if !there {
+        // Only with more starts, so that the default stays `reach`.
+        if !there && !how.starts.is_empty() {
             for &start in &starts {
                 let placed = finite(self.search(start, goal, &ends, ew, true), start);
                 let pointed = finite(self.search(&placed, goal, &ends, ew, false), &placed);
