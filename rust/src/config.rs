@@ -61,6 +61,7 @@ pub struct Settings {
     pub broken: (usize, usize),
     pub broken_parts: Vec<String>,
     pub keep_wear: bool,
+    pub spread: f32,
     pub hands: bool,
     pub clean: bool,
     pub dirt_specks: u32,
@@ -84,6 +85,9 @@ impl Settings {
         }
         if !within(self.floor_friction, 0.05, 1.5) {
             return Err("`floor_friction` must be a range within 0.05 to 1.5".into());
+        }
+        if !(0.0..=1.0).contains(&self.spread) {
+            return Err("`spread` must be from 0 to 1".into());
         }
         if self.course && self.visibility_m.is_some() {
             // Tags are found without pictures, so dust would not hide them.
@@ -365,6 +369,7 @@ impl SimConfig {
         robot.set_item("mjcf", mjcf)?;
         robot.set_item("joints", joints)?;
         robot.set_item("roles", roles(py, build)?)?;
+        robot.set_item("spread", spread(py, build)?)?;
         match &inner.machine {
             Machine::Legs(_, walker) => {
                 robot.set_item("walking", walker.walking.to_string_lossy())?;
@@ -627,6 +632,38 @@ pub(crate) fn configure(
         world,
         variety: None,
     })
+}
+
+/// The ranges within which robots of a build differ at a `spread` of 1 (framework's `BuildSpread`).
+fn spread<'py>(
+    py: Python<'py>,
+    build: &framework::prelude::JointedBuild,
+) -> PyResult<Bound<'py, PyDict>> {
+    let spread = build.spread();
+    let shapes = PyDict::new(py);
+    for (name, shape) in &spread.shapes {
+        let row = PyDict::new(py);
+        row.set_item("friction", shape.friction)?;
+        row.set_item("mass_kg", shape.mass_kg)?;
+        shapes.set_item(name, row)?;
+    }
+    let joints = PyDict::new(py);
+    for (name, joint) in &spread.joints {
+        let row = PyDict::new(py);
+        row.set_item("strength", joint.strength)?;
+        row.set_item("friction", joint.friction)?;
+        row.set_item("zero_offset_rad", joint.zero_offset_rad)?;
+        joints.set_item(name, row)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("shapes", shapes)?;
+    let bodies = PyDict::new(py);
+    for (name, range) in &spread.bodies {
+        bodies.set_item(name, range)?;
+    }
+    out.set_item("bodies", bodies)?;
+    out.set_item("joints", joints)?;
+    Ok(out)
 }
 
 /// The roles of a robot's parts (framework's `roles`), with the names that its MJCF gives joints, bodies and

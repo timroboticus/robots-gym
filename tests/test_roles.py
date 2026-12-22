@@ -55,3 +55,20 @@ def test_no_code_names_the_parts_of_a_robot() -> None:
         text = text.split("#[cfg(test)]")[0]
         found += [f"{file.name}: {m.group()}" for m in PART_NAMES.finditer(text)]
     assert not found
+
+
+def test_practice_gives_how_much_robots_differ() -> None:
+    duck = WorldConfig(robot=ROBOTS / "open-duck-mini.ron", obstacles=0, picture_px=None).build()
+    duck = duck.practice()
+    shapes = duck["spread"]["shapes"]
+    soles = {
+        tuple(round(x, 3) for x in shapes[s]["friction"]) for s in duck["roles"]["legs"][0]["foot"]
+    }
+    assert (0.45, 0.8) in soles, "printed in TPU"
+    assert set(duck["spread"]["joints"]) == {j["name"] for j in duck["joints"]}
+    assert all(j["zero_offset_rad"] > 0 for j in duck["spread"]["joints"].values())
+    arm = WorldConfig(robot=ROBOTS / "so101.ron", obstacles=0, thing="block").build().practice()
+    post = arm["spread"]["shapes"]["camera_post/camera_post shape 1"]
+    assert tuple(round(x, 3) for x in post["friction"]) == (0.4, 0.65), "aluminium"
+    low, high = arm["spread"]["bodies"]["camera_post"]
+    assert 0 < low < high
