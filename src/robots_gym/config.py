@@ -164,6 +164,19 @@ class WorldConfig:
     comes in `signals["true_room"]`."""
     dirt_specks: int = 100_000
     """Specks of dirt in a room to clean, on its floor and tables."""
+    bounce: bool = False
+    """Things bounce as their materials say, instead of hardly at all."""
+    sensor_bias: bool = False
+    """IMUs, distance sensors and encoders have the offsets of their datasheets, drift with
+    temperature, and the bias of IMUs wanders."""
+    bus_drop_rate: float | None = None
+    """Commands and readings take the time that their bytes need on servo and CAN buses, and this
+    share of them is lost (0 for none). A lost one leaves the last in place."""
+    gear_play: bool = False
+    """Servos' gears have the play of their datasheets, which grows as they wear."""
+    lens_dust: bool = False
+    """Lenses and the windows of optical distance sensors start with a smudge, and gather dust
+    from the air in the wind."""
     rig: str | None = None
     """With `clean`, without `room_type`: the humanoid's trunk bolted where it would stand, to try
     its hands without its walk. Before it a table with this thing (an object's id, such as

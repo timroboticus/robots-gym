@@ -889,6 +889,14 @@ pub fn start(
     let weather = draw_weather(&config.world, &mut rng);
     world.insert_resource(weather);
     world.insert_resource(DamageEffects(config.world.damage));
+    let world_config = &config.world;
+    world.insert_resource(Imperfections {
+        bounce: world_config.bounce,
+        sensor_bias: world_config.sensor_bias,
+        bus: world_config.bus_drop_rate,
+        gear_play: world_config.gear_play,
+        lens_dust: world_config.lens_dust,
+    });
     let drawn = draw_wear(config, &mut rng);
 
     let mut circuit = world

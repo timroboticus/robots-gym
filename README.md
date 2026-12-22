@@ -83,6 +83,16 @@ that one sees that far: optical distance sensors and depth cameras reach less fa
 pictures are veiled. `floor_friction=(0.3, 0.5)` is a dusty, slippery floor. All are off by default, and a seed keeps its
 arena and goal with and without them. A `course` can't have dust in the air, because its tags are found without pictures.
 
+Real hardware is not perfect (ADR 0038). Each of these is off by default, and draws its random numbers apart from
+everything else, so that a seed keeps its world with and without it. `bounce=True` makes things bounce as their materials'
+`restitution` says. `sensor_bias=True` gives IMUs, distance sensors and encoders the offsets of their datasheets, which
+drift with temperature, and lets the bias of IMUs wander. `bus_drop_rate=0.01` makes commands and readings take the time
+that their bytes need on servo and CAN buses, one after the other, and loses that share of them; a lost one leaves the last
+in place (0: only the time). `gear_play=True` gives servos the play of their gears, which grows as they wear.
+`lens_dust=True` starts lenses and the windows of optical distance sensors with a smudge, and lets them gather dust from
+the air in the wind: pictures get darker and veiled where it lies, and distance sensors reach less far and now and then
+read something right in front of them.
+
 Every world measures heat and damage (see [Heat, damage and life](#heat-damage-and-life)). With `damage=True` they also
 change what the robot does. `wear=(0, 0.8)` then starts every part and link somewhat worn, `broken=(0, 2)` with up to
 two parts broken that the robot can do without (sensors, lamps, motors of single joints), `broken_parts=("imu",)` with

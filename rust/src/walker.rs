@@ -1756,6 +1756,11 @@ mod tests {
             mess: None,
             dirt_specks: 0,
             rig: None,
+            bounce: false,
+            sensor_bias: false,
+            bus_drop_rate: None,
+            gear_play: false,
+            lens_dust: false,
         }
     }
 
