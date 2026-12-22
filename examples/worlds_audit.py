@@ -29,6 +29,7 @@ ROBOTS = {
 PLACES = ("open", "wall", "corner", "gap", "table", "steps")
 ON_LEGS = ("duck", "humanoid")
 FALLEN = ("humanoid",)
+FIXED = ("floor", *gym.NINJA_STATIONS)
 
 
 def worlds(robot: str) -> Iterator[tuple[str, list[dict]]]:
@@ -43,6 +44,8 @@ def worlds(robot: str) -> Iterator[tuple[str, list[dict]]]:
         yield "terrain+stairs", [dict(arena_size_m=12.0, stairs_m=(0.04, 0.12), terrain=(0.5, 1.0))]
     if robot in FALLEN:
         yield "course", [dict(course=True, arena_size_m=10.0), dict(course=True, furnished=True)]
+        ninja = dict(ninja=(0.0, 1.0), arena_size_m=36.0, obstacles=0)
+        yield "ninja", [ninja] + [dict(ninja, ninja_stations=(s,)) for s in gym.NINJA_STATIONS]
         yield "fallen", [dict(fallen=True, fallen_where=p, arena_size_m=6.0) for p in PLACES]
     yield (
         "rooms",
@@ -87,6 +90,9 @@ def audit(
             continue
         for i, seed in enumerate(chunk):
             for a, b, depth_m, _ in env.penetrations(i, tolerance_m):
+                # The boxes of a ninja lane are fixed, and reach into the floor and each other.
+                if all(name.split("/")[:2][-1] in FIXED for name in (a, b)):
+                    continue
                 found.append(f"seed {seed}: {a} in {b} by {depth_m * 1e3:.1f} mm")
                 bad.add(seed)
         env.close()

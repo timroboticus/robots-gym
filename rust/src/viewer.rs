@@ -43,13 +43,15 @@ pub fn run(config: EpisodeConfig, seeds: Vec<u64>, policy: Py<PyAny>) -> PyResul
     let dirt = config.has_dirt() && !config.world.clean;
     // Filming: every picture shows one update of the simulation, however fast the window draws.
     let filming = std::env::var("ROBOTS_SHOTS").is_ok() && shots_every_s().fract() != 0.0;
-    let window = bevy::window::Window {
-        present_mode: if filming {
-            bevy::window::PresentMode::AutoNoVsync
-        } else {
-            default()
-        },
-        ..default()
+    let window = if filming {
+        bevy::window::Window {
+            present_mode: bevy::window::PresentMode::AutoNoVsync,
+            resolution: bevy::window::WindowResolution::new(1280, 720),
+            resizable: false,
+            ..default()
+        }
+    } else {
+        default()
     };
     let windows = WindowPlugin {
         primary_window: Some(window),

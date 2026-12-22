@@ -168,6 +168,17 @@ impl Builder<'_> {
                 self.level(run, flat, rise, LANE_M);
                 let down = Quat::from_rotation_x(-slope);
                 self.tilted(run + flat + run / 2.0, 0.0, rise / 2.0, size, down);
+                // Only for the eye: columns under the slopes, which would look hollow from the side.
+                const COLUMNS: usize = 16;
+                for column in 1..COLUMNS {
+                    let (long, high) =
+                        (run / COLUMNS as f32, rise * column as f32 / COLUMNS as f32);
+                    let up = column as f32 * long;
+                    for along in [up, 2.0 * run + flat - up - long] {
+                        self.level(along, long, high, LANE_M - 0.004);
+                        self.pieces.last_mut().expect("just added").paint = true;
+                    }
+                }
                 2.0 * run + flat
             }
             "beam" => {
