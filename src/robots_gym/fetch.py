@@ -579,7 +579,7 @@ class FetchSeenRule:
 
     def _lift(self, dt: float, fingers: float) -> None:
         self._aim[1] += self.LOWER_MPS * dt
-        angles = self._config.arm_reach(self._angles, self._aim.tolist(), DOWN.tolist())
+        angles = self._config.reach(self._angles, self._aim.tolist(), DOWN.tolist())[0]
         self._angles = [*angles[:-1], fingers]
         self._arm = self._config.arm_action(self._angles)
 

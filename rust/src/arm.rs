@@ -59,6 +59,19 @@ pub struct Arm {
     drives: Vec<String>,
     eye: Option<Eye>,
     seen: Arc<Sight>,
+    starts: Vec<Vec<f32>>,
+}
+
+/// How [`Arm::reach_with`] searches. The default is [`Arm::reach`].
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    /// How far to keep the joints from their ends, as long as the hand still gets to the place: a servo at its end
+    /// can't be told more to hold up a load.
+    pub margin_rad: f32,
+    /// Whether the jaw may close against `across` too.
+    pub either_way: bool,
+    /// More angles to start the search from, after the given ones, for where those don't get there.
+    pub starts: Vec<Vec<f32>>,
 }
 
 /// What the program on the arm's computer says about the thing on the table.
@@ -143,6 +156,7 @@ pub fn describe(design: &JointedDesign, body: &Link, hand: Hand) -> Result<Arm, 
             .collect(),
         eye: None,
         seen: Arc::default(),
+        starts: Vec::new(),
     })
 }
 
@@ -175,6 +189,15 @@ impl Arm {
 
     pub fn hand(&self) -> &Hand {
         &self.hand
+    }
+
+    /// Arms held out, to start a search for a way of reaching from, as the robot knows them.
+    pub fn starts(&self) -> &[Vec<f32>] {
+        &self.starts
+    }
+
+    pub fn with_starts(self, starts: Vec<Vec<f32>>) -> Self {
+        Self { starts, ..self }
     }
 
     /// One tick closer to the `wanted` angles, no faster than the servos can.
@@ -259,6 +282,80 @@ impl Arm {
     /// Angles that bring the hand to `goal`, starting the search from `angles_rad`. Where it can't have
     /// both, its place counts and its direction comes as close as it can.
     pub fn reach(&self, angles_rad: &[f32], goal: Grip) -> Vec<f32> {
+        let ends: Vec<_> = self.joints.iter().map(|j| j.ends).collect();
+        self.search(angles_rad, goal, &ends, false)
+    }
+
+    /// As [`Arm::reach`], with the settings of `how`, and how far from the place the hand stays.
+    pub fn reach_with(&self, angles_rad: &[f32], goal: Grip, how: &Reach) -> (Vec<f32>, f32) {
+        const THERE_M: f32 = 1e-3;
+        const NEAR_M: f32 = 0.01;
+        let ends: Vec<_> = self.joints.iter().map(|j| j.ends).collect();
+        let m = how.margin_rad;
+        let inside: Vec<_> = ends
+            .iter()
+            .map(|&(low, high)| {
+                let middle = (low + high) / 2.0;
+                ((low + m).min(middle), (high - m).max(middle))
+            })
+            .collect();
+        let judge = |angles: &[f32]| {
+            let now = self.grip(angles);
+            let off = now.at_m.distance(goal.at_m);
+            let mut miss = 1.0 - now.points.dot(goal.points.normalize());
+            if let (Some(wanted), Some(is)) = (goal.across, now.across) {
+                let along = is.dot(wanted.normalize());
+                miss += 1.0 - if how.either_way { along.abs() } else { along };
+            }
+            if off.is_finite() {
+                (off, miss)
+            } else {
+                (f32::INFINITY, f32::INFINITY)
+            }
+        };
+        let mut best: Option<(Vec<f32>, f32, f32)> = None;
+        let starts = std::iter::once(angles_rad).chain(how.starts.iter().map(Vec::as_slice));
+        for start in starts {
+            let mut angles = if m > 0.0 {
+                let mut angles = start.to_vec();
+                for (angle, (low, high)) in angles.iter_mut().zip(&inside) {
+                    *angle = angle.clamp(*low, *high);
+                }
+                self.search(&angles, goal, &inside, how.either_way)
+            } else {
+                self.search(start, goal, &ends, how.either_way)
+            };
+            if m > 0.0 && judge(&angles).0 > THERE_M {
+                angles = self.search(&angles, goal, &ends, how.either_way);
+            }
+            let (off, miss) = judge(&angles);
+            let better = best.as_ref().is_none_or(|&(_, best_off, best_miss)| {
+                match (off < NEAR_M, best_off < NEAR_M) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    (true, true) => miss < best_miss,
+                    (false, false) => off < best_off,
+                }
+            });
+            if better {
+                best = Some((angles, off, miss));
+            }
+            if off < THERE_M {
+                break;
+            }
+        }
+        let (angles, off, _) = best.expect("at least the given angles");
+        (angles, off)
+    }
+
+    /// The search of [`Arm::reach`] within `ends`, and with `either_way` for the jaw.
+    fn search(
+        &self,
+        angles_rad: &[f32],
+        goal: Grip,
+        ends: &[(f32, f32)],
+        either_way: bool,
+    ) -> Vec<f32> {
         const DAMPING: f32 = 1e-4;
         let mut angles = angles_rad.to_vec();
         // Where direction and joint ends pull against each other, the last ones settle the place.
@@ -268,6 +365,11 @@ impl Arm {
             let off = (goal.at_m - now.at_m).clamp_length_max(0.05);
             let mut turn = now.points.cross(goal.points.normalize());
             if let (Some(wanted), Some(is)) = (goal.across, now.across) {
+                let wanted = if either_way && is.dot(wanted) < 0.0 {
+                    -wanted
+                } else {
+                    wanted
+                };
                 turn += is.cross(wanted.normalize());
             }
             turn = if left < 40 {
@@ -292,7 +394,7 @@ impl Arm {
             let step = loop {
                 let step = prioritised(&columns, off, turn, DAMPING);
                 let stuck = columns.iter().zip(&step).position(|((joint, ..), by)| {
-                    let (low, high) = self.joints[*joint].ends;
+                    let (low, high) = ends[*joint];
                     let angle = angles[*joint];
                     (angle <= low && *by < -1e-7) || (angle >= high && *by > 1e-7)
                 });
@@ -306,7 +408,9 @@ impl Arm {
             for ((joint, ..), by) in columns.iter().zip(step) {
                 angles[*joint] += by * 0.2 / most;
             }
-            self.keep_to_limits(&mut angles);
+            for (angle, (low, high)) in angles.iter_mut().zip(ends) {
+                *angle = angle.clamp(*low, *high);
+            }
         }
         angles
     }

@@ -17,7 +17,7 @@ from robots_gym._sim import SimConfig
 from robots_gym.grasp import PAD_HALF_M, UP, Box, Grasp, Grip, box, grasps
 from robots_gym.language import Dialogue, Reply, Said
 from robots_gym.operator import Conversation, ScriptedOperator
-from robots_gym.reach import Arms, Floor, Vec, ahead_of, heading, rotate, wrap
+from robots_gym.reach import Floor, Vec, ahead_of, heading, rotate, wrap
 from robots_gym.rooms import GeneratedRoom
 from robots_gym.task import Array, Observation, StepResult
 from robots_gym.task import Task as Task_
@@ -25,8 +25,6 @@ from robots_gym.tasks import Kind, Relation, RoomView, Task, candidates, phrase
 from robots_gym.vocabulary import WORDS, Vocabulary
 
 RIGHT, LEFT = 1, 0
-TURN_WEIGHT = 0.01
-"""How much the way the fingers point counts against where the hand is, in its kinematics."""
 MARGIN_RAD = 0.2
 """How far its kinematics keep the arms' joints from their limits, where they can."""
 WALK_M = 0.42
@@ -91,7 +89,11 @@ class CleanRule:
     def __init__(self, config: SimConfig, words: Vocabulary = WORDS) -> None:
         self.config = config
         self.words = words
-        self.arms = Arms(config)
+        self.either_way = True
+        """Whether the jaw may close against `across` too. `across` points from the fixed jaw to
+        the one that moves."""
+        self._starts = config.hand_starts_rad
+        self._limits = np.array(config.hand_limits_rad)
         at = config.action_at
         if at is None:
             raise ValueError("this needs the humanoid with hands")
@@ -209,7 +211,7 @@ class CleanRule:
         self.pending = reply
         self._job = None
         self.carrying = None
-        self.arms.either_way = True
+        self.either_way = True
         self.edge = None
         self.focus = None
 
@@ -510,9 +512,7 @@ class CleanRule:
         """How near a hand gets there, after stepping `step_in` ahead."""
         local_at, local_points, local_across = self._to_trunk(at, points, across)
         local_at[2] += step_in
-        return self.arms.solve(
-            side, local_at, local_points, local_across, None, TURN_WEIGHT, MARGIN_RAD
-        )[1]
+        return self._solve(side, local_at, local_points, local_across, None, MARGIN_RAD)[1]
 
     def _take(
         self, id: str, what: str, two_hands: bool = True
@@ -529,7 +529,7 @@ class CleanRule:
                 tried.append(f"{level.how}: too high to hold so low")
                 continue
             # Under a lip the fixed jaw goes below and the moving one presses from above.
-            self.arms.either_way = way.how != "lip"
+            self.either_way = way.how != "lip"
             hands = self._hands_for(way)
             if hands is None:
                 tried.append(f"{way.how}: out of reach")
@@ -647,9 +647,7 @@ class CleanRule:
         local_at, local_points, local_across = self._to_trunk(grip.before, grip.points, grip.across)
         outside = 0.37 if side == RIGHT else -0.37
         beside = np.array([outside, local_at[1] + 0.12, -0.4])
-        q, _ = self.arms.solve(
-            side, beside, local_points, local_across, None, TURN_WEIGHT, MARGIN_RAD
-        )
+        q, _ = self._solve(side, beside, local_points, local_across, None, MARGIN_RAD)
         yield from self._move(side, q)
         yield from self._settle(0.5)
         yield from self._reach(side, grip.before + UP * 0.2, grip.points, 1.0, across=grip.across)
@@ -1228,9 +1226,7 @@ class CleanRule:
                 )
             local_at, local_points, local_across = self._to_trunk(goal, points, across)
             start = self.angles[sl].copy()
-            q, off = self.arms.solve(
-                side, local_at, local_points, local_across, start, TURN_WEIGHT, MARGIN_RAD
-            )
+            q, off = self._solve(side, local_at, local_points, local_across, start, MARGIN_RAD)
             if off > 0.05 or self.time_s - t0 > seconds + 6.0:
                 return False
             step = np.clip(q - start, -0.08, 0.08)
@@ -1259,9 +1255,7 @@ class CleanRule:
         ahead = LIFT_M if self.edge is None else min(self._edge_ahead() - 0.09, 0.5)
         for over in (0.03, 0.01, 0.0):
             lift = np.array([local_at[0], local_at[1] + over, -ahead])
-            q, off = self.arms.solve(
-                side, lift, np.array([0.0, 0.0, -1.0]), local_across, None, TURN_WEIGHT
-            )
+            q, off = self._solve(side, lift, np.array([0.0, 0.0, -1.0]), local_across)
             if off < 0.03:
                 break
         else:
@@ -1283,6 +1277,34 @@ class CleanRule:
             self._hold_up(side)
             yield self.rest()
 
+    def _solve(
+        self,
+        side: int,
+        at: Array,
+        points: Array,
+        across: Array,
+        start: Array | None = None,
+        margin: float = 0.0,
+    ) -> tuple[Array, float]:
+        """`SimConfig.reach` for one hand, from `start` or else hanging, then from the arm held
+        out."""
+        q, off = self.config.reach(
+            [0.0] * 5 if start is None else [float(a) for a in start],
+            [float(a) for a in at],
+            [float(a) for a in points],
+            [float(a) for a in across],
+            side=side,
+            margin_rad=margin,
+            either_way=self.either_way,
+            starts=self._starts[side],
+        )
+        return np.array(q), off
+
+    def _hand_grips(self, angles: Vec) -> Array:
+        """(2, 3, 3): per hand, the middle between its pads, where its fingers point, and the way
+        its jaw closes."""
+        return np.array(self.config.hand_grip([float(a) for a in angles]))
+
     def _hold_up(self, side: int) -> None:
         """The arms' servos give way under load: tell them more, as far as 0.9 rad (9 N·m of their
         peak)."""
@@ -1299,7 +1321,7 @@ class CleanRule:
         if self._hanging(side):
             return
         sl = slice(5 * side, 5 * side + 5)
-        here = self.arms.grip(self.angles)[side]
+        here = self._hand_grips(self.angles)[side]
         backs = [here[0] + (0.0, 0.04, 0.0)]
         if self.edge is not None and self._edge_ahead() < LIFT_M + 0.08:
             # Too near the edge to come down in front of it: out beside it first.
@@ -1308,9 +1330,7 @@ class CleanRule:
         else:
             backs.append(np.array([here[0][0], here[0][1] + 0.04, -LIFT_M + 0.02]))
         for back in backs:
-            q, _ = self.arms.solve(
-                side, back, here[1], here[2], self.angles[sl].copy(), TURN_WEIGHT
-            )
+            q, _ = self._solve(side, back, here[1], here[2], self.angles[sl].copy())
             yield from self._move(side, q)
         yield from self._move(side, np.zeros(5))
         self.bias[sl] = 0.0
@@ -1375,7 +1395,7 @@ class CleanRule:
         return local_at, local_points, across / np.linalg.norm(across)
 
     def _grip_world(self, side: int, told: bool = False) -> Array:
-        grip = self.arms.grip(self.angles if told else self._arm_now_all())[side][0]
+        grip = self._hand_grips(self.angles if told else self._arm_now_all())[side][0]
         return np.array(self.room["robot_at"]) + rotate(self.room["robot_turn"], grip)
 
     def _arm_now_all(self) -> Array:
@@ -1391,7 +1411,10 @@ class CleanRule:
         hands, arms, kneel = self.at["hands"], self.at["arms"], self.at["kneel"]
         action[hands:arms] = self.open
         action[arms] = 1.0
-        action[arms + 1 : kneel] = self.arms.action(self.angles + self.bias)
+        low, high = self._limits.T
+        action[arms + 1 : kneel] = np.clip(
+            (self.angles + self.bias - low) / (high - low) * 2 - 1, -1, 1
+        )
         if self.step_to is not None:
             action[self.at["stand"]] = 0.4
             action[self.at["stand"] + 1] = 1.0

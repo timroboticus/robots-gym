@@ -21,13 +21,6 @@ const TURNS: [f32; 3] = [0.0, 0.1, 0.2];
 const STRAIN: f32 = 0.7;
 /// A target that jumps this far in a step is a new one.
 const MOVED_M: f32 = 0.05;
-/// Left arms held out, to start the search for a way of reaching from: shoulder pitch, roll, yaw, elbow pitch
-/// and roll. Mirrored for the right.
-const SEEDS: [[f32; 5]; 3] = [
-    [-1.0, 0.3, 0.4, 1.2, 0.0],
-    [-1.4, 0.2, 0.0, 0.6, 0.0],
-    [-0.6, 0.0, 0.0, 1.5, 0.0],
-];
 /// Close enough to the target.
 const NEAR_M: f32 = 0.01;
 /// A step: the weight onto the foot that stays, the other foot up, across and down, the weight back between them.
@@ -383,8 +376,7 @@ impl Stance {
             let goal = self.grip_goal(trunk, target);
             // The search finds the nearest way of reaching: start it from the arm as it is and from arms held out.
             let mut seeds: Vec<Vec<f32>> = vec![limb.arm.iter().map(|&j| q[j]).collect()];
-            let mirror = if hand == 0 { 1.0 } else { -1.0 };
-            seeds.extend(SEEDS.iter().map(|s| s.iter().map(|a| a * mirror).collect()));
+            seeds.extend(arm.starts().iter().cloned());
             let Some((miss, solved)) = seeds
                 .iter()
                 .map(|seed| arm.reach(seed, goal))
