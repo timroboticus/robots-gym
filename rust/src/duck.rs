@@ -18,7 +18,7 @@ use crate::body::{ahead_left_up, joint_limits, own_body, with_meshes};
 use crate::config::Settings;
 use crate::episode::EpisodeConfig;
 use crate::machine::{JointedKind, Machine, OwnBody, Robot};
-use crate::network::{Network, remember};
+use crate::network::{Live, Networks, remember};
 
 pub use crate::contract::duck::*;
 
@@ -51,7 +51,8 @@ struct Leg {
 #[derive(Clone)]
 pub struct Duck {
     pub gait: Gait,
-    network: Option<Network>,
+    network: Option<Live>,
+    pub networks: Networks,
     legs: Vec<Leg>,
     /// Angles of all joints when it stands.
     stand: PolicyCommand,
@@ -108,16 +109,19 @@ pub fn load(
     let imu = named(|m| matches!(m, Model::Imu { .. })).next();
     let switches: Vec<String> = named(|m| matches!(m, Model::Switch { .. })).collect();
     let file = extras.join("walk.bin");
-    let network = match std::fs::read(&file) {
-        Ok(bytes) => {
-            let network = Network::load(&bytes, FRAMES * (13 + 3 * legs.len()), legs.len());
-            Some(network.map_err(|e| format!("{}: {e}", file.display()))?)
-        }
-        Err(_) => None,
+    let networks = Networks::default();
+    let network = if file.exists() {
+        let network = Live::read(&file, FRAMES * (13 + 3 * legs.len()), legs.len());
+        let network = network.map_err(|e| format!("{}: {e}", file.display()))?;
+        networks.add(&network);
+        Some(network)
+    } else {
+        None
     };
     let duck = Duck {
         gait: gait.clone(),
         network,
+        networks,
         last: vec![0.0; legs.len()],
         legs,
         stand,
@@ -137,7 +141,7 @@ impl Duck {
     pub const ACTIONS: usize = 3;
 
     pub fn macs(&self) -> f64 {
-        self.network.as_ref().map_or(0.0, Network::macs)
+        self.network.as_ref().map_or(0.0, Live::macs)
     }
 
     fn forget(&mut self) {
@@ -273,6 +277,10 @@ impl Machine for Robot<JointedBuild, Duck> {
 
     fn macs(&self) -> Option<f64> {
         Some(self.program.macs())
+    }
+
+    fn networks(&self) -> Option<&Networks> {
+        Some(&self.program.networks)
     }
 
     fn walks(&self) -> bool {

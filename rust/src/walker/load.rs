@@ -121,15 +121,27 @@ pub fn load(
         .find(|(_, s)| matches!(s.model, Model::Imu { .. }))
         .ok_or("a robot that walks needs an IMU")?;
     let imu = imu.0.clone();
-    let network = Network::load(&read("policy.bin")?, 9 + 3 * joints.len(), joints.len())
-        .map_err(|e| format!("policy.bin: {e}"))?;
+    read("policy.bin")?;
+    let networks = Networks::default();
+    let from = |file: PathBuf, inputs: usize, outputs: usize| {
+        let live = Live::read(&file, inputs, outputs);
+        let live = live.map_err(|e| format!("{}: {e}", file.display()))?;
+        networks.add(&live);
+        Ok::<_, String>(live)
+    };
+    let network = from(
+        folder.join("policy.bin"),
+        9 + 3 * joints.len(),
+        joints.len(),
+    )?;
     let count = joints.len();
-    let trained = |name: &str, inputs: usize, outputs: usize| match std::fs::read(extras.join(name))
-    {
-        Ok(file) => Network::load(&file, inputs, outputs)
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", extras.join(name).display())),
-        Err(_) => Ok(None),
+    let trained = |name: &str, inputs: usize, outputs: usize| {
+        let file = extras.join(name);
+        if file.exists() {
+            from(file, inputs, outputs).map(Some)
+        } else {
+            Ok(None)
+        }
     };
     let arms = if hands.is_empty() {
         Vec::new()
@@ -210,6 +222,7 @@ pub fn load(
         arms,
         soles,
         network,
+        networks: networks.clone(),
         extras: Extras {
             // The grippers and knee pads change how it gets up, so it has a network of its own for that.
             getup: trained(

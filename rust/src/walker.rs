@@ -23,7 +23,7 @@ use crate::config::Settings;
 use crate::episode::{Doing, EpisodeConfig};
 use crate::kneel::Kneeler;
 use crate::machine::{JointedKind, Machine, OwnBody, Robot};
-use crate::network::{Network, remember};
+use crate::network::{Live, Networks, remember};
 use crate::places::{FALL_CLEAR_M, FALL_TRIES, Fall, Place};
 use crate::skeleton::Skeleton;
 use crate::stance::{Stance, Wish};
@@ -90,16 +90,16 @@ const FALLEN_UP: f32 = 0.6;
 /// Networks that were trained for this robot, next to its file. It does without those it lacks.
 #[derive(Clone, Default)]
 struct Extras {
-    getup: Option<Network>,
-    stairs: Option<Network>,
+    getup: Option<Live>,
+    stairs: Option<Live>,
     /// Runs a `ninja` course, with `agility.bin`, trained by `agility.py`: sees and moves as `stairs` does.
-    agility: Option<Network>,
-    pilot: Option<Network>,
-    course: Option<Network>,
-    legs: Option<Network>,
-    kneel: Option<Network>,
+    agility: Option<Live>,
+    pilot: Option<Live>,
+    course: Option<Live>,
+    legs: Option<Live>,
+    kneel: Option<Live>,
     /// Stepping to a place while standing, with `step.bin`, trained by `step.py`.
-    step: Option<Network>,
+    step: Option<Live>,
 }
 
 #[derive(Clone)]
@@ -137,10 +137,10 @@ pub enum Choice {
     Own,
     Walk,
     /// This one always, with the inputs of `stairs.bin`, and what the actions ask of it at 1.
-    Always(Arc<Network>, [f32; 3]),
+    Always(Live, [f32; 3]),
     /// This one moves every joint whenever the robot is up: see [`whole_row`]. What the operator says is then where
     /// a thing is and where it should end, not speeds.
-    Whole(Arc<Network>),
+    Whole(Live),
 }
 
 /// What the program tells about itself while it runs, and hears from outside.
@@ -186,7 +186,9 @@ struct Moment {
 
 #[derive(Clone)]
 pub struct Walker {
-    network: Network,
+    network: Live,
+    /// Every network of its own that came from a file, and those chosen from files.
+    pub networks: Networks,
     extras: Extras,
     joints: Vec<Joint>,
     /// Turns it left, and tilts it up. The policies don't know of it.
@@ -318,10 +320,10 @@ impl Walker {
     }
 
     pub fn macs(&self) -> f64 {
-        let macs = |network: &Option<Network>| network.as_ref().map_or(0.0, Network::macs);
+        let macs = |network: &Option<Live>| network.as_ref().map_or(0.0, Live::macs);
         let pilot = macs(&self.extras.pilot).max(macs(&self.extras.course));
         let walking = self.network.macs() + macs(&self.extras.legs);
-        let getup = self.extras.getup.as_ref().map_or(0.0, Network::macs);
+        let getup = macs(&self.extras.getup);
         let stairs = macs(&self.extras.stairs).max(macs(&self.extras.agility));
         let kneel = macs(&self.extras.kneel).max(macs(&self.extras.step));
         // Only one of them moves the joints at a time.
@@ -450,7 +452,7 @@ impl Walker {
     /// A `ninja` world: `agility.bin` takes over, if there is one.
     pub fn on_ninja_course(&mut self) {
         if let Some(agility) = &self.extras.agility {
-            self.choice = Choice::Always(Arc::new(agility.clone()), NINJA_FULL);
+            self.choice = Choice::Always(agility.clone(), NINJA_FULL);
         }
     }
 
@@ -744,6 +746,10 @@ impl Machine for Robot<JointedBuild, Walker> {
         Some(self.program.macs())
     }
 
+    fn networks(&self) -> Option<&Networks> {
+        Some(&self.program.networks)
+    }
+
     fn walks(&self) -> bool {
         true
     }
@@ -839,11 +845,11 @@ impl Walker {
             .collect()
     }
 
-    pub fn stairs(&self) -> Option<&Network> {
+    pub fn stairs(&self) -> Option<&Live> {
         self.extras.stairs.as_ref()
     }
 
-    pub fn agility(&self) -> Option<&Network> {
+    pub fn agility(&self) -> Option<&Live> {
         self.extras.agility.as_ref()
     }
 }

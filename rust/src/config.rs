@@ -166,6 +166,16 @@ pub struct SimConfig {
 }
 
 #[cfg(feature = "python")]
+impl SimConfig {
+    /// Of the robot and of every variant of it.
+    fn networks(&self) -> Vec<&crate::network::Networks> {
+        let variants = self.inner.variety.iter().flat_map(|v| &v.kept);
+        let machines = std::iter::once(&self.inner.machine).chain(variants.map(|k| &k.1.machine));
+        machines.filter_map(|m| m.networks()).collect()
+    }
+}
+
+#[cfg(feature = "python")]
 #[pymethods]
 impl SimConfig {
     /// `objects` is their folder, for a furnished room or a real thing on an arm's table. `bodies` has the folders that
@@ -204,6 +214,41 @@ impl SimConfig {
     fn dropped_variants(&self) -> Vec<(String, String)> {
         let variety = self.inner.variety.iter();
         variety.flat_map(|v| v.dropped.clone()).collect()
+    }
+
+    /// Reads the files of the networks that the robot's program runs again, in every simulation made from this, at
+    /// the robots' next decision: each file, and why it was refused if it was. With `changed`, only files that
+    /// have changed and were then left alone for half a second.
+    #[pyo3(signature = (changed = false))]
+    fn reload_networks(&self, changed: bool) -> Vec<(PathBuf, Option<String>)> {
+        let mut reloads = Vec::new();
+        for networks in self.networks() {
+            reloads.extend(if changed {
+                networks.poll()
+            } else {
+                networks.reload()
+            });
+        }
+        let reloads = reloads.into_iter();
+        reloads.map(|r| (r.file, r.result.err())).collect()
+    }
+
+    /// Puts the network in `data` in the place of the one that was read from `file` (its path, or the end of it).
+    fn replace_network(&self, file: PathBuf, data: &[u8]) -> PyResult<()> {
+        let mut found = false;
+        for networks in self.networks() {
+            match networks.replace(&file, data) {
+                Ok(()) => found = true,
+                Err(e) if e.starts_with("no network") => {}
+                Err(e) => return Err(PyValueError::new_err(format!("{}: {e}", file.display()))),
+            }
+        }
+        if found {
+            Ok(())
+        } else {
+            let wrong = format!("no network here is from `{}`", file.display());
+            Err(PyValueError::new_err(wrong))
+        }
     }
 
     /// Warnings from the wiring and mechanical checks.

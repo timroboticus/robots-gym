@@ -81,3 +81,32 @@ def test_walks_without_what_it_can_do_without() -> None:
 
     assert walked_m("left_hip_yaw drive") > 0.4
     assert walked_m("left_knee drive") < 0.1
+
+
+def test_its_network_is_replaced_while_it_runs(tmp_path: Path) -> None:
+    robot = with_network(tmp_path, [0.0] * 10)
+    config = WorldConfig(**{**EMPTY.__dict__, "robot": robot}).build()
+    sim = VecSim(config, range(2))
+    stand = np.zeros((2, 3), np.float32)
+
+    def knees() -> np.ndarray:
+        for _ in range(20):
+            sim.step(stand)
+        return sim.signals()["joint_angles_rad"][:, [3, 8]]
+
+    still = knees()
+    file = tmp_path / "duck" / "walk.bin"
+    good = file.read_bytes()
+    file.write_bytes(good[:100])
+    [(read, refused)] = config.reload_networks()
+    assert read == file and refused == "the file is cut off"
+    np.testing.assert_allclose(knees(), still, atol=0.02)
+    with pytest.raises(ValueError, match="walk.bin: the file is cut off"):
+        config.replace_network("walk.bin", good[:100])
+
+    bent = good[: -4 * 10] + np.array([0, 0, 0, 0.4, 0] * 2, "<f4").tobytes()
+    file.write_bytes(bent)
+    assert config.reload_networks() == [(file, None)]
+    assert (np.abs(knees() - still) > 0.02).all()
+    config.replace_network("walk.bin", good)
+    np.testing.assert_allclose(knees(), still, atol=0.02)

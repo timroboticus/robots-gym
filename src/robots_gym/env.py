@@ -1,6 +1,8 @@
 """Gymnasium environments over the simulator."""
 
+import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import gymnasium as gym
@@ -128,6 +130,10 @@ class RobotVectorEnv(VectorEnv):
             observation = _replace(observation, self.task.observe(fresh), done)
         return observation, result.reward, result.terminated, result.truncated, info
 
+    def reload_networks(self, changed: bool = False) -> list[tuple[Path, str | None]]:
+        """See `SimConfig.reload_networks`."""
+        return self.sim_config.reload_networks(changed)
+
     def room(self, index: int = 0) -> GeneratedRoom:
         """What is in the room of simulation `index` now, with `WorldConfig.room_type`."""
         if self._sim is None:
@@ -200,6 +206,10 @@ class RobotEnv(gym.Env[Observation, Array]):
             outcome,
         )
 
+    def reload_networks(self, changed: bool = False) -> list[tuple[Path, str | None]]:
+        """See `SimConfig.reload_networks`."""
+        return self._config.reload_networks(changed)
+
     def room(self) -> GeneratedRoom:
         """What is in the room now, with `WorldConfig.room_type`."""
         if self._sim is None:
@@ -224,6 +234,7 @@ def view(
     world: WorldConfig | None = None,
     task: Task | None = None,
     seeds: Sequence[int] = (0,),
+    reload_s: float | None = None,
 ) -> None:
     """Opens a window and runs one episode per seed.
 
@@ -231,6 +242,9 @@ def view(
     window shows what that returns: `None` for no change, or a list of (title, height × width × 3
     picture, marks), with marks of (left, top, right, bottom, label, wanted) as shares of it. A
     method `caption()` sets the text at the bottom of the window, or leaves it with `None`.
+
+    With `reload_s`, the networks that the robot's own program runs are looked at that often, and
+    read again when their files have changed.
     """
     world, task = world or WorldConfig(), task or GoalTask()
     config = world.build()
@@ -239,8 +253,16 @@ def view(
     panels = getattr(policy, "panels", None)
     caption = getattr(policy, "caption", None)
 
+    looked = time.monotonic()
+
     def decide(signals: Signals, first: bool) -> tuple[Array, bool, list | None, str | None]:
-        nonlocal action
+        nonlocal action, looked
+        if reload_s is not None and time.monotonic() - looked >= reload_s:
+            looked = time.monotonic()
+            for file, refused in config.reload_networks(changed=True):
+                print(
+                    f"{file}: {refused}; kept the one before" if refused else f"{file}: read again"
+                )
         done = False
         if first:
             task.reset(signals, np.ones(1, np.bool_))

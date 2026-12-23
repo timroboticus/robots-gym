@@ -10,7 +10,7 @@ use engine::prelude::*;
 use framework::prelude::*;
 
 use crate::machine::Kind;
-use crate::network::Network;
+use crate::network::{Live, Networks};
 use crate::walker::{
     self, CAMERA_PX, Choice, DEPTH_PX, FULL, HandJoint, LEGS_FULL, Mode, NINJA_FULL, Shared, Tick,
     Walker,
@@ -35,10 +35,11 @@ pub enum Legs {
     Walk,
     Stairs,
     Agility,
-    /// A `policy.bin` that `agility.py` or `stairs.py` in the training module made, read again each time.
+    /// A `policy.bin` that `agility.py` or `stairs.py` in the training module made, read again when it is chosen
+    /// after it has changed.
     File(PathBuf),
     /// A `policy.bin` that moves every joint, the head's and the jaws' too, to bring a thing to a place
-    /// ([`Orders::goal`]), read again each time. Its camera has to take the finer picture: [`Legs::depth_format`].
+    /// ([`Orders::goal`]), read again like a [`Legs::File`]. Its camera has to take the finer picture: [`Legs::depth_format`].
     Whole(PathBuf),
 }
 
@@ -111,6 +112,11 @@ impl Legged {
         Ok(Self { build, walker })
     }
 
+    /// Its networks, which can be replaced while the robots that [`Legged::spawn`] made run.
+    pub fn networks(&self) -> &Networks {
+        &self.walker.networks
+    }
+
     /// Stands it at `at`, with a [`Brain`]. Its depth camera works without a window or graphics card.
     pub fn spawn(&self, commands: &mut Commands, at: Transform) -> Entity {
         let (walker, shared) = self.walker.launch();
@@ -135,8 +141,9 @@ impl Legged {
             size: walker.climber_size(),
             whole: walker.whole_size(),
             joints: walker.whole_joints(),
-            stairs: walker.stairs().cloned().map(Arc::new),
-            agility: walker.agility().cloned().map(Arc::new),
+            networks: walker.networks.clone(),
+            stairs: walker.stairs().cloned(),
+            agility: walker.agility().cloned(),
         };
         let macs = walker.macs();
         let robot = spawn_jointed(commands, &self.build, at, walker);
@@ -279,14 +286,15 @@ pub struct Brain {
     size: (usize, usize),
     whole: (usize, usize),
     joints: Vec<(String, f32, (f32, f32))>,
-    stairs: Option<Arc<Network>>,
-    agility: Option<Arc<Network>>,
+    networks: Networks,
+    stairs: Option<Live>,
+    agility: Option<Live>,
 }
 
 impl Brain {
     /// Takes over at its next step, or once it is up again.
     pub fn choose(&self, legs: &Legs) -> Result<(), String> {
-        let own = |network: &Option<Arc<Network>>, name: &str| {
+        let own = |network: &Option<Live>, name: &str| {
             let missing = || format!("this robot has no `{name}`");
             network.clone().ok_or_else(missing)
         };
@@ -297,9 +305,8 @@ impl Brain {
             Legs::Agility => Choice::Always(own(&self.agility, "agility.bin")?, NINJA_FULL),
             Legs::File(file) => {
                 let wrong = |e: String| format!("{}: {e}", file.display());
-                let bytes = std::fs::read(file).map_err(|e| wrong(e.to_string()))?;
-                let network = Network::load(&bytes, self.size.0, self.size.1).map_err(wrong)?;
-                Choice::Always(Arc::new(network), NINJA_FULL)
+                let network = self.networks.of(file, self.size.0, self.size.1);
+                Choice::Always(network.map_err(wrong)?, NINJA_FULL)
             }
             Legs::Whole(file) => {
                 let (inputs, outputs) = self.whole;
@@ -308,14 +315,18 @@ impl Brain {
                         format!("a whole-body network has {inputs} inputs and {outputs} outputs");
                     format!("{}: {e}; {needs}", file.display())
                 };
-                let bytes = std::fs::read(file).map_err(|e| wrong(e.to_string()))?;
-                let network = Network::load(&bytes, inputs, outputs).map_err(wrong)?;
-                Choice::Whole(Arc::new(network))
+                Choice::Whole(self.networks.of(file, inputs, outputs).map_err(wrong)?)
             }
         };
         let choose = &self.shared.choose;
         *choose.lock().unwrap_or_else(PoisonError::into_inner) = Some(choice);
         Ok(())
+    }
+
+    /// Every network of the robot that this one was made from that came from a file, and those chosen from
+    /// files: the same as [`Legged::networks`].
+    pub fn networks(&self) -> &Networks {
+        &self.networks
     }
 
     pub fn mode(&self) -> Mode {
@@ -602,6 +613,56 @@ mod tests {
             assert!((reckoned[i] - own[i]).abs() < 0.03, "{reckoned:?} {own:?}");
             assert!((last.inputs[newest + i] - own[i]).abs() < 0.03);
         }
+    }
+
+    /// Needs the humanoid in `$ROBOTS_BODIES`.
+    #[test]
+    fn a_network_is_replaced_while_the_robot_runs() {
+        let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+            return eprintln!("skipped: no $ROBOTS_BODIES");
+        };
+        let humanoid = Legged::with_hands(&robots().join("humanoid.ron"), bodies.as_ref()).unwrap();
+        let (mut app, robot) = world_with(&humanoid);
+        let brain = app.world().get::<Brain>(robot).unwrap();
+        let (inputs, outputs) = brain.whole_size();
+        let folder = std::env::temp_dir().join(format!("replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("whole.bin");
+        let answers =
+            |bias: f32| crate::walker::tests::fixed_network(inputs, &vec![bias; outputs], &[]);
+        std::fs::write(&file, answers(0.0)).unwrap();
+        let legs = Legs::Whole(file.clone());
+        brain.choose(&legs).unwrap();
+        brain.keep_ticks(true);
+        let mut circuit = app.world_mut().get_mut::<Circuit>(robot).unwrap();
+        circuit.set_depth_format(legs.depth_format());
+        let run = |app: &mut App| {
+            for _ in 0..TIMESTEP_HZ as usize / 4 {
+                app.update();
+            }
+            let brain = app.world().get::<Brain>(robot).unwrap();
+            assert_eq!(brain.mode(), Mode::Whole);
+            brain.ticks().last().unwrap().actions.clone()
+        };
+        assert_eq!(run(&mut app), vec![0.0; outputs]);
+
+        // A file of another robot's size is refused, and the robot goes on with what it has.
+        std::fs::write(
+            &file,
+            crate::walker::tests::fixed_network(inputs - 1, &[0.1], &[]),
+        )
+        .unwrap();
+        let reloads = humanoid.networks().reload();
+        let refused = reloads.iter().find(|r| r.file == file).unwrap();
+        assert!(refused.result.is_err());
+        assert_eq!(reloads.iter().filter(|r| r.result.is_err()).count(), 1);
+        assert_eq!(run(&mut app), vec![0.0; outputs]);
+
+        std::fs::write(&file, answers(0.1)).unwrap();
+        let reloads = app.world().get::<Brain>(robot).unwrap().networks().reload();
+        assert!(reloads.iter().all(|r| r.result.is_ok()));
+        assert_eq!(run(&mut app), vec![0.1; outputs]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// Prints how far its reckoning is off after a walk of 4 m with turns:

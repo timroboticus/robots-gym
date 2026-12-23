@@ -6,7 +6,7 @@ impl Walker {
             return;
         };
         let (network, full) = match (&self.choice, &self.extras.stairs) {
-            (Choice::Always(network, full), _) => (&**network, *full),
+            (Choice::Always(network, full), _) => (network, *full),
             (_, Some(stairs)) => (stairs, FULL),
             _ => return,
         };

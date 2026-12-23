@@ -2,6 +2,7 @@ use super::pilot::tallest;
 use super::*;
 use crate::config::Settings;
 use crate::episode::{Episode, EpisodeConfig, HeadlessSim, RobotLayout, load_robot};
+use crate::network::Network;
 use crate::places::Place;
 use engine::prelude::{BodyDef, BodyTree, GeomDef, JointDef, Shape, TreeBodies};
 
@@ -279,7 +280,8 @@ fn a_whole_body_network_moves_every_joint() {
     let newest = (FRAMES - 1) * row;
     let bytes = fixed_network(inputs, &biases, &[(0, newest, 2.0)]);
     assert!(Network::load(&bytes, inputs - 1, outputs).is_err());
-    walker.choice = Choice::Whole(Arc::new(Network::load(&bytes, inputs, outputs).unwrap()));
+    let network = Network::load(&bytes, inputs, outputs).unwrap();
+    walker.choice = Choice::Whole(Live::fixed(network, inputs, outputs));
     walker.goal_now = [0.4, 0.0, 0.0, 1.0, 0.0, 0.0];
     let picture = (0.0, vec![0.0; DEPTH_PIXELS + 2], vec![0.0; DEPTH_PIXELS]);
     walker.pictures.push_back(picture);

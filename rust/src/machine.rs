@@ -19,6 +19,7 @@ use crate::config::Settings;
 use crate::duck::Gait;
 use crate::episode::{EpisodeConfig, RobotLayout};
 use crate::kiwi::Omni;
+use crate::network::Networks;
 use crate::places::{Fall, Place};
 use crate::walker::{HandJoint, Hands};
 use crate::wheeled::Odometry;
@@ -68,6 +69,11 @@ pub trait Machine: Send + Sync {
 
     /// Of its program, if it runs networks of ours; otherwise `WorldConfig.macs`.
     fn macs(&self) -> Option<f64> {
+        None
+    }
+
+    /// The networks of its program that came from files.
+    fn networks(&self) -> Option<&Networks> {
         None
     }
 

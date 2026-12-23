@@ -37,6 +37,17 @@ Everything other modules and users may rely on. If it's not listed here, it's in
   A policy with a method `panels()` can show its own: `None` for no change, or a list of (title,
   height × width × 3 picture, marks), with marks of (left, top, right, bottom, label, wanted) as
   shares of the picture. A method `caption()` sets a text at the bottom of the window (`None`: no change).
+- `env.reload_networks(changed=False)`, on both environments and on a `SimConfig` (`env.sim_config`): reads the files
+  of the networks that the robot's own program runs again (the humanoid's `policy.bin` and those in the folder beside
+  its file, the duck's `walk.bin`), in every simulation made from that config, without a reset: each robot decides
+  with the new one from its next decision on, and keeps what it remembers. It returns each file with `None`, or with
+  why it was refused: a file that is cut off, has other sizes or numbers that are not finite leaves the network as it
+  was. `changed=True` reads only files that have changed and were then left alone for half a second, which is what
+  to call again and again beside a training that writes them. `sim_config.replace_network("legs.bin", data)` takes
+  the network from bytes instead. Nothing is read unless you call it, so a seed still gives the same rollout.
+  `view(..., reload_s=2)` looks every 2 seconds and prints what it read. Other files that came into the folder
+  later are not found; a robot's network that Python runs (`ArmPolicy`, a model of Stable-Baselines3) is yours to
+  make anew.
 - Actions are throttle and steer in [−1, 1] (positive steer turns right), and on a robot with a
   headlight a third one that switches it on above 0. `HUMANOID`, `OPEN_DUCK_MINI`, `SO101` and `LEKIWI` have their own, see below. Take their number from
   the action space, or from `action_size` in `Task.bind`, since it depends on the robot.
@@ -686,7 +697,8 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
   folder with its body, which `python -m robots_gym.get humanoid` makes. `spawn(&mut commands, at)` puts it into any
   world of `engine`, with a `Brain`.
 - `Brain::choose(&Legs)` switches the network that moves the legs, also while it walks: `Own` (it walks, and climbs
-  where it sees steps), `Walk`, `Stairs`, `Agility` or `File(path)`, a student's `policy.bin` from the training module.
+  where it sees steps), `Walk`, `Stairs`, `Agility` or `File(path)`, a student's `policy.bin` from the training module,
+  which is read when it is first chosen and again when it is chosen after it has changed.
   Fallen, it gets up with its own network and then goes on with the chosen one. The time that its computer needs is
   always that of the built-in networks.
 - `Legs::Whole(path)` is a whole-body network (`whole` under `SimConfig.observation_row` above), for a robot with
@@ -705,6 +717,27 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
   `brain.keep_ticks(true)` keeps every decision for `brain.ticks()`: `Tick { time_s, inputs, actions, targets }`,
   the targets being what each joint is told after it.
   `brain.whole_size()` is its numbers in and out.
+- `legged.networks()`, or `brain.networks()` on a robot, is a `Networks`: every network that the robot read from a
+  file, and every file chosen since with `Legs::File` or `Legs::Whole`. They can be replaced while the robots run,
+  without spawning anything again:
+  - `reload()` reads every file again now, `poll()` only those that have changed and were then left alone for
+    `SETTLED` (half a second); both return a `Reload { file, result }` for each, which prints as a line.
+  - `watch(every)` calls `poll()` on a thread of its own until what it returns is dropped; `watch.reloads()` is
+    what it read or refused since you last asked. It is not on by itself: a run with a seed must not depend on what
+    is on the disk. Looking costs one `stat` per file, so once a second is nothing.
+  - `replace(Path::new("legs.bin"), &bytes)` takes the network from memory: the file's path or the end of it.
+  - `files()` lists them.
+
+  A file that is cut off, has other numbers in or out than its place needs, has bytes left over or numbers that are
+  not finite is refused with the reason, and the robots go on with the network that they had. A decision uses one
+  network from start to end; the next one uses the new. What the robot remembers (the last frames, its last action,
+  where it told its joints) stays: the new network has the same inputs, and forgetting would jolt it mid-stride.
+  `Brain::choose` still starts a network afresh. A network of another depth or width is taken, but the time that
+  the robot's computer needs stays that of the one it was spawned with. Write a file beside its place and move it
+  over (`rename`), as the training module does; a file written in place is read once it has been quiet for
+  `SETTLED`, which a writer that pauses for longer in the middle of a file of the same length would get past.
+  The same works for the duck from Python (`reload_networks` above); files that were not there when the robot was
+  loaded are not found later.
 - `Circuit::send_command(Brain::command(&legs, [ahead m/s, turning right rad/s, to the right m/s]))` drives it.
   `Brain::mode()` is what it is doing.
 - `Legged::with_hands(file, bodies)` is the same robot with what its design's `hands` adds, as `hands=True` does in
