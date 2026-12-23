@@ -382,5 +382,22 @@ mod tests {
         let places = hands.places(world, robot).unwrap();
         let trunk = world.get::<Transform>(robot).unwrap().translation;
         assert!(places[0].distance(trunk) < 0.6 && places[0].x < places[1].x);
+
+        // Out of stepping on the spot it stands too, whichever foot was in the air.
+        for seconds in [1.3, 1.5, 1.7] {
+            for (pose, seconds) in [(Pose::Walk, seconds), (Pose::Still, 2.0)] {
+                let orders = Orders { pose, ..default() };
+                let brain = app.world().get::<Brain>(robot).unwrap();
+                let command = brain.orders(&Legs::Walk, &orders);
+                for _ in 0..(seconds * TIMESTEP_HZ as f32) as usize {
+                    let mut circuit = app.world_mut().get_mut::<Circuit>(robot).unwrap();
+                    circuit.send_command(command);
+                    app.update();
+                }
+            }
+            let world = app.world();
+            assert_eq!(world.get::<Brain>(robot).unwrap().mode(), Mode::Standing);
+            assert!(world.get::<Transform>(robot).unwrap().up().y > 0.95);
+        }
     }
 }

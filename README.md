@@ -684,7 +684,7 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
   up, each -1 to 1), `grippers_m` (between the pads of each, left first; below 0 presses), `arms_rad` (an angle for
   each joint of the arms, left arm first; `None` leaves them to the network that walks), `look_m` (a place that the
   camera stays on) and `pose`: `Pose::Walk`, `Still` (`Mode::Standing`: on its feet, balanced, once it is upright and
-  calm), `Reach(place)` (still, with the hand of that side at a place), `Lean(place)` (the same, leaning and bending
+  calm; out of a walk at speed it may fall, so stop first), `Reach(place)` (still, with the hand of that side at a place), `Lean(place)` (the same, leaning and bending
   the knees to get further), `Step([ahead, left, turned left])` and `Kneel(place)`. Places are ahead, left and up from
   the trunk's origin in metres. Without hands, only `speeds` and `head` count.
 - `brain.hands()` is `Some(&Hands)` for a robot with hands: `arm_joints(&circuit)` and `gripper_joints(&circuit)`

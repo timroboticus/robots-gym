@@ -101,6 +101,8 @@ pub struct Stance {
     wished: Option<Vec3>,
     arm_angles: Vec<f32>,
     held_arms: Vec<f32>,
+    /// The foot that was lower when it began, which the trunk is measured from: 0 left, 1 right.
+    support: usize,
     step: Option<Step>,
     help: Vec<f32>,
     last_s: f32,
@@ -161,6 +163,7 @@ impl Stance {
             wished: None,
             arm_angles: vec![0.0; 10],
             held_arms: vec![0.0; 10],
+            support: 0,
             step: None,
             help: vec![0.0; count],
             last_s: 0.0,
@@ -252,7 +255,11 @@ impl Stance {
     fn begin(&mut self, angles: &[f32], up: Vec3, now: f32) {
         let poses = self.skeleton.pose(angles);
         let level = Quat::from_rotation_arc(up.normalize(), Vec3::Y);
-        let feet = self.sides.clone().map(|s| level_pose(level, poses[s.foot]));
+        let mut feet = self.sides.clone().map(|s| level_pose(level, poses[s.foot]));
+        // Taken over in the middle of a step, the foot in the air goes down: held up, it would fall that way.
+        self.support = usize::from(feet[1].translation.y < feet[0].translation.y);
+        let floor = feet[self.support].translation.y;
+        feet[1 - self.support].translation.y = floor;
         let middle = (feet[0].translation + feet[1].translation) / 2.0;
         let shift = Transform::from_translation(-middle);
         self.feet = feet.map(|f| shift * f);
@@ -280,8 +287,9 @@ impl Stance {
     /// The trunk in the ground's frame, from the joints' angles and the feet.
     fn measured_trunk(&self, angles: &[f32]) -> Transform {
         let poses = self.skeleton.pose(angles);
-        let foot = &self.sides[0];
-        Transform::from_matrix(self.feet[0].to_matrix() * poses[foot.foot].to_matrix().inverse())
+        let foot = &self.sides[self.support];
+        let on = self.feet[self.support].to_matrix();
+        Transform::from_matrix(on * poses[foot.foot].to_matrix().inverse())
     }
 
     fn follow(&mut self, wish: &Wish, trunk: Transform, now: f32) {
