@@ -137,7 +137,8 @@ pub fn load(
         roles
             .arms
             .iter()
-            .map(|arm| arm_of(design, &whole, arm))
+            .enumerate()
+            .map(|(side, arm)| arm_of(design, &whole, arm, side))
             .collect::<Result<_, _>>()?
     };
     let kneeler = match &hands[..] {

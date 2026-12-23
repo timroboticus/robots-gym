@@ -79,12 +79,21 @@ pub struct HandJoint {
     pub(super) start: f32,
 }
 
-/// One arm as an arm on a base, the trunk: its joints, and the place between the pads of its gripper when they are
+/// Left arms held out, to start a search for a way of reaching from: shoulder pitch, roll, yaw, elbow pitch and
+/// roll. Mirrored for the right.
+const STARTS: [[f32; 5]; 3] = [
+    [-1.0, 0.3, 0.4, 1.2, 0.0],
+    [-1.4, 0.2, 0.0, 0.6, 0.0],
+    [-0.6, 0.0, 0.0, 1.5, 0.0],
+];
+
+/// One arm, `side` 0 the left, as an arm on a base, the trunk: its joints, and the place between the pads of its gripper when they are
 /// parallel, where the fingers point and the way they close.
 pub(super) fn arm_of(
     design: &JointedDesign,
     body: &Link,
     role: &framework::roles::Arm,
+    side: usize,
 ) -> Result<crate::arm::Arm, String> {
     let hand = role
         .hand
@@ -92,7 +101,11 @@ pub(super) fn arm_of(
         .ok_or("each arm with hands needs a `hand`")?;
     let mut arm = design.clone();
     arm.joints.retain(|j| role.joints.contains(&j.name));
-    crate::arm::describe(&arm, body, hand)
+    let mirror = if side == 0 { 1.0 } else { -1.0 };
+    let starts = STARTS
+        .iter()
+        .map(|s| s.iter().map(|a| a * mirror).collect());
+    Ok(crate::arm::describe(&arm, body, hand)?.with_starts(starts.collect()))
 }
 
 impl Walker {

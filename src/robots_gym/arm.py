@@ -302,7 +302,7 @@ class _Pick:
         if also_other:
             sides += [np.array([side[2], 0, -side[0]]), np.array([-side[2], 0, side[0]])]
         place = [self.thing[0], self.height, self.thing[2]]
-        rolls = [abs(self.config.arm_reach(self.angles, place, DOWN, s)[-2]) for s in sides]
+        rolls = [abs(self.config.reach(self.angles, place, DOWN, s)[0][-2]) for s in sides]
         return sides[int(np.argmin(rolls))]
 
     def _move(self, signals: Signals, now_s: float) -> list[float]:
@@ -355,7 +355,7 @@ class _Pick:
             self.step, self.since_s = "look", now_s
         keep = None if self.step in ("carry", "lower", "open", "leave") else self.across
         target = self.aim + self.correction
-        self.angles = self.config.arm_reach(self.angles, target, DOWN, keep)
+        self.angles = self.config.reach(self.angles, target, DOWN, keep)[0]
         return self.config.arm_action([*self.angles[:-1], self.fingers])
 
     def _approach(self, wanted: Array, dt: float) -> bool:

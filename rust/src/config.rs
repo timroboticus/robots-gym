@@ -287,22 +287,54 @@ impl SimConfig {
         Ok([grip.at_m, grip.points, across].map(|v| v.to_array()))
     }
 
-    /// Of an arm: angles that bring its hand to a place, found from where it is now. If it can't also
-    /// point as wanted there, it comes as close as it can. Without `across`, the hand doesn't roll.
-    #[pyo3(signature = (angles_rad, at_m, points, across = None))]
-    fn arm_reach(
+    /// Angles that bring a hand to a place, searched from `angles_rad`, and how far from it the hand stays. The place
+    /// counts first; the hand points as near to `points` as it can there, and without `across` it doesn't roll.
+    /// `side` is the humanoid's hand (0 left, 1 right) in the frame of its trunk; without one, the robot's arm. With a
+    /// `margin_rad` the joints keep that far from their ends while the hand still gets there; `either_way` lets the
+    /// jaw close against `across` too; `starts` are more angles to search from where the first don't get there.
+    #[pyo3(signature = (angles_rad, at_m, points, across = None, *, side = None, margin_rad = 0.0, either_way = false, starts = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn reach(
         &self,
         angles_rad: Vec<f32>,
         at_m: [f32; 3],
         points: [f32; 3],
         across: Option<[f32; 3]>,
-    ) -> PyResult<Vec<f32>> {
+        side: Option<usize>,
+        margin_rad: f32,
+        either_way: bool,
+        starts: Option<Vec<Vec<f32>>>,
+    ) -> PyResult<(Vec<f32>, f32)> {
+        let arm = match side {
+            None => self.arm(&angles_rad)?,
+            Some(side) => self.hand_arms().get(side).ok_or_else(|| {
+                PyValueError::new_err("needs the humanoid with hands, and side 0 or 1")
+            })?,
+        };
+        let how = crate::arm::Reach {
+            margin_rad,
+            either_way,
+            starts: starts.unwrap_or_default(),
+        };
+        let size = arm.action_size();
+        if angles_rad.len() != size || how.starts.iter().any(|s| s.len() != size) {
+            return Err(PyValueError::new_err(format!("expected {size} angles")));
+        }
         let goal = Grip {
             at_m: at_m.into(),
             points: points.into(),
             across: across.map(Into::into),
         };
-        Ok(self.arm(&angles_rad)?.reach(&angles_rad, goal))
+        Ok(arm.reach_with(&angles_rad, goal, &how))
+    }
+
+    /// Of the humanoid with hands: for each hand, left first, its arm's angles held out, to start `reach` from.
+    #[getter]
+    fn hand_starts_rad(&self) -> Vec<Vec<Vec<f32>>> {
+        self.hand_arms()
+            .iter()
+            .map(|a| a.starts().to_vec())
+            .collect()
     }
 
     /// Of the humanoid with hands: lowest and highest angle of the ten joints of its arms, left first, as its action
