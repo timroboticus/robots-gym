@@ -678,6 +678,22 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
   always that of the built-in networks.
 - `Circuit::send_command(Brain::command(&legs, [ahead m/s, turning right rad/s, to the right m/s]))` drives it.
   `Brain::mode()` is what it is doing.
+- `Legged::with_hands(file, bodies)` is the same robot with what its design's `hands` adds, as `hands=True` does in
+  Python: grippers and knee pads. Its arms may give their peak torque while it is told their angles.
+- `brain.orders(&legs, &Orders { .. })` is a command for all of it at once: `speeds` as above, `head` (to the right and
+  up, each -1 to 1), `grippers_m` (between the pads of each, left first; below 0 presses), `arms_rad` (an angle for
+  each joint of the arms, left arm first; `None` leaves them to the network that walks), `look_m` (a place that the
+  camera stays on) and `pose`: `Pose::Walk`, `Still` (`Mode::Standing`: on its feet, balanced, once it is upright and
+  calm), `Reach(place)` (still, with the hand of that side at a place), `Lean(place)` (the same, leaning and bending
+  the knees to get further), `Step([ahead, left, turned left])` and `Kneel(place)`. Places are ahead, left and up from
+  the trunk's origin in metres. Without hands, only `speeds` and `head` count.
+- `brain.hands()` is `Some(&Hands)` for a robot with hands: `arm_joints(&circuit)` and `gripper_joints(&circuit)`
+  (each joint's angle, speed and temperature, left first; `arm_drives` and `gripper_drives()` are their names),
+  `arm_start_rad`, `arm_ends_rad`, `widths_m(side)` (the least and most a gripper can be told), `width_m(side, angle)`
+  (between the pads at a jaw's angle) and `places(world, robot)`: where each gripper is in the world, which is the
+  simulator's truth.
+- What is hot or broken, the engine tells: `Circuit::health` has every part and link with its temperature and damage;
+  see its README.
 - `Ninja::course(seed, level, stations)` gives a course and the side of an arena that holds it; `spawn`, `start_pose`,
   `along_aside`, `length_m`, and `LANE_M`, its width. A seed gives other courses than `WorldConfig.ninja` does.
 

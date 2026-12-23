@@ -79,6 +79,15 @@ pub struct HandJoint {
     pub(super) start: f32,
 }
 
+impl HandJoint {
+    /// Between the pads, for the lowest and the highest that it can be told.
+    pub fn widths_m(&self) -> (f32, f32) {
+        // Not quite open, where it would push against its stop.
+        let widest = self.width.width_m(self.ends.1 - 0.03);
+        (self.width.width_m(self.ends.0) - SQUEEZE_M, widest)
+    }
+}
+
 /// Left arms held out, to start a search for a way of reaching from: shoulder pitch, roll, yaw, elbow pitch and
 /// roll. Mirrored for the right.
 const STARTS: [[f32; 5]; 3] = [
@@ -115,9 +124,7 @@ impl Walker {
         let told = &io.operator[Self::ACTIONS..];
         let lying = matches!(self.mode, Mode::Fallen | Mode::GettingUp);
         for (i, hand) in self.hands.iter_mut().enumerate() {
-            // Not quite open, where it would push against its stop.
-            let widest = hand.width.width_m(hand.ends.1 - 0.03);
-            let narrowest = hand.width.width_m(hand.ends.0) - SQUEEZE_M;
+            let (narrowest, widest) = hand.widths_m();
             let share = (told[i].clamp(-1.0, 1.0) + 1.0) / 2.0;
             let width = narrowest + share * (widest - narrowest);
             // On the floor the jaws are shut, tips together without pressing, as getting up was practised.

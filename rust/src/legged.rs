@@ -9,8 +9,11 @@ use bevy::prelude::*;
 use engine::prelude::*;
 use framework::prelude::*;
 
+use crate::machine::Kind;
 use crate::network::Network;
-use crate::walker::{self, Choice, DEPTH_PX, FULL, LEGS_FULL, Mode, NINJA_FULL, Shared, Walker};
+use crate::walker::{
+    self, Choice, DEPTH_PX, FULL, HandJoint, LEGS_FULL, Mode, NINJA_FULL, Shared, Walker,
+};
 
 const DEPTH_HZ: f32 = 15.0;
 
@@ -54,10 +57,42 @@ impl Legged {
         Ok(Self { build, walker })
     }
 
+    /// The same with what the design's `hands` adds, as `hands=True` does in Python: grippers and knee pads. Its
+    /// arms may give their peak torque while [`Orders::arms_rad`] holds them.
+    pub fn with_hands(file: &Path, bodies: &Path) -> Result<Self, String> {
+        let wrong = |e: String| format!("{}: {e}", file.display());
+        let text = std::fs::read_to_string(file).map_err(|e| wrong(e.to_string()))?;
+        let design = JointedDesign::from_ron(&text).map_err(|e| wrong(e.to_string()))?;
+        let hands = Kind::of(&text).map_err(wrong)?.hands;
+        let hands = hands.ok_or_else(|| wrong("this robot has no `hands`".into()))?;
+        let extras = file.with_extension("");
+        let catalog = parts::catalog();
+        let (build, mut walker) =
+            walker::load(&design, bodies, &catalog, &extras, Some(&hands), None)?;
+        walker.with_arms_at_peak();
+        Ok(Self { build, walker })
+    }
+
     /// Stands it at `at`, with a [`Brain`]. Its depth camera works without a window or graphics card.
     pub fn spawn(&self, commands: &mut Commands, at: Transform) -> Entity {
         let (walker, shared) = self.walker.launch();
+        let hands = walker.action_at().map(|at| {
+            let (mut drives, mut starts, mut ends) = (Vec::new(), Vec::new(), Vec::new());
+            for (drive, start, end) in walker.arm_joints() {
+                drives.push(drive.to_string());
+                starts.push(start);
+                ends.push(end);
+            }
+            Arc::new(Hands {
+                at: at.map(|(_, at)| at),
+                arm_drives: drives,
+                arm_start_rad: starts,
+                arm_ends_rad: ends,
+                grippers: walker.hands.clone(),
+            })
+        });
         let brain = Brain {
+            hands,
             shared,
             size: walker.climber_size(),
             stairs: walker.stairs().cloned().map(Arc::new),
@@ -84,9 +119,106 @@ impl Legged {
     }
 }
 
+/// What a robot is told at once. The default stands for walking on the spot with the grippers shut. Without hands,
+/// only `speeds` and `head` count.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Orders {
+    /// Ahead (m/s), turning right (rad/s) and to the right (m/s).
+    pub speeds: [f32; 3],
+    /// The head to the right and up, from where it rests to its ends at 1, unless `look_m` is set.
+    pub head: [f32; 2],
+    /// Between the pads of each gripper, left first. Below 0 presses.
+    pub grippers_m: [f32; 2],
+    /// An angle for each joint of the arms, left arm first, as [`Hands::arm_drives`] has them. They turn there at
+    /// 2 rad/s. `None` leaves the arms to the network that walks.
+    pub arms_rad: Option<Vec<f32>>,
+    pub pose: Pose,
+    /// Keeps the camera on a place: ahead, left and up from the trunk's origin (m), as it stands when first told.
+    pub look_m: Option<[f32; 3]>,
+}
+
+/// What the legs do. Places are ahead, left and up from the trunk's origin (m).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Pose {
+    #[default]
+    Walk,
+    /// Stands still, balanced, once it is upright and calm: [`Mode::Standing`].
+    Still,
+    /// Standing still, brings the hand of that side to a place.
+    Reach([f32; 3]),
+    /// The same, and leans and bends its knees to get further.
+    Lean([f32; 3]),
+    /// Standing still, takes one step: ahead and left (m), and turned left (rad).
+    Step([f32; 3]),
+    /// Down on its knees with a hand at a place: [`Mode::Kneeling`].
+    Kneel([f32; 3]),
+}
+
+/// The arms and grippers of a robot from [`Legged::with_hands`].
+pub struct Hands {
+    /// Where the grippers, arms, kneeling, standing and looking begin in what the operator says.
+    at: [usize; 5],
+    /// The drives of the arms' joints, left arm first.
+    pub arm_drives: Vec<String>,
+    /// Where walking holds those joints, and their ends.
+    pub arm_start_rad: Vec<f32>,
+    pub arm_ends_rad: Vec<(f32, f32)>,
+    grippers: Vec<HandJoint>,
+}
+
+impl Hands {
+    /// The drives of the grippers, left first.
+    pub fn gripper_drives(&self) -> Vec<&str> {
+        self.grippers.iter().map(|g| g.drive.as_str()).collect()
+    }
+
+    /// What the arms' joints measure, left arm first: angle, speed and temperature.
+    pub fn arm_joints(&self, circuit: &Circuit) -> Option<Vec<JointReading>> {
+        let drives = self.arm_drives.iter();
+        drives.map(|d| reading(circuit, d)).collect()
+    }
+
+    /// The same of the grippers' jaws.
+    pub fn gripper_joints(&self, circuit: &Circuit) -> Option<Vec<JointReading>> {
+        let drives = self.grippers.iter();
+        drives.map(|g| reading(circuit, &g.drive)).collect()
+    }
+
+    /// The least and most that gripper `side` (0 the left) can be told to be apart.
+    pub fn widths_m(&self, side: usize) -> (f32, f32) {
+        self.grippers[side].widths_m()
+    }
+
+    /// How far apart the pads of gripper `side` are with its joint at `angle_rad`.
+    pub fn width_m(&self, side: usize, angle_rad: f32) -> f32 {
+        self.grippers[side].width.width_m(angle_rad)
+    }
+
+    /// Where the middle between the pads of each gripper is in the world, left first. This is the simulator's
+    /// truth: a real robot works it out from its joints.
+    pub fn places(&self, world: &World, robot: Entity) -> Option<Vec<Vec3>> {
+        let bodies = &world.get::<TreeBodies>(robot)?.0;
+        let at = |(link, at): &(String, Vec3)| {
+            Some(
+                world
+                    .get::<Transform>(*bodies.get(link)?)?
+                    .transform_point(*at),
+            )
+        };
+        let middle = |g: &HandJoint| Some((at(&g.pads[0])? + at(&g.pads[1])?) / 2.0);
+        self.grippers.iter().map(middle).collect()
+    }
+}
+
+fn reading(circuit: &Circuit, drive: &str) -> Option<JointReading> {
+    let (part, _) = circuit.netlist.part(drive)?;
+    circuit.state.joints.get(&part).copied()
+}
+
 /// On a robot that [`Legged::spawn`] made: chooses its network, and tells what it is doing.
 #[derive(Component)]
 pub struct Brain {
+    hands: Option<Arc<Hands>>,
     shared: Arc<Shared>,
     size: (usize, usize),
     stairs: Option<Arc<Network>>,
@@ -129,6 +261,53 @@ impl Brain {
         MODES[self.shared.mode.load(Ordering::Relaxed) as usize]
     }
 
+    /// `None` for a robot without hands.
+    pub fn hands(&self) -> Option<&Hands> {
+        self.hands.as_deref()
+    }
+
+    /// For [`Circuit::send_command`]: everything in `orders`, its speeds as in [`Brain::command`].
+    pub fn orders(&self, legs: &Legs, orders: &Orders) -> PolicyCommand {
+        let mut command = Self::command(legs, orders.speeds);
+        for (out, aim) in command[4..6].iter_mut().zip(orders.head) {
+            *out = aim.clamp(-1.0, 1.0);
+        }
+        let Some(hands) = &self.hands else {
+            return command;
+        };
+        let [grippers, arms, kneel, stand, look] = hands.at;
+        // What the operator says goes from -1 at the low end to 1 at the high one.
+        let share = |value: f32, (low, high): (f32, f32)| {
+            (2.0 * (value - low) / (high - low) - 1.0).clamp(-1.0, 1.0)
+        };
+        for (side, width) in orders.grippers_m.iter().enumerate() {
+            command[grippers + side] = share(*width, hands.widths_m(side));
+        }
+        if let Some(angles) = &orders.arms_rad {
+            command[arms] = 1.0;
+            for (i, (angle, ends)) in angles.iter().zip(&hands.arm_ends_rad).enumerate() {
+                command[arms + 1 + i] = share(*angle, *ends);
+            }
+        }
+        let (down, still, step, place) = match orders.pose {
+            Pose::Walk => (0.0, 0.0, 0.0, [0.0; 3]),
+            Pose::Still => (0.0, 0.4, 0.0, [0.0; 3]),
+            Pose::Reach(place) => (0.0, 0.6, 0.0, place),
+            Pose::Lean(place) => (0.0, 1.0, 0.0, place),
+            Pose::Step(by) => (0.0, 0.4, 1.0, by),
+            Pose::Kneel(place) => (1.0, 0.0, 0.0, place),
+        };
+        command[kneel] = down;
+        command[kneel + 1..kneel + 4].copy_from_slice(&place);
+        command[stand] = still;
+        command[stand + 1] = step;
+        if let Some(place) = orders.look_m {
+            command[look] = 1.0;
+            command[look + 1..look + 4].copy_from_slice(&place);
+        }
+        command
+    }
+
     /// For [`Circuit::send_command`]: speed ahead (m/s), turning right (rad/s) and speed to the right (m/s), each
     /// kept within what `legs` can.
     pub fn command(legs: &Legs, speeds: [f32; 3]) -> PolicyCommand {
@@ -142,5 +321,66 @@ impl Brain {
             command[i] = (speeds[i] / full[i]).clamp(-1.0, 1.0);
         }
         command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs the humanoid in `$ROBOTS_BODIES`: `python -m robots_gym.get humanoid`.
+    #[test]
+    fn it_does_what_its_hands_are_told() {
+        let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+            return eprintln!("skipped: no $ROBOTS_BODIES");
+        };
+        let humanoid = Legged::with_hands(&robots().join("humanoid.ron"), bodies.as_ref()).unwrap();
+        let mut app = headless_app(1);
+        app.finish();
+        app.cleanup();
+        let floor = ArenaConfig {
+            obstacle_count: 0,
+            ..default()
+        }
+        .with_materials(&parts::catalog(), "concrete", "plywood")
+        .unwrap();
+        let world = app.world_mut();
+        let mut commands = world.commands();
+        ArenaLayout::generate(0, &floor)
+            .unwrap()
+            .spawn(&mut commands, &floor);
+        let robot = humanoid.spawn(&mut commands, Transform::IDENTITY);
+        world.flush();
+
+        let brain = world.get::<Brain>(robot).unwrap();
+        let hands = brain.hands().unwrap();
+        let mut arms = hands.arm_start_rad.clone();
+        // The left elbow, bent further.
+        arms[3] += 0.5;
+        let orders = Orders {
+            grippers_m: [0.05, 0.0],
+            arms_rad: Some(arms.clone()),
+            pose: Pose::Still,
+            ..default()
+        };
+        let command = brain.orders(&Legs::Walk, &orders);
+        for _ in 0..5 * TIMESTEP_HZ as usize {
+            let mut circuit = app.world_mut().get_mut::<Circuit>(robot).unwrap();
+            circuit.send_command(command);
+            app.update();
+        }
+        let world = app.world();
+        let brain = world.get::<Brain>(robot).unwrap();
+        let hands = brain.hands().unwrap();
+        assert_eq!(brain.mode(), Mode::Standing);
+        let circuit = world.get::<Circuit>(robot).unwrap();
+        let elbow = hands.arm_joints(circuit).unwrap()[3].angle_rad;
+        assert!((elbow - arms[3]).abs() < 0.1, "{elbow}");
+        let jaw = hands.gripper_joints(circuit).unwrap()[0].angle_rad;
+        let width = hands.width_m(0, jaw);
+        assert!((width - 0.05).abs() < 0.005, "{width}");
+        let places = hands.places(world, robot).unwrap();
+        let trunk = world.get::<Transform>(robot).unwrap().translation;
+        assert!(places[0].distance(trunk) < 0.6 && places[0].x < places[1].x);
     }
 }

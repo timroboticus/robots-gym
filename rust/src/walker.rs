@@ -78,6 +78,8 @@ const STEP_FROM_M: f32 = 0.15;
 /// How upright (the trunk's up) and how still it must be before it stands still with the program.
 const SETTLED_UP: f32 = 0.97;
 const SETTLED_RAD_S: f32 = 0.3;
+/// And how long it must have walked: just put down, it is still but not yet on its feet, and falls.
+const SETTLED_S: f32 = 0.5;
 
 /// Below this, the trunk leans so far that walking is over.
 const FALLEN_UP: f32 = 0.6;
@@ -278,6 +280,13 @@ impl Walker {
         })
     }
 
+    /// Of each joint of the arms, left arm first, when it has hands: its drive, the angle that walking holds it
+    /// at, and its ends.
+    pub fn arm_joints(&self) -> impl Iterator<Item = (&str, f32, (f32, f32))> {
+        let joints = self.arm_joints.iter().map(|&j| &self.joints[j]);
+        joints.map(|j| (j.drive.as_str(), j.start, j.ends))
+    }
+
     pub fn macs(&self) -> f64 {
         let macs = |network: &Option<Network>| network.as_ref().map_or(0.0, Network::macs);
         let pilot = macs(&self.extras.pilot).max(macs(&self.extras.course));
@@ -445,6 +454,7 @@ impl Walker {
             Mode::Walking
                 if self.stance_wish[0] > 0.0
                     && self.stance.is_some()
+                    && here_s >= SETTLED_S
                     && body.up[2] > SETTLED_UP
                     && body.gyro.iter().all(|w| w.abs() < SETTLED_RAD_S) =>
             {
