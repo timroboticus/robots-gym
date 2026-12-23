@@ -36,5 +36,5 @@ mod walker;
 mod wheeled;
 
 pub use legged::{Brain, Legged, Legs, robots};
-pub use ninja::{Ninja, STATIONS as NINJA_STATIONS};
+pub use ninja::{LANE_M, Ninja, STATIONS as NINJA_STATIONS};
 pub use walker::Mode;

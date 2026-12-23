@@ -671,7 +671,7 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
 - `Circuit::send_command(Brain::command(&legs, [ahead m/s, turning right rad/s, to the right m/s]))` drives it.
   `Brain::mode()` is what it is doing.
 - `Ninja::course(seed, level, stations)` gives a course and the side of an arena that holds it; `spawn`, `start_pose`,
-  `along_aside`, `length_m`. A seed gives other courses than `WorldConfig.ninja` does.
+  `along_aside`, `length_m`, and `LANE_M`, its width. A seed gives other courses than `WorldConfig.ninja` does.
 
 [`examples/humanoid`](https://github.com/timroboticus/robots/tree/main/examples/humanoid) is a whole program.
 
