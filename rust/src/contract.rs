@@ -81,6 +81,63 @@ pub mod humanoid {
         0.333, -0.667, 0.0, 0.783, -0.331, -0.333, 0.667, 0.0, -0.783, 0.331,
     ];
 
+    /// A whole-body network moves every joint, the head's and the jaws' too, towards a thing and the place where it
+    /// should end. Beside its rows it sees this many moments, the newest first and then [`STAIRS_AGO_S`] apart: of
+    /// each the depth picture and, as large, the middle of the finer one, in which a parcel is more than two pixels.
+    pub const WHOLE_PICTURES: usize = 2;
+    pub const WHOLE_PICTURE: usize = 2 * DEPTH_PIXELS;
+    /// In its row beside four numbers for each joint: the thing, its place, the gyroscope and the way down.
+    pub const WHOLE_REST: usize = 12;
+    /// Its actions move what each joint is told: by this for an action of 1, and it sees no larger action than
+    /// that. So a network that answers nothing holds everything where it is.
+    pub const WHOLE_STEP_RAD: f32 = 0.1;
+    pub const WHOLE_MOST: f32 = 2.0;
+    /// A jaw may be told this far past its closed end, so that it presses.
+    pub const WHOLE_PRESS_RAD: f32 = 0.3;
+    /// It may bow to the floor: below this the trunk leans so far that it has fallen.
+    pub const WHOLE_FALLEN_UP: f32 = 0.3;
+
+    /// Numbers into a whole-body network of a robot with `joints` joints.
+    pub const fn whole_inputs(joints: usize) -> usize {
+        FRAMES * (WHOLE_REST + 4 * joints) + WHOLE_PICTURES * WHOLE_PICTURE
+    }
+
+    /// What a whole-body network remembers of a moment: where the thing is and where it should end, from the
+    /// trunk's origin, ahead and left as the trunk is turned but not as it is tilted, and how much higher (m). The
+    /// joints are the body's, the head's and the jaws', in that order: their angles and what they are `told`, both
+    /// from where they start, and the last action.
+    #[allow(clippy::too_many_arguments)]
+    pub fn whole_row(
+        thing: [f32; 3],
+        place: [f32; 3],
+        gyro: [f32; 3],
+        up: [f32; 3],
+        angles: &[f32],
+        speeds: &[f32],
+        told: &[f32],
+        last: &[f32],
+    ) -> Vec<f32> {
+        let mut row = thing.to_vec();
+        row.extend(place);
+        row.extend(gyro);
+        row.extend(up.map(|u| -u));
+        row.extend(angles);
+        row.extend(speeds.iter().map(|s| s * SPEED_SCALE));
+        row.extend(told);
+        row.extend(last.iter().map(|a| a.clamp(-WHOLE_MOST, WHOLE_MOST)));
+        row
+    }
+
+    /// The middle of the camera's finer picture, as large as the smaller one.
+    pub fn middle(picture: &[f32]) -> Vec<f32> {
+        let (width, height) = (DEPTH_PX.0 as usize, DEPTH_PX.1 as usize);
+        let rows = picture.as_chunks::<{ CAMERA_PX.0 as usize }>().0.iter();
+        let rows = rows.skip((CAMERA_PX.1 as usize - height) / 2).take(height);
+        let from = (CAMERA_PX.0 as usize - width) / 2;
+        rows.flat_map(|row| row[from..from + width].iter().copied())
+            .collect()
+    }
+
     /// What getting up, kneeling and stepping remember of a moment.
     pub fn still_row(
         up: [f32; 3],
@@ -175,6 +232,10 @@ pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         ("stairs_ago_s", h::STAIRS_AGO_S),
         ("arm_rad_s", h::ARM_RAD_S),
         ("squeeze_m", h::SQUEEZE_M),
+        ("whole_fallen_up", h::WHOLE_FALLEN_UP),
+        ("whole_step_rad", h::WHOLE_STEP_RAD),
+        ("whole_most", h::WHOLE_MOST),
+        ("whole_press_rad", h::WHOLE_PRESS_RAD),
     ] {
         humanoid.set_item(key, exact(value)?)?;
     }
@@ -189,6 +250,10 @@ pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         ("pilot_rest", h::PILOT_REST),
         ("course_seen", h::COURSE_SEEN),
         ("stairs_pictures", h::STAIRS_PICTURES),
+        ("whole_frames", h::FRAMES),
+        ("whole_pictures", h::WHOLE_PICTURES),
+        ("whole_picture", h::WHOLE_PICTURE),
+        ("whole_rest", h::WHOLE_REST),
     ] {
         humanoid.set_item(key, value)?;
     }
@@ -265,6 +330,16 @@ pub fn observation_row(network: &str, parts: Option<&Bound<'_, PyDict>>) -> PyRe
             &get("speeds")?,
             &get("last")?,
         ),
+        "whole" => humanoid::whole_row(
+            three("thing")?,
+            three("place")?,
+            three("gyro")?,
+            three("up")?,
+            &get("angles")?,
+            &get("speeds")?,
+            &get("told")?,
+            &get("last")?,
+        ),
         "duck" => duck::row(
             three("wish")?,
             three("gyro")?,
@@ -276,8 +351,46 @@ pub fn observation_row(network: &str, parts: Option<&Bound<'_, PyDict>>) -> PyRe
             two("rhythm")?,
         ),
         _ => {
-            let message = format!("no network `{network}`: still, walk or duck");
+            let message = format!("no network `{network}`: still, walk, whole or duck");
             return Err(PyValueError::new_err(message));
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::humanoid::*;
+
+    #[test]
+    fn a_whole_body_row_has_its_parts_in_order() {
+        let (angles, speeds, told, last) = ([0.1; 26], [2.0; 26], [0.3; 26], [9.0; 26]);
+        let row = whole_row(
+            [1.0, 2.0, 3.0],
+            [4.0, 5.0, 6.0],
+            [7.0; 3],
+            [0.0, 0.0, 1.0],
+            &angles,
+            &speeds,
+            &told,
+            &last,
+        );
+        assert_eq!(row.len(), WHOLE_REST + 4 * 26);
+        assert_eq!(row[..9], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 7.0, 7.0]);
+        assert_eq!(row[9..12], [0.0, 0.0, -1.0]);
+        assert_eq!((row[12], row[38], row[64]), (0.1, 2.0 * SPEED_SCALE, 0.3));
+        assert_eq!(row[90], WHOLE_MOST);
+        assert_eq!(whole_inputs(26), 2884);
+    }
+
+    #[test]
+    fn the_middle_of_the_finer_picture_is_as_large_as_the_smaller_one() {
+        let width = CAMERA_PX.0 as usize;
+        let picture: Vec<f32> = (0..width * CAMERA_PX.1 as usize)
+            .map(|i| i as f32)
+            .collect();
+        let middle = middle(&picture);
+        assert_eq!(middle.len(), DEPTH_PIXELS);
+        assert_eq!(middle[0], (18 * width + 32) as f32);
+        assert_eq!(middle[DEPTH_PIXELS - 1], (35 * width + 63) as f32);
+    }
 }

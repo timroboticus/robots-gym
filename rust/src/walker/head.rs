@@ -18,12 +18,12 @@ impl Walker {
     }
 
     /// Takes a new place to look at when the operator tells one, as it is from where it stands now.
-    pub(super) fn hold_gaze(&mut self, io: &ProgramIo) {
+    pub(super) fn hold_gaze(&mut self) {
         if self.hands.is_empty() {
             return;
         }
         let at = self.look_at();
-        let [on, ahead, left, up] = std::array::from_fn(|i| io.operator[at + i]);
+        let [on, ahead, left, up] = std::array::from_fn(|i| self.told[at + i]);
         if on <= 0.0 {
             self.gaze = None;
             return;

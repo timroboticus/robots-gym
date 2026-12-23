@@ -119,9 +119,10 @@ pub(super) fn arm_of(
 
 impl Walker {
     /// Grippers and, if told so while it is on its feet, the arms, no faster than [`ARM_RAD_S`].
-    pub(super) fn use_hands(&mut self, io: &ProgramIo, command: &mut PolicyCommand) {
+    pub(super) fn use_hands(&mut self, command: &mut PolicyCommand) {
         let first = self.joints.len() + self.head.len();
-        let told = &io.operator[Self::ACTIONS..];
+        let told = self.told;
+        let told = &told[Self::ACTIONS..];
         let lying = matches!(self.mode, Mode::Fallen | Mode::GettingUp);
         for (i, hand) in self.hands.iter_mut().enumerate() {
             let (narrowest, widest) = hand.widths_m();

@@ -418,6 +418,19 @@ folder that is.
   does: `still` (getting up, kneeling, stepping: `up`, `gyro`, `angles` from the start, `speeds`, `last`), `walk`
   (`legs.bin` and climbing: `wish` ahead, left and turning left, then `gyro`, `up`, `angles`, `speeds`, `last`) or
   `duck` (as `walk`, then `switches` and `rhythm`).
+  `whole` is the row of a whole-body network, which moves every joint to bring a thing to a place: `thing` and `place`
+  (each ahead and left of the trunk's origin as the trunk is turned but not as it is tilted, and how much higher, m),
+  `gyro`, `up`, then of every joint, in the order of the body's, the head's and the jaws': `angles` from the start,
+  `speeds`, `told` (what the program tells it, from the start) and `last` (the last action). In `CONTRACT`: it
+  remembers `whole_frames` rows of `whole_rest` + 4 numbers per joint, then sees `whole_pictures` moments, the newest
+  first and `stairs_ago_s` apart, each `whole_picture` numbers: the depth picture of `depth_px` and as large the
+  middle of the one of `camera_px` (rows 18 to 35, columns 32 to 63), both as nearness (1 - m / 3, 0 where it sees
+  nothing). Its actions move what each joint is told: within `whole_most`, by `whole_step_rad` for 1, a jaw no
+  faster than its servo turns (3 rad/s, so 0.12 rad a decision); what a joint is told stays within its ends, a jaw's
+  up to `whole_press_rad` past its closed end, so that it presses. It begins at the angles that the joints have when
+  the network takes over. Below `whole_fallen_up` of the trunk's up it has fallen. With the humanoid's 26 joints
+  that is 5 x 116 + 2 x 1152 = 2884 inputs and 26 outputs. Only Rust programs can choose one so far (`Legs::Whole`,
+  below).
 - `SimConfig.action_at`: of the humanoid with hands, where each part of its action begins, as a dict: `hands`, `arms`
   (whether they do as told, then their angles), `kneel`, `stand` and `look`. `None` for other robots.
 - Every robot's file has `roles` (framework's `roles`, ADR 0035): its legs with their feet and knees, its arms with
@@ -676,6 +689,22 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
   where it sees steps), `Walk`, `Stairs`, `Agility` or `File(path)`, a student's `policy.bin` from the training module.
   Fallen, it gets up with its own network and then goes on with the chosen one. The time that its computer needs is
   always that of the built-in networks.
+- `Legs::Whole(path)` is a whole-body network (`whole` under `SimConfig.observation_row` above), for a robot with
+  hands: it alone moves every joint, the head's and the jaws' too, at peak torque; a file of another size is refused
+  with the sizes it needs. It is told
+  `Orders { goal: Some(Goal { thing_m, place_m }), .. }`: where a thing is and where it should end, ahead, left and
+  up from the trunk's origin, level, as the robot stands then (`Goal::from_trunk(&trunk, place)` makes that from the
+  simulator's truth); nothing else in `Orders` counts. Told once, the robot reckons both from then on: it turns as
+  its gyroscope says, and moves over the lower of its feet, whose place it knows from its joints. Told other
+  numbers, it takes those. After a walk of 4 m with turns that reckoning was 8 to 23 cm off (`it_reckons_where_it_is`
+  in `rust/src/legged.rs` prints it), so tell it again near the thing. `brain.goal()` is what it believes now, as its
+  network sees it, and `brain.reckoned()` where it believes its trunk is. Its camera has to take the finer picture:
+  `circuit.set_depth_format(legs.depth_format())` when you choose it. Until the first such picture has come it holds
+  its joints where they are. A network that answers nothing holds them there, and the robot topples backwards
+  after about a second: standing needs a network that balances. It has fallen when its trunk's up is below 0.3, not 0.6: it may bow to the floor.
+  `brain.keep_ticks(true)` keeps every decision for `brain.ticks()`: `Tick { time_s, inputs, actions, targets }`,
+  the targets being what each joint is told after it.
+  `brain.whole_size()` is its numbers in and out.
 - `Circuit::send_command(Brain::command(&legs, [ahead m/s, turning right rad/s, to the right m/s]))` drives it.
   `Brain::mode()` is what it is doing.
 - `Legged::with_hands(file, bodies)` is the same robot with what its design's `hands` adds, as `hands=True` does in
@@ -690,7 +719,8 @@ robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/ro
 - `brain.hands()` is `Some(&Hands)` for a robot with hands: `arm_joints(&circuit)` and `gripper_joints(&circuit)`
   (each joint's angle, speed and temperature, left first; `arm_drives` and `gripper_drives()` are their names),
   `arm_start_rad`, `arm_ends_rad`, `widths_m(side)` (the least and most a gripper can be told), `width_m(side, angle)`
-  (between the pads at a jaw's angle) and `places(world, robot)`: where each gripper is in the world, which is the
+  (between the pads at a jaw's angle), `places(world, robot)`: where each gripper is in the world, and
+  `touching(world, robot, thing)`: whether the links of its fixed and of its moving pad touch a thing; both are the
   simulator's truth.
 - What is hot or broken, the engine tells: `Circuit::health` has every part and link with its temperature and damage;
   see its README.

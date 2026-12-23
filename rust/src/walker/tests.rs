@@ -233,3 +233,90 @@ fn a_mug_stands_out_from_the_floor() {
     assert!(tall.iter().filter(|t| t.abs() > 0.05).count() <= 4);
     assert_eq!(smaller(&picture).len(), DEPTH_PIXELS);
 }
+
+/// A network of one layer without weights, but for `weights`: (output, input, weight).
+pub(crate) fn fixed_network(
+    inputs: usize,
+    biases: &[f32],
+    weights: &[(usize, usize, f32)],
+) -> Vec<u8> {
+    let mut all = vec![0.0f32; biases.len() * inputs];
+    for (output, input, weight) in weights {
+        all[output * inputs + input] = *weight;
+    }
+    let sizes = [1, biases.len() as u32, inputs as u32];
+    let mut bytes: Vec<u8> = sizes.iter().flat_map(|n| n.to_le_bytes()).collect();
+    bytes.extend(all.iter().chain(biases).flat_map(|v| v.to_le_bytes()));
+    bytes
+}
+
+#[test]
+fn a_whole_body_network_moves_every_joint() {
+    let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+        return eprintln!("skipped: no $ROBOTS_BODIES");
+    };
+    let file = settings(true).robot;
+    let text = std::fs::read_to_string(&file).unwrap();
+    let design = JointedDesign::from_ron(&text).unwrap();
+    let hands = crate::machine::Kind::of(&text).unwrap().hands.unwrap();
+    let (catalog, extras) = (parts::catalog(), file.with_extension(""));
+    let (_, mut walker) = load(
+        &design,
+        bodies.as_ref(),
+        &catalog,
+        &extras,
+        Some(&hands),
+        None,
+    )
+    .unwrap();
+    let (inputs, outputs) = walker.whole_size();
+    assert_eq!((inputs, outputs), (2884, 26));
+
+    // Far past what an action may be, an ordinary one, and for the first joint where the thing is ahead.
+    let mut biases: Vec<f32> = (0..outputs).map(|i| [20.0, -1.0, 0.5][i % 3]).collect();
+    biases[0] = 0.0;
+    let row = WHOLE_REST + 4 * outputs;
+    let newest = (FRAMES - 1) * row;
+    let bytes = fixed_network(inputs, &biases, &[(0, newest, 2.0)]);
+    assert!(Network::load(&bytes, inputs - 1, outputs).is_err());
+    walker.choice = Choice::Whole(Arc::new(Network::load(&bytes, inputs, outputs).unwrap()));
+    walker.goal_now = [0.4, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let picture = (0.0, vec![0.0; DEPTH_PIXELS + 2], vec![0.0; DEPTH_PIXELS]);
+    walker.pictures.push_back(picture);
+    // Every joint is where it starts.
+    let body = Body {
+        gyro: [0.0; 3],
+        up: [0.0, 0.0, 1.0],
+        angles: vec![0.0; walker.joints.len()],
+        speeds: vec![0.0; walker.joints.len()],
+        head: [0, 1].map(|i| walker.head[i].start),
+        head_speeds: [0.0; 2],
+        jaws: vec![[0.0; 2]; 2],
+    };
+    biases[0] = 0.8;
+    // Its actions move what the joints are told, twice as far in two decisions.
+    for decisions in [1.0, 2.0] {
+        walker.whole(0.0, &body);
+        let command = walker.whole_command();
+        let joints = walker.joints.iter().chain(&walker.head);
+        for (i, joint) in joints.enumerate() {
+            let step = WHOLE_STEP_RAD * biases[i].clamp(-WHOLE_MOST, WHOLE_MOST);
+            let wanted = (joint.start + decisions * step).clamp(joint.ends.0, joint.ends.1);
+            assert!((command[i] - wanted).abs() < 1e-5, "{i}: {}", command[i]);
+        }
+        // A jaw goes no faster than its servo turns, and a little past its closed end.
+        for (i, hand) in walker.hands.iter().enumerate() {
+            let most = hand.speed_rad_s / RATE_HZ;
+            let step = (WHOLE_STEP_RAD * biases[24 + i].min(WHOLE_MOST)).clamp(-most, most);
+            let wanted = hand.start + decisions * step;
+            let wanted = wanted.clamp(hand.ends.0 - WHOLE_PRESS_RAD, hand.ends.1);
+            assert!(
+                (command[24 + i] - wanted).abs() < 1e-5,
+                "{i}: {}",
+                command[24 + i]
+            );
+        }
+    }
+    let command = walker.whole_command();
+    assert_eq!(command[PEAK_CHANNEL], 1.0);
+}

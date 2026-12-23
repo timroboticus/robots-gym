@@ -182,6 +182,21 @@ pub fn load(
     } else {
         None
     };
+    let reckoner = (!hands.is_empty())
+        .then(|| {
+            let names: Vec<String> = design.joints[..first]
+                .iter()
+                .map(|j| j.name.clone())
+                .collect();
+            let skeleton = Skeleton::new(&plain_body, &design.additions, &names);
+            let feet: Vec<usize> = roles
+                .legs
+                .iter()
+                .filter_map(|leg| skeleton.link(&leg.foot))
+                .collect();
+            Some(Reckoner::new(skeleton, feet.try_into().ok()?))
+        })
+        .flatten();
     let soles = roles
         .legs
         .iter()
@@ -190,6 +205,7 @@ pub fn load(
             Some((link.name.clone(), link.shapes.first()?.position_m))
         })
         .collect();
+    let every = count + head.len() + hands.len();
     let walker = Walker {
         arms,
         soles,
@@ -257,6 +273,12 @@ pub fn load(
         imu,
         camera,
         last_action: vec![0.0; count],
+        told: PolicyCommand::default(),
+        whole_last: vec![0.0; every],
+        whole_told: Vec::new(),
+        goal: None,
+        goal_now: [0.0; 6],
+        reckoner,
         mode: Mode::Walking,
         since_s: 0.0,
         calm_s: None,

@@ -12,7 +12,8 @@ use framework::prelude::*;
 use crate::machine::Kind;
 use crate::network::Network;
 use crate::walker::{
-    self, Choice, DEPTH_PX, FULL, HandJoint, LEGS_FULL, Mode, NINJA_FULL, Shared, Walker,
+    self, CAMERA_PX, Choice, DEPTH_PX, FULL, HandJoint, LEGS_FULL, Mode, NINJA_FULL, Shared, Tick,
+    Walker,
 };
 
 const DEPTH_HZ: f32 = 15.0;
@@ -36,6 +37,43 @@ pub enum Legs {
     Agility,
     /// A `policy.bin` that `agility.py` or `stairs.py` in the training module made, read again each time.
     File(PathBuf),
+    /// A `policy.bin` that moves every joint, the head's and the jaws' too, to bring a thing to a place
+    /// ([`Orders::goal`]), read again each time. Its camera has to take the finer picture: [`Legs::depth_format`].
+    Whole(PathBuf),
+}
+
+impl Legs {
+    /// What the robot's depth camera has to deliver for this network, for [`Circuit::set_depth_format`]. The finer
+    /// picture, which only a whole-body network needs, takes longer to make.
+    pub fn depth_format(&self) -> DepthFormat {
+        let (width, height) = match self {
+            Legs::Whole(_) => CAMERA_PX,
+            _ => DEPTH_PX,
+        };
+        DepthFormat {
+            width,
+            height,
+            rate_hz: DEPTH_HZ,
+        }
+    }
+}
+
+/// What a whole-body network is to do: where a thing is and where it should end, each ahead, left and up from the
+/// trunk's origin (m), level, as the robot stands when it is told. From then on the robot reckons both by its
+/// legs and its gyroscope, until it is told other numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Goal {
+    pub thing_m: [f32; 3],
+    pub place_m: [f32; 3],
+}
+
+impl Goal {
+    /// A place in the world as a robot with its trunk at `trunk` is told it. This is the simulator's truth.
+    pub fn from_trunk(trunk: &Transform, place: Vec3) -> [f32; 3] {
+        let ahead = (trunk.rotation * Vec3::NEG_Z).with_y(0.0).normalize();
+        let off = place - trunk.translation;
+        [off.dot(ahead), off.dot(Vec3::Y.cross(ahead)), off.y]
+    }
 }
 
 /// A robot on two legs as built, with its networks.
@@ -95,6 +133,8 @@ impl Legged {
             hands,
             shared,
             size: walker.climber_size(),
+            whole: walker.whole_size(),
+            joints: walker.whole_joints(),
             stairs: walker.stairs().cloned().map(Arc::new),
             agility: walker.agility().cloned().map(Arc::new),
         };
@@ -109,18 +149,14 @@ impl Legged {
                 circuit.set_workload(Workload::macs(macs));
                 circuit.warm_up(walker::RATE_HZ, ambient);
                 circuit.set_filming(false);
-                circuit.set_depth_format(DepthFormat {
-                    width: DEPTH_PX.0,
-                    height: DEPTH_PX.1,
-                    rate_hz: DEPTH_HZ,
-                });
+                circuit.set_depth_format(Legs::Own.depth_format());
             });
         robot
     }
 }
 
 /// What a robot is told at once. The default stands for walking on the spot with the grippers shut. Without hands,
-/// only `speeds` and `head` count.
+/// only `speeds` and `head` count; with a whole-body network, only `goal`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Orders {
     /// Ahead (m/s), turning right (rad/s) and to the right (m/s).
@@ -135,6 +171,8 @@ pub struct Orders {
     pub pose: Pose,
     /// Keeps the camera on a place: ahead, left and up from the trunk's origin (m), as it stands when first told.
     pub look_m: Option<[f32; 3]>,
+    /// For a whole-body network. `None` leaves it with what it was last told.
+    pub goal: Option<Goal>,
 }
 
 /// What the legs do. Places are ahead, left and up from the trunk's origin (m).
@@ -194,6 +232,24 @@ impl Hands {
         self.grippers[side].width.width_m(angle_rad)
     }
 
+    /// Whether the links of the fixed and of the moving pad of each gripper, left first, touch `thing` now. This
+    /// is the simulator's truth.
+    pub fn touching(&self, world: &World, robot: Entity, thing: Entity) -> Option<Vec<[bool; 2]>> {
+        let bodies = &world.get::<TreeBodies>(robot)?.0;
+        let touched = world.get_resource::<Physics>()?.bodies_touching(robot);
+        let touches = |(link, _): &(String, Vec3)| {
+            bodies
+                .get(link)
+                .is_some_and(|link| touched.contains(&(*link, thing)))
+        };
+        let grippers = self.grippers.iter();
+        Some(
+            grippers
+                .map(|g| [touches(&g.pads[0]), touches(&g.pads[1])])
+                .collect(),
+        )
+    }
+
     /// Where the middle between the pads of each gripper is in the world, left first. This is the simulator's
     /// truth: a real robot works it out from its joints.
     pub fn places(&self, world: &World, robot: Entity) -> Option<Vec<Vec3>> {
@@ -221,6 +277,8 @@ pub struct Brain {
     hands: Option<Arc<Hands>>,
     shared: Arc<Shared>,
     size: (usize, usize),
+    whole: (usize, usize),
+    joints: Vec<(String, f32, (f32, f32))>,
     stairs: Option<Arc<Network>>,
     agility: Option<Arc<Network>>,
 }
@@ -243,6 +301,17 @@ impl Brain {
                 let network = Network::load(&bytes, self.size.0, self.size.1).map_err(wrong)?;
                 Choice::Always(Arc::new(network), NINJA_FULL)
             }
+            Legs::Whole(file) => {
+                let (inputs, outputs) = self.whole;
+                let wrong = |e: String| {
+                    let needs =
+                        format!("a whole-body network has {inputs} inputs and {outputs} outputs");
+                    format!("{}: {e}; {needs}", file.display())
+                };
+                let bytes = std::fs::read(file).map_err(|e| wrong(e.to_string()))?;
+                let network = Network::load(&bytes, inputs, outputs).map_err(wrong)?;
+                Choice::Whole(Arc::new(network))
+            }
         };
         let choose = &self.shared.choose;
         *choose.lock().unwrap_or_else(PoisonError::into_inner) = Some(choice);
@@ -250,13 +319,14 @@ impl Brain {
     }
 
     pub fn mode(&self) -> Mode {
-        const MODES: [Mode; 6] = [
+        const MODES: [Mode; 7] = [
             Mode::Walking,
             Mode::Fallen,
             Mode::GettingUp,
             Mode::Climbing,
             Mode::Kneeling,
             Mode::Standing,
+            Mode::Whole,
         ];
         MODES[self.shared.mode.load(Ordering::Relaxed) as usize]
     }
@@ -266,8 +336,62 @@ impl Brain {
         self.hands.as_deref()
     }
 
+    /// Numbers in and out of a whole-body network for this robot.
+    pub fn whole_size(&self) -> (usize, usize) {
+        self.whole
+    }
+
+    /// Of each joint in a whole-body network's order, the body's, the head's and then the jaws': its drive, the
+    /// angle that actions count from, and its ends.
+    pub fn whole_joints(&self) -> &[(String, f32, (f32, f32))] {
+        &self.joints
+    }
+
+    /// Where the robot believes the thing and its place are now, as a whole-body network's row has them: ahead,
+    /// left and up from the trunk's origin, as the trunk is turned and tilted (m). `None` before it is told any.
+    pub fn goal(&self) -> Option<[[f32; 3]; 2]> {
+        let goal = &self.shared.goal;
+        let at = |i: usize| f32::from_bits(goal[i].load(Ordering::Relaxed));
+        let goal = [0, 3].map(|from| std::array::from_fn(|i| at(from + i)));
+        goal[0][0].is_finite().then_some(goal)
+    }
+
+    /// Where a robot with hands believes its trunk is from where it began. First by its legs, as it reckons a
+    /// whole-body network's goal: ahead, left and up (m), and turned left (rad). Then by the speeds that it asked
+    /// of its legs, as it keeps its eyes on a place: ahead, left, and turned left; a whole-body network asks none.
+    pub fn reckoned(&self) -> Option<([f32; 4], [f32; 3])> {
+        let reckoned = &self.shared.reckoned;
+        let at = |i: usize| f32::from_bits(reckoned[i].load(Ordering::Relaxed));
+        let by_legs: [f32; 4] = std::array::from_fn(at);
+        by_legs[0]
+            .is_finite()
+            .then(|| (by_legs, std::array::from_fn(|i| at(4 + i))))
+    }
+
+    /// From now on keeps every decision of a whole-body network for [`Brain::ticks`], or stops that.
+    pub fn keep_ticks(&self, on: bool) {
+        let ticks = &self.shared.ticks;
+        *ticks.lock().unwrap_or_else(PoisonError::into_inner) = on.then(Vec::new);
+    }
+
+    /// The decisions kept since they were last taken.
+    pub fn ticks(&self) -> Vec<Tick> {
+        let ticks = &self.shared.ticks;
+        let mut ticks = ticks.lock().unwrap_or_else(PoisonError::into_inner);
+        ticks.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
     /// For [`Circuit::send_command`]: everything in `orders`, its speeds as in [`Brain::command`].
     pub fn orders(&self, legs: &Legs, orders: &Orders) -> PolicyCommand {
+        if matches!(legs, Legs::Whole(_)) {
+            let mut command = PolicyCommand::default();
+            if let Some(goal) = orders.goal {
+                command[0] = 1.0;
+                command[1..4].copy_from_slice(&goal.thing_m);
+                command[4..7].copy_from_slice(&goal.place_m);
+            }
+            return command;
+        }
         let mut command = Self::command(legs, orders.speeds);
         for (out, aim) in command[4..6].iter_mut().zip(orders.head) {
             *out = aim.clamp(-1.0, 1.0);
@@ -314,7 +438,7 @@ impl Brain {
         let full = match legs {
             Legs::Own | Legs::Walk => LEGS_FULL,
             Legs::Stairs => FULL,
-            Legs::Agility | Legs::File(_) => NINJA_FULL,
+            Legs::Agility | Legs::File(_) | Legs::Whole(_) => NINJA_FULL,
         };
         let mut command = PolicyCommand::default();
         for i in 0..3 {
@@ -398,6 +522,190 @@ mod tests {
             let world = app.world();
             assert_eq!(world.get::<Brain>(robot).unwrap().mode(), Mode::Standing);
             assert!(world.get::<Transform>(robot).unwrap().up().y > 0.95);
+        }
+    }
+
+    /// Needs the humanoid in `$ROBOTS_BODIES`.
+    #[test]
+    fn a_whole_body_network_is_chosen_from_a_file() {
+        let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+            return eprintln!("skipped: no $ROBOTS_BODIES");
+        };
+        let humanoid = Legged::with_hands(&robots().join("humanoid.ron"), bodies.as_ref()).unwrap();
+        let mut app = headless_app(1);
+        app.finish();
+        app.cleanup();
+        let floor = ArenaConfig {
+            obstacle_count: 0,
+            ..default()
+        }
+        .with_materials(&parts::catalog(), "concrete", "plywood")
+        .unwrap();
+        let world = app.world_mut();
+        let mut commands = world.commands();
+        ArenaLayout::generate(0, &floor)
+            .unwrap()
+            .spawn(&mut commands, &floor);
+        let robot = humanoid.spawn(&mut commands, Transform::IDENTITY);
+        world.flush();
+
+        let brain = world.get::<Brain>(robot).unwrap();
+        let (inputs, outputs) = brain.whole_size();
+        let folder = std::env::temp_dir().join(format!("whole-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("whole.bin");
+        // Too small.
+        let bytes = crate::walker::tests::fixed_network(inputs - 1, &vec![0.0; outputs], &[]);
+        std::fs::write(&file, bytes).unwrap();
+        let wrong = brain.choose(&Legs::Whole(file.clone())).unwrap_err();
+        assert!(wrong.contains("2884 inputs and 26 outputs"), "{wrong}");
+        let bytes = crate::walker::tests::fixed_network(inputs, &vec![0.0; outputs], &[]);
+        std::fs::write(&file, bytes).unwrap();
+        let legs = Legs::Whole(file);
+        brain.choose(&legs).unwrap();
+        brain.keep_ticks(true);
+        let goal = Goal {
+            thing_m: [0.5, 0.1, -0.2],
+            place_m: [2.0, -0.3, 0.0],
+        };
+        let orders = Orders {
+            goal: Some(goal),
+            ..default()
+        };
+        let command = brain.orders(&legs, &orders);
+        let mut circuit = world.get_mut::<Circuit>(robot).unwrap();
+        circuit.set_depth_format(legs.depth_format());
+        // It answers nothing, so every joint is held where it is. Like that it stands for a second, then topples
+        // backwards.
+        app.update();
+        let began = app.world().get::<Transform>(robot).unwrap().translation;
+        for _ in 0..TIMESTEP_HZ as usize / 2 {
+            let mut circuit = app.world_mut().get_mut::<Circuit>(robot).unwrap();
+            circuit.send_command(command);
+            app.update();
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+        let world = app.world();
+        let brain = world.get::<Brain>(robot).unwrap();
+        assert_eq!(brain.mode(), Mode::Whole);
+        assert!(world.get::<Transform>(robot).unwrap().up().y > 0.95);
+        let ticks = brain.ticks();
+        let last = ticks.last().unwrap();
+        assert_eq!((last.inputs.len(), last.actions.len()), (inputs, outputs));
+        // Where the thing is now from the trunk: it was told ahead along -Z.
+        let trunk = world.get::<Transform>(robot).unwrap();
+        let own = Goal::from_trunk(trunk, began + Vec3::new(-0.1, -0.2, -0.5));
+        let [reckoned, _] = brain.goal().unwrap();
+        let rows = inputs - crate::walker::WHOLE_PICTURES * crate::walker::WHOLE_PICTURE;
+        let newest = rows - rows / crate::walker::FRAMES;
+        for i in 0..3 {
+            assert!((reckoned[i] - own[i]).abs() < 0.03, "{reckoned:?} {own:?}");
+            assert!((last.inputs[newest + i] - own[i]).abs() < 0.03);
+        }
+    }
+
+    /// Prints how far its reckoning is off after a walk of 4 m with turns:
+    /// `cargo test --no-default-features reckons -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the humanoid's body, and only measures"]
+    fn it_reckons_where_it_is() {
+        let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+            return eprintln!("skipped: no $ROBOTS_BODIES");
+        };
+        let humanoid = Legged::with_hands(&robots().join("humanoid.ron"), bodies.as_ref()).unwrap();
+        // Ahead (m/s) and turning right (rad/s), for so many seconds: 4 m in all.
+        let ways: [&[(f32, f32, f32)]; 3] = [
+            &[(0.5, 0.0, 8.0)],
+            &[
+                (0.5, 0.0, 3.0),
+                (0.3, 0.8, 2.0),
+                (0.5, 0.0, 2.6),
+                (0.3, -0.8, 2.0),
+                (0.5, 0.0, 0.0),
+            ],
+            &[(0.4, 0.4, 4.0), (0.4, -0.5, 4.0), (0.3, 0.0, 2.7)],
+        ];
+        for legs in [Legs::Walk, Legs::Agility] {
+            for (seed, way) in ways.iter().enumerate() {
+                let mut app = headless_app(seed as u64);
+                app.finish();
+                app.cleanup();
+                let floor = ArenaConfig {
+                    size: 16.0,
+                    obstacle_count: 0,
+                    ..default()
+                }
+                .with_materials(&parts::catalog(), "concrete", "plywood")
+                .unwrap();
+                let world = app.world_mut();
+                let mut commands = world.commands();
+                ArenaLayout::generate(0, &floor)
+                    .unwrap()
+                    .spawn(&mut commands, &floor);
+                let robot = humanoid.spawn(&mut commands, Transform::IDENTITY);
+                world.flush();
+                world.get::<Brain>(robot).unwrap().choose(&legs).unwrap();
+                app.update();
+                let began = *app.world().get::<Transform>(robot).unwrap();
+                let mut walked = 0.0;
+                let mut before = began.translation;
+                // The last part again, standing, until it is still.
+                let stand = [(0.0, 0.0, 1.5)];
+                for (ahead, right, seconds) in way.iter().chain(&stand) {
+                    let orders = Orders {
+                        speeds: [*ahead, *right, 0.0],
+                        ..default()
+                    };
+                    for _ in 0..(seconds * TIMESTEP_HZ as f32) as usize {
+                        let world = app.world_mut();
+                        let command = world.get::<Brain>(robot).unwrap().orders(&legs, &orders);
+                        world
+                            .get_mut::<Circuit>(robot)
+                            .unwrap()
+                            .send_command(command);
+                        app.update();
+                        let at = app.world().get::<Transform>(robot).unwrap().translation;
+                        walked += at.distance(before);
+                        before = at;
+                    }
+                }
+                let world = app.world();
+                let trunk = world.get::<Transform>(robot).unwrap();
+                let brain = world.get::<Brain>(robot).unwrap();
+                let (by_legs, by_speeds) = brain.reckoned().unwrap();
+                let at = Goal::from_trunk(&began, trunk.translation);
+                let ahead =
+                    Goal::from_trunk(&began, trunk.translation + trunk.rotation * Vec3::NEG_Z);
+                let turned = (ahead[1] - at[1]).atan2(ahead[0] - at[0]);
+                // A thing 0.4 m ahead of where it ends, told when it began: how far off it now believes it.
+                let thing = Vec2::new(at[0], at[1]) + Vec2::from_angle(turned) * 0.4;
+                let off = |x: f32, y: f32, left_rad: f32| {
+                    let believed = Vec2::from_angle(-left_rad).rotate(thing - Vec2::new(x, y));
+                    believed.distance(Vec2::new(0.4, 0.0))
+                };
+                println!(
+                    "{legs:?} way {seed}: walked {walked:.2} m, fell {}, is at {:.3} {:.3} up {:.3} turned {turned:.3}",
+                    brain.mode() != Mode::Walking && brain.mode() != Mode::Climbing,
+                    at[0],
+                    at[1],
+                    trunk.translation.y,
+                );
+                println!(
+                    "  by legs   {:.3} {:.3} up {:.3} turned {:.3}: the thing is {:.3} m off",
+                    by_legs[0],
+                    by_legs[1],
+                    by_legs[2],
+                    by_legs[3],
+                    off(by_legs[0], by_legs[1], by_legs[3]),
+                );
+                println!(
+                    "  by speeds {:.3} {:.3} turned {:.3}: the thing is {:.3} m off",
+                    by_speeds[0],
+                    by_speeds[1],
+                    by_speeds[2],
+                    off(by_speeds[0], by_speeds[1], by_speeds[2]),
+                );
+            }
         }
     }
 }

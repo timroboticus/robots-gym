@@ -14,15 +14,18 @@ impl Walker {
         if self.pictures.back().is_some_and(|p| p.0 == depth.taken_s) {
             return;
         }
+        let mut middle = Vec::new();
         if depth.distances_m.len() == fine {
             let then = self.moment(depth.taken_s);
             let view = then.map_or_else(|| body.view(), |m| m.view);
             self.tall = tallest(&depth.distances_m, view);
+            middle = crate::contract::humanoid::middle(&depth.distances_m);
+            middle.iter_mut().for_each(|d| *d = nearness(*d));
         }
         let distances_m = smaller(&depth.distances_m);
         let mut near: Vec<f32> = distances_m.iter().map(|d| nearness(*d)).collect();
         near.extend(body.head);
-        self.pictures.push_back((depth.taken_s, near));
+        self.pictures.push_back((depth.taken_s, near, middle));
         let old = depth.taken_s - STAIRS_AGO_S * (STAIRS_PICTURES - 1) as f32;
         while self.pictures.get(1).is_some_and(|p| p.0 <= old) {
             self.pictures.pop_front();

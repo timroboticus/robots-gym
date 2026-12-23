@@ -36,11 +36,14 @@ mod pilot;
 mod sight;
 mod stairs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+mod whole;
 
 pub use hands::{HandJoint, Hands};
 pub use load::load;
 pub use sight::smaller;
+use whole::Reckoner;
+pub use whole::Tick;
 
 pub use crate::contract::humanoid::*;
 
@@ -122,6 +125,8 @@ pub enum Mode {
     Kneeling,
     /// Still on its feet, balanced, reaching with a hand or taking a short step.
     Standing,
+    /// One network moves every joint, the head's and the jaws' too.
+    Whole,
 }
 
 /// Which network moves the legs while it is up.
@@ -133,6 +138,9 @@ pub enum Choice {
     Walk,
     /// This one always, with the inputs of `stairs.bin`, and what the actions ask of it at 1.
     Always(Arc<Network>, [f32; 3]),
+    /// This one moves every joint whenever the robot is up: see [`whole_row`]. What the operator says is then where
+    /// a thing is and where it should end, not speeds.
+    Whole(Arc<Network>),
 }
 
 /// What the program tells about itself while it runs, and hears from outside.
@@ -143,6 +151,13 @@ pub struct Shared {
     pub mode: AtomicU8,
     /// Bits of where it believes the post is: rad to the right, m and seconds ago.
     pub post: [AtomicU32; 3],
+    /// Bits of where it believes the thing and its place are, as a whole-body network's row has them.
+    pub goal: [AtomicU32; 6],
+    /// Bits of where it believes its trunk is from where it began: by its legs ahead, left and up (m) and turned
+    /// left (rad), then by the speeds that it asked of its legs ahead, left and turned left.
+    pub reckoned: [AtomicU32; 7],
+    /// While there is a list, every decision of a whole-body network is added to it.
+    pub ticks: Mutex<Option<Vec<Tick>>>,
 }
 
 impl Default for Shared {
@@ -151,6 +166,9 @@ impl Default for Shared {
             choose: Mutex::default(),
             mode: AtomicU8::new(0),
             post: [0; 3].map(|_| AtomicU32::new(f32::NAN.to_bits())),
+            goal: [0; 6].map(|_| AtomicU32::new(f32::NAN.to_bits())),
+            reckoned: [0; 7].map(|_| AtomicU32::new(f32::NAN.to_bits())),
+            ticks: Mutex::default(),
         }
     }
 }
@@ -208,6 +226,17 @@ pub struct Walker {
     imu: String,
     camera: Option<String>,
     last_action: Vec<f32>,
+    /// What the operator said last, or nothing of it while that is a whole-body network's goal.
+    told: PolicyCommand,
+    /// Of a whole-body network: its last action for every joint, and what it is to bring where, in its own
+    /// reckoning, with how that was told.
+    whole_last: Vec<f32>,
+    /// The angle that it tells each joint, which its actions move. Empty until it takes over.
+    whole_told: Vec<f32>,
+    goal: Option<([Vec3; 2], [f32; 6])>,
+    /// The same as the network's row has it now.
+    goal_now: [f32; 6],
+    reckoner: Option<Reckoner>,
     mode: Mode,
     since_s: f32,
     /// Since when it has been still, or standing.
@@ -215,8 +244,9 @@ pub struct Walker {
     /// Times that it tried to get up since it last stood.
     tries: usize,
     frames: VecDeque<Vec<f32>>,
-    /// When each picture was taken, and how near everything in it was. Then how the head was turned.
-    pictures: VecDeque<(f32, Vec<f32>)>,
+    /// When each picture was taken, and how near everything in it was, then how the head was turned. Last the
+    /// middle of the finer picture, if the camera takes that.
+    pictures: VecDeque<(f32, Vec<f32>, Vec<f32>)>,
     step_seen_s: f32,
     step_in_last: bool,
     pilot_frames: VecDeque<Vec<f32>>,
@@ -334,6 +364,8 @@ impl Walker {
         self.frames.clear();
         self.pilot_frames.clear();
         self.tall_frames.clear();
+        self.whole_last.fill(0.0);
+        self.whole_told.clear();
         if matches!(
             mode,
             Mode::Fallen | Mode::GettingUp | Mode::Kneeling | Mode::Standing
@@ -373,6 +405,9 @@ struct Body {
     speeds: Vec<f32>,
     /// Of the head: to the left, and up.
     head: [f32; 2],
+    head_speeds: [f32; 2],
+    /// Of each jaw: its angle from where it starts, and its speed.
+    jaws: Vec<[f32; 2]>,
 }
 
 impl Walker {
@@ -383,12 +418,19 @@ impl Walker {
             .iter()
             .map(|j| io.joint(&j.drive))
             .collect::<Option<_>>()?;
-        let mut head = [0.0; 2];
-        for (angle, joint) in head.iter_mut().zip(&self.head) {
-            *angle = io.joint(&joint.drive)?.angle_rad;
+        let (mut head, mut head_speeds) = ([0.0; 2], [0.0; 2]);
+        for (i, joint) in self.head.iter().enumerate() {
+            let reading = io.joint(&joint.drive)?;
+            (head[i], head_speeds[i]) = (reading.angle_rad, reading.velocity_rad_s);
         }
+        let jaw = |hand: &HandJoint| {
+            let reading = io.joint(&hand.drive).unwrap_or_default();
+            [reading.angle_rad - hand.start, reading.velocity_rad_s]
+        };
         Some(Body {
             head,
+            head_speeds,
+            jaws: self.hands.iter().map(jaw).collect(),
             gyro: ahead_left_up(imu.gyro_rad_s),
             up: ahead_left_up(imu.up?),
             angles: joints
@@ -414,7 +456,7 @@ impl Walker {
 
     /// Does what it was told from outside, unless it is down: then once it is up.
     fn hear_choice(&mut self, now: f32) {
-        if !matches!(self.mode, Mode::Walking | Mode::Climbing) {
+        if !matches!(self.mode, Mode::Walking | Mode::Climbing | Mode::Whole) {
             return;
         }
         let choose = &self.doing.choose;
@@ -444,6 +486,10 @@ impl Walker {
             Mode::Walking if matches!(self.choice, Choice::Always(..)) => {
                 self.switch(Mode::Climbing, now)
             }
+            Mode::Walking if matches!(self.choice, Choice::Whole(_)) => {
+                self.switch(Mode::Whole, now)
+            }
+            Mode::Whole if body.up[2] < WHOLE_FALLEN_UP => self.switch(Mode::Fallen, now),
             Mode::Walking
                 if self.kneel_wish[0] > 0.0
                     && (self.extras.kneel.is_some() || self.kneeler.is_some()) =>
@@ -522,6 +568,10 @@ impl Program for Walker {
         self.track.clear();
         self.post = None;
         self.gaze = None;
+        self.goal = None;
+        if let Some(reckoner) = &mut self.reckoner {
+            reckoner.begin();
+        }
         self.steady_left_rad = 0.0;
         self.arm_setpoint = None;
         for hand in &mut self.hands {
@@ -530,23 +580,31 @@ impl Program for Walker {
     }
 
     fn tick(&mut self, io: &ProgramIo) -> PolicyCommand {
-        self.head_aim = [io.operator[4], io.operator[5]].map(|a| a.clamp(-1.0, 1.0));
+        self.hear_choice(io.time_s);
+        // With a whole-body network the operator's numbers are its goal, and nothing else is asked.
+        let goal = matches!(self.choice, Choice::Whole(_)).then_some(io.operator);
+        self.told = if goal.is_some() {
+            PolicyCommand::default()
+        } else {
+            io.operator
+        };
+        self.head_aim = [self.told[4], self.told[5]].map(|a| a.clamp(-1.0, 1.0));
         if !self.hands.is_empty() {
             let at = self.kneel_at();
             self.kneel_wish
-                .copy_from_slice(&io.operator[at..at + KNEEL_ACTIONS]);
+                .copy_from_slice(&self.told[at..at + KNEEL_ACTIONS]);
             let at = at + KNEEL_ACTIONS;
             self.stance_wish
-                .copy_from_slice(&io.operator[at..at + STANCE_ACTIONS]);
+                .copy_from_slice(&self.told[at..at + STANCE_ACTIONS]);
         }
         let mut steady = None;
         if let Some(body) = self.measure(io) {
             self.look(io, &body);
             self.reckon(io, &body);
-            self.hold_gaze(io);
+            self.reckon_by_legs(io.time_s, &body, goal);
+            self.hold_gaze();
             self.asked_mps = Vec2::ZERO;
             self.asked_turn = 0.0;
-            self.hear_choice(io.time_s);
             self.decide(&body, io.time_s);
             match self.mode {
                 Mode::Walking => {
@@ -561,8 +619,12 @@ impl Program for Walker {
                 Mode::GettingUp => self.get_up(&body),
                 Mode::Kneeling => self.kneel(&body, io.time_s),
                 Mode::Standing => self.stand(&body, io.time_s),
+                Mode::Whole => self.whole(io.time_s, &body),
             }
             steady = self.steadied(&body);
+        }
+        if self.mode == Mode::Whole {
+            return self.whole_command();
         }
         let mut command = PolicyCommand::default();
         let scale = match self.mode {
@@ -596,7 +658,7 @@ impl Program for Walker {
             command[first + i] = angle.clamp(joint.ends.0, joint.ends.1);
         }
         if !self.hands.is_empty() {
-            self.use_hands(io, &mut command);
+            self.use_hands(&mut command);
         }
         command
     }
@@ -754,6 +816,22 @@ impl Walker {
         let count = self.joints.len();
         let pictures = STAIRS_PICTURES * (DEPTH_PIXELS + 2);
         (FRAMES * (9 + 3 * count) + pictures, count)
+    }
+
+    /// Numbers in and out of a whole-body network: [`whole_inputs`], and every joint with the head's and the jaws'.
+    pub fn whole_size(&self) -> (usize, usize) {
+        let count = self.joints.len() + self.head.len() + self.hands.len();
+        (whole_inputs(count), count)
+    }
+
+    /// Of each joint in a whole-body network's order: its drive, the angle that actions count from, and its ends.
+    pub fn whole_joints(&self) -> Vec<(String, f32, (f32, f32))> {
+        let joints = self.joints.iter().chain(&self.head);
+        let joints = joints.map(|j| (j.drive.clone(), j.start, j.ends));
+        let hands = self.hands.iter();
+        joints
+            .chain(hands.map(|h| (h.drive.clone(), h.start, h.ends)))
+            .collect()
     }
 
     pub fn stairs(&self) -> Option<&Network> {

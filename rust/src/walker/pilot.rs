@@ -2,7 +2,7 @@ use super::*;
 
 impl Walker {
     pub(super) fn steer(&mut self, io: &ProgramIo, body: &Body) -> [f32; 3] {
-        let asked: [f32; 4] = std::array::from_fn(|i| io.operator[i].clamp(-1.0, 1.0));
+        let asked: [f32; 4] = std::array::from_fn(|i| self.told[i].clamp(-1.0, 1.0));
         self.roams = asked[3] > 0.0;
         if asked[3] != 0.0 {
             let on_course = asked[3] < 0.0;
@@ -109,7 +109,7 @@ impl Walker {
             self.pilot_wish = [0.0; 4];
         }
         if io.time_s + 1e-3 >= self.pilot_next_s {
-            let Some((_, picture)) = self.pictures.back() else {
+            let Some((_, picture, _)) = self.pictures.back() else {
                 return [0.0; 3];
             };
             self.pilot_next_s += 1.0 / PILOT_HZ;

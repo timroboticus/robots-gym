@@ -35,6 +35,6 @@ mod viewer;
 mod walker;
 mod wheeled;
 
-pub use legged::{Brain, Hands, Legged, Legs, Orders, Pose, robots};
+pub use legged::{Brain, Goal, Hands, Legged, Legs, Orders, Pose, robots};
 pub use ninja::{LANE_M, Ninja, STATIONS as NINJA_STATIONS};
-pub use walker::Mode;
+pub use walker::{Mode, Tick};
