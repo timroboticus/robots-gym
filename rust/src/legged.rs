@@ -708,4 +708,215 @@ mod tests {
             }
         }
     }
+
+    fn world_with(humanoid: &Legged) -> (App, Entity) {
+        let mut app = headless_app(1);
+        app.finish();
+        app.cleanup();
+        let floor = ArenaConfig {
+            obstacle_count: 0,
+            ..default()
+        }
+        .with_materials(&parts::catalog(), "concrete", "plywood")
+        .unwrap();
+        let world = app.world_mut();
+        let mut commands = world.commands();
+        ArenaLayout::generate(0, &floor)
+            .unwrap()
+            .spawn(&mut commands, &floor);
+        let robot = humanoid.spawn(&mut commands, Transform::IDENTITY);
+        world.flush();
+        (app, robot)
+    }
+
+    fn carton(name: &str, size: Vec3, kg: f32, pose: Transform) -> BodyTree {
+        let cardboard = MaterialSpec {
+            id: "cardboard".into(),
+            density_kg_m3: 700.0,
+            friction: 0.6,
+            source: "estimate".into(),
+            ..default()
+        };
+        let mut body = BodyDef::new(name, JointDef::Free).at(pose);
+        let geom = GeomDef::new(name, Shape::Box(size), kg, cardboard);
+        body.geoms.push(geom);
+        BodyTree(body)
+    }
+
+    /// How far the hands are from where the angles told would put them, by the angles that the joints have (m).
+    fn sag(world: &World, robot: Entity, humanoid: &Legged, told: &[f32]) -> [f32; 2] {
+        let hands = world.get::<Brain>(robot).unwrap().hands().unwrap();
+        let circuit = world.get::<Circuit>(robot).unwrap();
+        let joints = hands.arm_joints(circuit).unwrap();
+        let are: Vec<f32> = joints.iter().map(|j| j.angle_rad).collect();
+        [0, 1].map(|side| {
+            let arm = &humanoid.walker.arms[side];
+            let of = |angles: &[f32]| arm.grip(&angles[5 * side..5 * side + 5]).at_m;
+            of(&are).distance(of(told))
+        })
+    }
+
+    /// Prints what it measures: `cargo test --no-default-features holds_a_block -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the humanoid's body, and only measures"]
+    fn it_holds_a_block_out_in_front() {
+        let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+            return eprintln!("skipped: no $ROBOTS_BODIES");
+        };
+        let file = robots().join("humanoid.ron");
+        // The left arm's shoulder pitch and elbow pitch: the forearm ahead beside the body, and the arm out.
+        for (pose_name, pitch, elbow) in [("forearm ahead", -0.3, 1.5), ("arm out", -1.0, 0.5)] {
+            for (how, peak, pose) in [
+                ("standing, peak", true, Pose::Still),
+                ("stepping, peak", true, Pose::Walk),
+                ("stepping, normal", false, Pose::Walk),
+            ] {
+                for kg in [0.0, 0.15] {
+                    let mut humanoid = Legged::with_hands(&file, bodies.as_ref()).unwrap();
+                    humanoid.walker.arms_at_peak(peak);
+                    let (mut app, robot) = world_with(&humanoid);
+                    let brain = app.world().get::<Brain>(robot).unwrap();
+                    let mut arms = brain.hands().unwrap().arm_start_rad.clone();
+                    (arms[0], arms[3], arms[4]) = (pitch, elbow, -0.26);
+                    let size = Vec3::new(0.05, 0.08, 0.05);
+                    let run = |app: &mut App, width: f32, seconds: f32| {
+                        let orders = Orders {
+                            grippers_m: [width, 0.0],
+                            arms_rad: Some(arms.clone()),
+                            pose,
+                            ..default()
+                        };
+                        for _ in 0..(seconds * TIMESTEP_HZ as f32) as usize {
+                            let world = app.world_mut();
+                            let command = world
+                                .get::<Brain>(robot)
+                                .unwrap()
+                                .orders(&Legs::Walk, &orders);
+                            world
+                                .get_mut::<Circuit>(robot)
+                                .unwrap()
+                                .send_command(command);
+                            app.update();
+                        }
+                    };
+                    run(&mut app, size.z + 0.004, 3.0);
+                    let palm = |world: &World| {
+                        let hands = world.get::<Brain>(robot).unwrap().hands().unwrap();
+                        let bodies = &world.get::<TreeBodies>(robot).unwrap().0;
+                        *world
+                            .get::<Transform>(bodies[&hands.grippers[0].pads[0].0])
+                            .unwrap()
+                    };
+                    let mut block = None;
+                    if kg > 0.0 {
+                        let world = app.world_mut();
+                        let hands = world.get::<Brain>(robot).unwrap().hands().unwrap();
+                        let at = hands.places(world, robot).unwrap()[0];
+                        let pose =
+                            Transform::from_translation(at).with_rotation(palm(world).rotation);
+                        // Its long side along the fingers' hinge, its 5 cm across the pads.
+                        let turned = pose * Transform::from_rotation(Quat::from_rotation_z(0.0));
+                        block = Some(world.spawn(carton("block", size, kg, turned)).id());
+                    }
+                    run(&mut app, size.z - 0.01, 1.0);
+                    let in_hand = |world: &World| {
+                        let at = world.get::<Transform>(block?)?.translation;
+                        Some(palm(world).compute_affine().inverse().transform_point3(at))
+                    };
+                    let held = in_hand(app.world());
+                    run(&mut app, size.z - 0.01, 3.0);
+                    let world = app.world();
+                    let brain = world.get::<Brain>(robot).unwrap();
+                    let hands = brain.hands().unwrap();
+                    let slipped = held.zip(in_hand(world)).map(|(a, b)| a.distance(b));
+                    let touching = block.and_then(|b| hands.touching(world, robot, b));
+                    let trunk = world.get::<Transform>(robot).unwrap();
+                    let hand = Goal::from_trunk(trunk, hands.places(world, robot).unwrap()[0]);
+                    println!(
+                        "{pose_name}, {how}, block {kg} kg: hand at {hand:.2?} from the trunk, sags {:.3} m, \
+                         block slipped {slipped:.3?} m, pads on it {:?}, mode {:?}",
+                        sag(world, robot, &humanoid, &arms)[0],
+                        touching.map(|t| t[0]),
+                        brain.mode(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Prints what it measures: `cargo test --no-default-features holds_a_box -- --ignored --nocapture`. Half the
+    /// box is a block in each hand, which loads the arms as a box between the hands does.
+    #[test]
+    #[ignore = "needs the humanoid's body, and only measures"]
+    fn it_holds_a_box_with_both_arms() {
+        let Some(bodies) = std::env::var_os("ROBOTS_BODIES") else {
+            return eprintln!("skipped: no $ROBOTS_BODIES");
+        };
+        let humanoid = Legged::with_hands(&robots().join("humanoid.ron"), bodies.as_ref()).unwrap();
+        for kg in [0.0, 0.1, 0.2, 0.3, 0.5, 1.0, 1.5, 2.0] {
+            let (mut app, robot) = world_with(&humanoid);
+            let brain = app.world().get::<Brain>(robot).unwrap();
+            // The forearms ahead, as the contract's arms that hold something in front.
+            let ends = &brain.hands().unwrap().arm_ends_rad;
+            let holding = walker::HOLDING.iter().zip(ends);
+            let arms: Vec<f32> = holding
+                .map(|(a, (low, high))| low + (high - low) * (a + 1.0) / 2.0)
+                .collect();
+            let size = Vec3::new(0.05, 0.08, 0.05);
+            let run = |app: &mut App, width: f32, seconds: f32| {
+                let orders = Orders {
+                    grippers_m: [width; 2],
+                    arms_rad: Some(arms.clone()),
+                    pose: Pose::Still,
+                    ..default()
+                };
+                for _ in 0..(seconds * TIMESTEP_HZ as f32) as usize {
+                    let world = app.world_mut();
+                    let brain = world.get::<Brain>(robot).unwrap();
+                    let command = brain.orders(&Legs::Walk, &orders);
+                    let mut circuit = world.get_mut::<Circuit>(robot).unwrap();
+                    circuit.send_command(command);
+                    app.update();
+                }
+            };
+            run(&mut app, size.z + 0.004, 3.0);
+            let world = app.world_mut();
+            let hands = world.get::<Brain>(robot).unwrap().hands().unwrap();
+            let places = hands.places(world, robot).unwrap();
+            let trunk = *world.get::<Transform>(robot).unwrap();
+            let high = Goal::from_trunk(&trunk, places[0])[2] + trunk.translation.y;
+            let before = sag(world, robot, &humanoid, &arms);
+            let palms: Vec<Quat> = (0..2)
+                .map(|side| {
+                    let bodies = &world.get::<TreeBodies>(robot).unwrap().0;
+                    let palm = bodies[&hands.grippers[side].pads[0].0];
+                    world.get::<Transform>(palm).unwrap().rotation
+                })
+                .collect();
+            let mut blocks = Vec::new();
+            for side in 0..2 {
+                if kg > 0.0 {
+                    let pose = Transform::from_translation(places[side]).with_rotation(palms[side]);
+                    blocks.push(world.spawn(carton("block", size, kg / 2.0, pose)).id());
+                }
+            }
+            run(&mut app, size.z - 0.01, 4.0);
+            let world = app.world();
+            let hands = world.get::<Brain>(robot).unwrap().hands().unwrap();
+            let now = sag(world, robot, &humanoid, &arms);
+            let held: Vec<bool> = blocks
+                .iter()
+                .enumerate()
+                .map(|(side, b)| hands.touching(world, robot, *b).unwrap()[side] == [true; 2])
+                .collect();
+            println!(
+                "{kg} kg in all, hands {high:.2} m over the floor: they sag {:.3} and {:.3} m more than \
+                 without, held {held:?}, up {:.2}, {:?}",
+                now[0] - before[0],
+                now[1] - before[1],
+                world.get::<Transform>(robot).unwrap().up().y,
+                world.get::<Brain>(robot).unwrap().mode(),
+            );
+        }
+    }
 }

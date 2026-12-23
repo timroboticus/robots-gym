@@ -473,6 +473,11 @@ impl Walker {
         self.arms_peak = true;
     }
 
+    #[cfg(test)]
+    pub fn arms_at_peak(&mut self, on: bool) {
+        self.arms_peak = on;
+    }
+
     /// The next mode, given what it measures.
     fn decide(&mut self, body: &Body, now: f32) {
         let spin = body.gyro.iter().map(|w| w * w).sum::<f32>().sqrt();
