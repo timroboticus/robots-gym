@@ -96,6 +96,9 @@ pub mod humanoid {
     pub const WHOLE_PRESS_RAD: f32 = 0.3;
     /// A joint of an arm may be told this far past either end, so that its motor can bear a load there.
     pub const WHOLE_ARM_PRESS_RAD: f32 = 0.4;
+    /// How far away a whole-body network is told that the thing or its place is, at most (m). Farther than
+    /// that it is told the way and this distance: it practises near ones, and a far one made it lunge.
+    pub const WHOLE_TOLD_M: f32 = 1.2;
     /// It may bow to the floor: below this the trunk leans so far that it has fallen.
     pub const WHOLE_FALLEN_UP: f32 = 0.3;
 
@@ -119,8 +122,12 @@ pub mod humanoid {
         told: &[f32],
         last: &[f32],
     ) -> Vec<f32> {
-        let mut row = thing.to_vec();
-        row.extend(place);
+        let near = |[ahead, left, up]: [f32; 3]| {
+            let by = (WHOLE_TOLD_M / ahead.hypot(left).max(1e-6)).min(1.0);
+            [ahead * by, left * by, up]
+        };
+        let mut row = near(thing).to_vec();
+        row.extend(near(place));
         row.extend(gyro);
         row.extend(up.map(|u| -u));
         row.extend(angles);
@@ -239,6 +246,7 @@ pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         ("whole_most", h::WHOLE_MOST),
         ("whole_press_rad", h::WHOLE_PRESS_RAD),
         ("whole_arm_press_rad", h::WHOLE_ARM_PRESS_RAD),
+        ("whole_told_m", h::WHOLE_TOLD_M),
     ] {
         humanoid.set_item(key, exact(value)?)?;
     }
@@ -368,8 +376,8 @@ mod tests {
     fn a_whole_body_row_has_its_parts_in_order() {
         let (angles, speeds, told, last) = ([0.1; 26], [2.0; 26], [0.3; 26], [9.0; 26]);
         let row = whole_row(
-            [1.0, 2.0, 3.0],
-            [4.0, 5.0, 6.0],
+            [0.1, 0.2, 3.0],
+            [0.4, 0.5, 6.0],
             [7.0; 3],
             [0.0, 0.0, 1.0],
             &angles,
@@ -378,11 +386,28 @@ mod tests {
             &last,
         );
         assert_eq!(row.len(), WHOLE_REST + 4 * 26);
-        assert_eq!(row[..9], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 7.0, 7.0]);
+        assert_eq!(row[..9], [0.1, 0.2, 3.0, 0.4, 0.5, 6.0, 7.0, 7.0, 7.0]);
         assert_eq!(row[9..12], [0.0, 0.0, -1.0]);
         assert_eq!((row[12], row[38], row[64]), (0.1, 2.0 * SPEED_SCALE, 0.3));
         assert_eq!(row[90], WHOLE_MOST);
         assert_eq!(whole_inputs(26), 2884);
+    }
+
+    #[test]
+    fn a_whole_body_row_tells_a_far_place_nearer() {
+        let none = [0.0; 26];
+        let row = whole_row(
+            [3.0, 4.0, 0.5],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            &none,
+            &none,
+            &none,
+            &none,
+        );
+        let told = [0.6 * WHOLE_TOLD_M, 0.8 * WHOLE_TOLD_M, 0.5];
+        assert!(row[..3].iter().zip(told).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 
     #[test]

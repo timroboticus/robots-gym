@@ -153,7 +153,11 @@ impl Walker {
         let joints = joints.map(|(i, j)| {
             // An arm's motor pulls by how far its joint is from what it is told: to bear a load at an end of the
             // joint it must be told past that end.
-            let press = if self.arm_joints.contains(&i) { WHOLE_ARM_PRESS_RAD } else { 0.0 };
+            let press = if self.arm_joints.contains(&i) {
+                WHOLE_ARM_PRESS_RAD
+            } else {
+                0.0
+            };
             (j.start, (j.ends.0 - press, j.ends.1 + press), f32::INFINITY)
         });
         let jaws = self.hands.iter().map(|h| {
