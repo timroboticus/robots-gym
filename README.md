@@ -439,7 +439,8 @@ folder that is.
   nothing). Its actions for the legs are angles as a walking network's (`action_rad` for 1 from the start, within
   `most`). Its other actions move what each joint is told: within `whole_most`, by `whole_step_rad` for 1, a jaw no
   faster than its servo turns (3 rad/s, so 0.12 rad a decision); what a joint is told stays within its ends, a jaw's
-  up to `whole_press_rad` past its closed end, so that it presses. It begins at the angles that the joints have when
+  up to `whole_press_rad` past its closed end, so that it presses, and an arm's joint up to `whole_arm_press_rad` past
+  either end, so that its motor can bear a load there. It begins at the angles that the joints have when
   the network takes over. Below `whole_fallen_up` of the trunk's up it has fallen. With the humanoid's 26 joints
   that is 5 x 116 + 2 x 1152 = 2884 inputs and 26 outputs. Only Rust programs can choose one so far (`Legs::Whole`,
   below).

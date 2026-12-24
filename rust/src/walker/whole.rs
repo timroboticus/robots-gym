@@ -149,8 +149,13 @@ impl Walker {
         let head = (0..self.head.len()).map(|i| body.head[i] - self.head[i].start);
         let angles = body.angles.iter().copied().chain(head);
         let angles: Vec<f32> = angles.chain(body.jaws.iter().map(|j| j[0])).collect();
-        let joints = self.joints.iter().chain(&self.head);
-        let joints = joints.map(|j| (j.start, j.ends, f32::INFINITY));
+        let joints = self.joints.iter().chain(&self.head).enumerate();
+        let joints = joints.map(|(i, j)| {
+            // An arm's motor pulls by how far its joint is from what it is told: to bear a load at an end of the
+            // joint it must be told past that end.
+            let press = if self.arm_joints.contains(&i) { WHOLE_ARM_PRESS_RAD } else { 0.0 };
+            (j.start, (j.ends.0 - press, j.ends.1 + press), f32::INFINITY)
+        });
         let jaws = self.hands.iter().map(|h| {
             let ends = (h.ends.0 - WHOLE_PRESS_RAD, h.ends.1);
             (h.start, ends, h.speed_rad_s / RATE_HZ)

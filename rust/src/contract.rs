@@ -94,6 +94,8 @@ pub mod humanoid {
     pub const WHOLE_MOST: f32 = 2.0;
     /// A jaw may be told this far past its closed end, so that it presses.
     pub const WHOLE_PRESS_RAD: f32 = 0.3;
+    /// A joint of an arm may be told this far past either end, so that its motor can bear a load there.
+    pub const WHOLE_ARM_PRESS_RAD: f32 = 0.4;
     /// It may bow to the floor: below this the trunk leans so far that it has fallen.
     pub const WHOLE_FALLEN_UP: f32 = 0.3;
 
@@ -236,6 +238,7 @@ pub fn table(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         ("whole_step_rad", h::WHOLE_STEP_RAD),
         ("whole_most", h::WHOLE_MOST),
         ("whole_press_rad", h::WHOLE_PRESS_RAD),
+        ("whole_arm_press_rad", h::WHOLE_ARM_PRESS_RAD),
     ] {
         humanoid.set_item(key, exact(value)?)?;
     }
