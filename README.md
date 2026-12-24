@@ -436,7 +436,8 @@ folder that is.
   remembers `whole_frames` rows of `whole_rest` + 4 numbers per joint, then sees `whole_pictures` moments, the newest
   first and `stairs_ago_s` apart, each `whole_picture` numbers: the depth picture of `depth_px` and as large the
   middle of the one of `camera_px` (rows 18 to 35, columns 32 to 63), both as nearness (1 - m / 3, 0 where it sees
-  nothing). Its actions move what each joint is told: within `whole_most`, by `whole_step_rad` for 1, a jaw no
+  nothing). Its actions for the legs are angles as a walking network's (`action_rad` for 1 from the start, within
+  `most`). Its other actions move what each joint is told: within `whole_most`, by `whole_step_rad` for 1, a jaw no
   faster than its servo turns (3 rad/s, so 0.12 rad a decision); what a joint is told stays within its ends, a jaw's
   up to `whole_press_rad` past its closed end, so that it presses. It begins at the angles that the joints have when
   the network takes over. Below `whole_fallen_up` of the trunk's up it has fallen. With the humanoid's 26 joints
