@@ -195,8 +195,15 @@ impl Walker {
         let mut ticks = ticks.lock().unwrap_or_else(PoisonError::into_inner);
         let inputs = ticks.as_ref().map(|_| seen.clone());
         self.whole_last = network.run(seen);
+        let legs = self.joints.len();
         let all = self.whole_last.iter_mut().zip(&mut self.whole_told);
-        for ((action, told), (_, (low, high), most)) in all.zip(joints) {
+        for (i, ((action, told), (start, (low, high), most))) in all.zip(joints).enumerate() {
+            // The legs get angles as a walking network gives them: a walk does not fit through steps of a
+            // limited size. Arms, head and jaws get steps from where they were told.
+            if i < legs && !self.arm_joints.contains(&i) {
+                *told = (start + ACTION_RAD * action.clamp(-MOST, MOST)).clamp(low, high);
+                continue;
+            }
             *action = action.clamp(-WHOLE_MOST, WHOLE_MOST);
             let step = (WHOLE_STEP_RAD * *action).clamp(-most, most);
             *told = (*told + step).clamp(low, high);
