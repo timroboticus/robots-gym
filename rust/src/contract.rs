@@ -98,7 +98,7 @@ pub mod humanoid {
     pub const WHOLE_ARM_PRESS_RAD: f32 = 0.4;
     /// How far away a whole-body network is told that the thing or its place is, at most (m). Farther than
     /// that it is told the way and this distance: it practises near ones, and a far one made it lunge.
-    pub const WHOLE_TOLD_M: f32 = 1.2;
+    pub const WHOLE_TOLD_M: f32 = 0.8;
     /// It may bow to the floor: below this the trunk leans so far that it has fallen.
     pub const WHOLE_FALLEN_UP: f32 = 0.3;
 
