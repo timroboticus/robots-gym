@@ -13,8 +13,10 @@ pub struct Tick {
 
 /// A foot this much higher than the other does not stand (m).
 const STANDS_M: f32 = 0.015;
-/// A foot stands less the more it would change how fast the trunk goes: by this much, to a third (m/s).
-const STEADY_MPS: f32 = 0.15;
+/// A foot stands less the more it would change how fast the trunk goes: to a third by this share of its speed,
+/// and when it creeps by this much (m/s).
+const STEADY: f32 = 0.3;
+const STEADY_MPS: f32 = 0.08;
 /// Over how long it takes the trunk's speed to be steady (s).
 const STEADY_S: f32 = 0.1;
 
@@ -95,8 +97,9 @@ impl Reckoner {
         if let Some(before) = self.soles.replace(soles).filter(|_| dt > 0.0) {
             // How fast the trunk goes if this foot stands.
             let goes = [0, 1].map(|i| (before[i] - soles[i]).truncate() / dt);
+            let steady = STEADY_MPS.max(STEADY * self.speed.length());
             let stands = [0, 1].map(|i| {
-                let changes = goes[i].distance(self.speed) / STEADY_MPS;
+                let changes = goes[i].distance(self.speed) / steady;
                 let near = f32::from(lows[i] - low < STANDS_M);
                 near * (1e-3 + (-changes * changes).exp())
             });
