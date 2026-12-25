@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use engine::bevy::math::{Quat, Vec3};
 use engine::bevy::prelude::Transform;
+use framework::jointed::{LinkShape, Solid};
 use framework::prelude::*;
 
 /// The robot's links, to work out where its parts are from its joints' angles, in the frame of its trunk: x right,
@@ -25,6 +26,28 @@ struct Node {
     centre: Vec3,
     /// The middle of its first shape: of a sole, or of a knee pad.
     spot: Vec3,
+    /// And that shape's corners; of a cylinder, points around both its ends.
+    rim: Vec<Vec3>,
+}
+
+fn rim(shape: &LinkShape) -> Vec<Vec3> {
+    let own: Vec<Vec3> = match shape.shape {
+        Solid::Box(size) => (0..8)
+            .map(|i| {
+                let side = |axis: i32| if i >> axis & 1 == 0 { -0.5 } else { 0.5 };
+                size * Vec3::new(side(0), side(1), side(2))
+            })
+            .collect(),
+        Solid::Cylinder { radius_m, length_m } => (0..24)
+            .map(|i| {
+                let (sin, cos) = ((i / 2) as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+                let y = if i % 2 == 0 { -0.5 } else { 0.5 } * length_m;
+                Vec3::new(radius_m * cos, y, radius_m * sin)
+            })
+            .collect(),
+    };
+    let turn = shape.rotation.normalize();
+    own.iter().map(|&c| shape.position_m + turn * c).collect()
 }
 
 impl Skeleton {
@@ -55,6 +78,7 @@ impl Skeleton {
             mass_kg: link.inertial.map_or(0.0, |i| i.mass_kg),
             centre: link.inertial.map_or(Vec3::ZERO, |i| i.center_m),
             spot: link.shapes.first().map_or(Vec3::ZERO, |s| s.position_m),
+            rim: link.shapes.first().map_or(vec![Vec3::ZERO], rim),
         });
         self.named.insert(link.name.clone(), at);
         for child in &link.children {
@@ -88,6 +112,11 @@ impl Skeleton {
     /// The middle of a link's first shape, in its own frame.
     pub fn spot(&self, node: usize) -> Vec3 {
         self.nodes[node].spot
+    }
+
+    /// The corners of a link's first shape, in its own frame.
+    pub fn rim(&self, node: usize) -> &[Vec3] {
+        &self.nodes[node].rim
     }
 
     /// Whether `node` is `above` or among what hangs from it.

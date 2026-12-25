@@ -296,14 +296,26 @@ fn a_whole_body_network_moves_every_joint() {
         jaws: vec![[0.0; 2]; 2],
     };
     biases[0] = 0.8;
-    // Its actions move what the joints are told, twice as far in two decisions.
+    // Its actions move what the arms and the head are told, twice as far in two decisions. The legs get angles.
     for decisions in [1.0, 2.0] {
         walker.whole(0.0, &body);
         let command = walker.whole_command();
         let joints = walker.joints.iter().chain(&walker.head);
         for (i, joint) in joints.enumerate() {
             let step = WHOLE_STEP_RAD * biases[i].clamp(-WHOLE_MOST, WHOLE_MOST);
-            let wanted = (joint.start + decisions * step).clamp(joint.ends.0, joint.ends.1);
+            let leg = i < walker.joints.len() && !walker.arm_joints.contains(&i);
+            let wanted = if leg {
+                joint.start + ACTION_RAD * biases[i].clamp(-MOST, MOST)
+            } else {
+                joint.start + decisions * step
+            };
+            // An arm may be told past its ends, to bear a load there.
+            let press = if walker.arm_joints.contains(&i) {
+                WHOLE_ARM_PRESS_RAD
+            } else {
+                0.0
+            };
+            let wanted = wanted.clamp(joint.ends.0 - press, joint.ends.1 + press);
             assert!((command[i] - wanted).abs() < 1e-5, "{i}: {}", command[i]);
         }
         // A jaw goes no faster than its servo turns, and a little past its closed end.

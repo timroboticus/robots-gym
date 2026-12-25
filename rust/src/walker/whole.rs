@@ -11,10 +11,17 @@ pub struct Tick {
     pub targets: Vec<f32>,
 }
 
-/// The other foot stands once it is this much lower than the one that stood.
-const LOWER_M: f32 = 0.002;
+/// A foot this much higher than the other does not stand (m).
+const STANDS_M: f32 = 0.015;
+/// A foot stands less the more it would change how fast the trunk goes: by this much, to a third (m/s).
+const STEADY_MPS: f32 = 0.15;
+/// Over how long it takes the trunk's speed to be steady (s).
+const STEADY_S: f32 = 0.1;
 
-/// Where the trunk is by its own legs: the lower foot stays where it is, and the trunk moves over it. It turns as
+/// Where the trunk is by its own legs: a foot that stands stays where it is, and the trunk moves over it. It walks
+/// with its feet close over the floor, so which foot stands is not seen from how low it is alone (that gave 5 cm too
+/// little for each metre walked, and 15 cm for half a turn on the spot): a trunk keeps its speed, and the foot that
+/// swings would have it change at once. With both feet down it is the middle of the two that stays. It turns as
 /// the gyroscope says.
 #[derive(Clone)]
 pub(super) struct Reckoner {
@@ -23,8 +30,9 @@ pub(super) struct Reckoner {
     /// From where it began: ahead and left (m), and how high over the foot that stands; and turned left (rad).
     pub at: Vec3,
     pub left_rad: f32,
-    /// The foot that stands, and where.
-    stands: Option<(usize, Vec3)>,
+    /// Where the middles of its soles were from the trunk a step ago, and how fast the trunk went (m/s).
+    soles: Option<[Vec3; 2]>,
+    speed: Vec2,
     time_s: Option<f32>,
 }
 
@@ -54,14 +62,15 @@ impl Reckoner {
             feet,
             at: Vec3::ZERO,
             left_rad: 0.0,
-            stands: None,
+            soles: None,
+            speed: Vec2::ZERO,
             time_s: None,
         }
     }
 
     pub fn begin(&mut self) {
         (self.at, self.left_rad) = (Vec3::ZERO, 0.0);
-        (self.stands, self.time_s) = (None, None);
+        (self.soles, self.speed, self.time_s) = (None, Vec2::ZERO, None);
     }
 
     /// `angles` are the joints' own, not from their starts.
@@ -71,27 +80,32 @@ impl Reckoner {
         let spin: f32 = body.gyro.iter().zip(&body.up).map(|(g, u)| g * u).sum();
         self.left_rad += spin * dt;
         let (poses, level) = (self.skeleton.pose(angles), Level::new(body.up));
-        let feet = self.feet.map(|foot| {
-            let sole = poses[foot].transform_point(self.skeleton.spot(foot));
-            turned(level.level(Vec3::from(ahead_left_up(sole))), self.left_rad)
+        let seen = |foot: usize, own: Vec3| {
+            let own = poses[foot].transform_point(own);
+            turned(level.level(Vec3::from(ahead_left_up(own))), self.left_rad)
+        };
+        let soles = self.feet.map(|foot| seen(foot, self.skeleton.spot(foot)));
+        let lows = self.feet.map(|foot| {
+            let corners = self.skeleton.rim(foot).iter();
+            corners
+                .map(|&c| seen(foot, c).z)
+                .fold(f32::INFINITY, f32::min)
         });
-        let Some((foot, stands)) = self.stands else {
-            let foot = usize::from(feet[1].z < feet[0].z);
-            self.stands = Some((foot, feet[foot].with_z(0.0)));
-            self.at = Vec3::ZERO.with_z(-feet[foot].z);
-            return;
-        };
-        self.at = stands - feet[foot];
-        // The other foot is the lower one now: it has landed, and from here on the trunk moves over it.
-        let other = 1 - foot;
-        let foot = if feet[other].z < feet[foot].z - LOWER_M {
-            self.stands = Some((other, (self.at + feet[other]).with_z(0.0)));
-            other
-        } else {
-            foot
-        };
-        // Its height is the one over the foot that stands, which does not drift.
-        self.at.z = -feet[foot].z;
+        let low = lows[0].min(lows[1]);
+        if let Some(before) = self.soles.replace(soles).filter(|_| dt > 0.0) {
+            // How fast the trunk goes if this foot stands.
+            let goes = [0, 1].map(|i| (before[i] - soles[i]).truncate() / dt);
+            let stands = [0, 1].map(|i| {
+                let changes = goes[i].distance(self.speed) / STEADY_MPS;
+                let near = f32::from(lows[i] - low < STANDS_M);
+                near * (1e-3 + (-changes * changes).exp())
+            });
+            let goes = (goes[0] * stands[0] + goes[1] * stands[1]) / (stands[0] + stands[1]);
+            self.speed += (goes - self.speed) * (dt / STEADY_S).min(1.0);
+            self.at += (goes * dt).extend(0.0);
+        }
+        // Its height is the one over the lowest of its soles, which does not drift.
+        self.at.z = -low;
     }
 
     /// A place told ahead, left and up from the trunk's origin as it stands now, in this reckoning.
