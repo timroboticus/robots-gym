@@ -61,7 +61,7 @@ impl Legs {
 
 /// What a whole-body network is to do: where a thing is and where it should end, each ahead, left and up from the
 /// trunk's origin (m), level, as the robot stands when it is told. From then on the robot reckons both by its
-/// legs and its gyroscope, until it is told other numbers.
+/// legs and its gyroscope, each until it is told other numbers for that one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Goal {
     pub thing_m: [f32; 3],

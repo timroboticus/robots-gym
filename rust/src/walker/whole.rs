@@ -135,10 +135,15 @@ impl Walker {
         reckoner.step(now, &angles, body);
         if let Some(told) = goal.filter(|told| told[0] > 0.0) {
             let told: [f32; 6] = std::array::from_fn(|i| told[1 + i]);
-            if self.goal.is_none_or(|(_, was)| was != told) {
-                let [a, b] = [0, 3].map(|i| Vec3::from_slice(&told[i..]));
-                self.goal = Some(([reckoner.place(a), reckoner.place(b)], told));
+            // Only a place that is told other numbers is taken anew: the other one stays where it was reckoned
+            // to be, as when a camera sees the thing and not the mark.
+            let (mut places, was) = self.goal.unwrap_or(([Vec3::ZERO; 2], [f32::NAN; 6]));
+            for (i, place) in places.iter_mut().enumerate() {
+                if was[3 * i..3 * i + 3] != told[3 * i..3 * i + 3] {
+                    *place = reckoner.place(Vec3::from_slice(&told[3 * i..]));
+                }
             }
+            self.goal = Some((places, told));
         }
         let goal = self.goal.map(|(goal, _)| {
             let [thing, place] = goal.map(|g| reckoner.seen_from_trunk(g));
