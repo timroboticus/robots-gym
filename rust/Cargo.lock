@@ -2362,8 +2362,8 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.16.0"
-source = "git+https://github.com/timroboticus/engine?tag=v0.16.0#136fb7dda1932e21a2a2e0f70055c1df30b321a4"
+version = "0.17.0"
+source = "git+https://github.com/timroboticus/engine?tag=v0.17.0#b9c8455e61c0fc6535bfb287de4179fe2d9c7667"
 dependencies = [
  "bevy",
  "bytemuck",
@@ -2557,8 +2557,8 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "framework"
-version = "0.14.0"
-source = "git+https://github.com/timroboticus/framework?tag=v0.14.0#f9542e179aab52c8498f85384a16950c3bb8d6c4"
+version = "0.15.0"
+source = "git+https://github.com/timroboticus/framework?tag=v0.15.0#7d6e4f69d5ee96e6f9086746e70aa9a7a0b59c2e"
 dependencies = [
  "bevy",
  "engine",
@@ -3989,8 +3989,8 @@ dependencies = [
 
 [[package]]
 name = "objects"
-version = "0.8.0"
-source = "git+https://github.com/timroboticus/objects?tag=v0.8.0#bce46beeb60368767e74ca426b31d5d746628445"
+version = "0.9.0"
+source = "git+https://github.com/timroboticus/objects?tag=v0.9.0#d95a49d7c667f6dbd812690c937d733ac4409655"
 dependencies = [
  "bevy",
  "engine",
@@ -4126,8 +4126,8 @@ dependencies = [
 
 [[package]]
 name = "parts"
-version = "0.14.0"
-source = "git+https://github.com/timroboticus/parts?tag=v0.14.0#a5caa1283806ebdcf755fbb8a244d3cdd8965a4c"
+version = "0.15.0"
+source = "git+https://github.com/timroboticus/parts?tag=v0.15.0#0ac2012d00cbfe35f709dedcdd466da236c3b7f2"
 dependencies = [
  "engine",
 ]
@@ -4621,7 +4621,7 @@ dependencies = [
 
 [[package]]
 name = "robots-gym"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "bevy",
  "engine",

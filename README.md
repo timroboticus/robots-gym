@@ -693,7 +693,7 @@ Without its default feature `python`, the crate is a plain Rust library. The key
 is called `_sim`:
 
 ```toml
-robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/robots-gym", tag = "v0.11.0", default-features = false }
+robots_gym = { package = "robots-gym", git = "https://github.com/timroboticus/robots-gym", tag = "v0.12.0", default-features = false }
 ```
 
 - `Legged::load(&robots().join("humanoid.ron"), bodies)` reads a robot on two legs with its networks; `bodies` is the
@@ -781,14 +781,14 @@ On Linux x86_64, install the wheel (built on Ubuntu 24.04, so it needs glibc 2.3
 `libwayland-client`):
 
 ```sh
-uv add https://github.com/timroboticus/robots-gym/releases/download/v0.11.0/robots_gym-0.11.0-cp312-abi3-linux_x86_64.whl
+uv add https://github.com/timroboticus/robots-gym/releases/download/v0.12.0/robots_gym-0.12.0-cp312-abi3-linux_x86_64.whl
 ```
 
 Elsewhere, install from source. That compiles the Rust extension, which needs a Rust toolchain and
 [Bevy's Linux packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md):
 
 ```sh
-uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.11.0"
+uv add "robots-gym @ git+https://github.com/timroboticus/robots-gym@v0.12.0"
 ```
 
 ## Development
