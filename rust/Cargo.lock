@@ -2319,8 +2319,8 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.23.0"
-source = "git+https://github.com/timroboticus/engine?tag=v0.23.0#4569d47aa0341b22e6937a689582c77363fa5593"
+version = "0.24.0"
+source = "git+https://github.com/timroboticus/engine?tag=v0.24.0#8795a6d7d4b16d994059b3f73ffa2ace12e2c4f2"
 dependencies = [
  "bevy",
  "bytemuck",
@@ -2504,8 +2504,8 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "framework"
-version = "0.21.0"
-source = "git+https://github.com/timroboticus/framework?tag=v0.21.0#7005c10729c104ce5039be20b77939aeab97d218"
+version = "0.22.0"
+source = "git+https://github.com/timroboticus/framework?tag=v0.22.0#cebf482b3f1f93285a72f448570bcfd5552f9fa4"
 dependencies = [
  "bevy",
  "engine",
@@ -3404,16 +3404,16 @@ dependencies = [
 
 [[package]]
 name = "mujoco"
-version = "0.2.0"
-source = "git+https://github.com/timroboticus/mujoco-sys?tag=v0.2.0#d5373ae6eb7724123b914a1e4cd75f14d4faffe1"
+version = "0.3.0"
+source = "git+https://github.com/timroboticus/mujoco-sys?tag=v0.3.0#a1ada3b5146933a9dce3c0f53e333b4ce3235baf"
 dependencies = [
  "mujoco-sys",
 ]
 
 [[package]]
 name = "mujoco-sys"
-version = "0.2.0"
-source = "git+https://github.com/timroboticus/mujoco-sys?tag=v0.2.0#d5373ae6eb7724123b914a1e4cd75f14d4faffe1"
+version = "0.3.0"
+source = "git+https://github.com/timroboticus/mujoco-sys?tag=v0.3.0#a1ada3b5146933a9dce3c0f53e333b4ce3235baf"
 dependencies = [
  "sha2",
 ]
@@ -3908,8 +3908,8 @@ dependencies = [
 
 [[package]]
 name = "objects"
-version = "0.15.0"
-source = "git+https://github.com/timroboticus/objects?tag=v0.15.0#b207b56a19a291242ec8d031ec0d784b2cabc88d"
+version = "0.16.0"
+source = "git+https://github.com/timroboticus/objects?tag=v0.16.0#003cb0423ebf3cdbb93e8f8c84e0414352def4b3"
 dependencies = [
  "bevy",
  "engine",
@@ -4045,8 +4045,8 @@ dependencies = [
 
 [[package]]
 name = "parts"
-version = "0.21.0"
-source = "git+https://github.com/timroboticus/parts?tag=v0.21.0#58427a8c0a5f94bf136cbef6f9270c4f83618fe3"
+version = "0.22.0"
+source = "git+https://github.com/timroboticus/parts?tag=v0.22.0#c399e5e8439a745cd698e1fd2592b5123151ef63"
 dependencies = [
  "engine",
 ]
@@ -4520,7 +4520,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "robots-gym"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "bevy",
  "engine",
