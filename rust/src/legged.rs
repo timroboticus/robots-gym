@@ -18,7 +18,8 @@ use crate::walker::{
 
 const DEPTH_HZ: f32 = 15.0;
 
-/// The folder of the robots that come with this crate, such as `humanoid.ron`.
+/// The folder of the robots that come with this crate, such as `humanoid.ron`: a path into this crate's source on
+/// the computer that built the program. A program that goes to other computers takes the folder along.
 pub fn robots() -> &'static Path {
     Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

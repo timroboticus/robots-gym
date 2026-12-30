@@ -42,6 +42,8 @@ tasks:
     desc: The Rust tests
     cmds:
       - cd rust && cargo test --locked
+      # What programs in Rust get: nothing else here builds the library without Python.
+      - cd rust && cargo clippy --locked --no-default-features --all-targets -- -D warnings
 
   test:python:
     desc: The Python tests, on the extension built from this checkout

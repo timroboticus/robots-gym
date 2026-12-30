@@ -1,10 +1,14 @@
 //! Puts framework's robots (`framework::robots`) into the Python package, beside robots-gym's own, and
-//! a `.gitignore` there that names them.
+//! a `.gitignore` there that names them. Only for the Python extension: a program that uses the library gets
+//! nothing written into its copy of this repository.
 
 use std::fs;
 use std::path::Path;
 
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_PYTHON").is_none() {
+        return;
+    }
     let from = std::env::var("DEP_FRAMEWORK_ROBOTS")
         .expect("framework with `robots` (DEP_FRAMEWORK_ROBOTS) is needed");
     let to = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/robots_gym/robots");
