@@ -58,8 +58,9 @@ tasks:
   wheel:
     desc: Build the wheel into dist/, which CI keeps for the release. It runs on Ubuntu 22.04 and newer
     cmds:
-      # Zig links against the C library of an older Linux than the one it runs on.
-      - uvx --from "maturin[zig]>=1.12,<2" maturin build --release --zig --compatibility manylinux_2_35 --out dist
+      # Zig links against the C library of an older Linux than the one it runs on, if the image's linker lets it.
+      - env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
+        uvx --from "maturin[zig]>=1.12,<2" maturin build --release --zig --compatibility manylinux_2_35 --out dist
 
   fmt:
     desc: Format and autofix
