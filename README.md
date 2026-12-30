@@ -781,7 +781,7 @@ On Linux x86_64, install the wheel (built on Ubuntu 24.04, so it needs glibc 2.3
 `libwayland-client`):
 
 ```sh
-uv add https://github.com/timroboticus/robots-gym/releases/download/v0.15.0/robots_gym-0.15.0-cp312-abi3-linux_x86_64.whl
+uv add https://github.com/timroboticus/robots-gym/releases/download/v0.15.0/robots_gym-0.15.0-cp312-abi3-manylinux_2_35_x86_64.whl
 ```
 
 Elsewhere, install from source. That compiles the Rust extension, which needs a Rust toolchain and
