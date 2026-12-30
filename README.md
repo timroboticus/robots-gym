@@ -509,6 +509,11 @@ links (Apache-2.0, see its first lines); their shapes are boxes of ours.
   `power_lost` or `timeout`.
 - `PickRule(config, place=True, lift_m=0.1)`: a scripted rule that does it with what the robot measures and sees, or with `place=False` only lifts.
   On 50 unseen tables it placed the block 50 times, `baseball` 48, `clock_alarm` 32 and `clock` 26 times: high things fall over.
+- `robots_gym.network`: the file of a trained network, in one place. `load(file or bytes)` gives the layers as
+  `(weights, biases)`, `save(layers, header=True)` the bytes. A file is the count of layers, then each layer's rows,
+  columns, weights and biases, little-endian; since this version it may begin with a header (`RBNN`, version 1, the
+  activation), and the robots' programs read both. Write files without a header (`header=False`) as long as programs
+  built before this version have to read them. In Rust: `Network::load`, `save` and `run`, and `NETWORK_VERSION`.
 - `ArmPolicy(config, file)`: a network from `go-task gpu:train ROBOT=arm` in training, as `observations -> actions` for `PickTask`, with its `macs`.
   Ours is `robots/so101/pick.bin`; it practised with blocks of 3 to 5.5 cm, and in 40 % of its tries with a joint that failed: limp, or
   with a dead servo that says nothing. Where a silent joint leaves the hand unknown, `PickTask` gives the goal and the thing from the

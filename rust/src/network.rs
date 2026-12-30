@@ -30,13 +30,33 @@ struct Layer {
     biases: Vec<f32>,
 }
 
+/// A file with a header begins with these bytes. One without begins with its count of layers, which is small.
+const MAGIC: [u8; 4] = *b"RBNN";
+/// The version of the header that [`Network::save`] writes: after [`MAGIC`] this number and the activation.
+pub const VERSION: u32 = 1;
+const ELU: u32 = 0;
+
 /// A fully connected network with ELU between its layers.
 #[derive(Clone)]
 pub struct Network(Vec<Layer>);
 
 impl Network {
+    /// Reads a file with or without a header: the count of layers, then for each its rows, columns, weights
+    /// (one row per output) and biases, all little-endian.
     pub fn load(file: &[u8], inputs: usize, outputs: usize) -> Result<Self, String> {
         let mut numbers = Numbers(file);
+        if let Some(rest) = file.strip_prefix(&MAGIC) {
+            numbers = Numbers(rest);
+            let version = numbers.u32()?;
+            if version != VERSION {
+                return Err(format!(
+                    "the file is of version {version}, this program reads {VERSION}"
+                ));
+            }
+            if numbers.u32()? != ELU {
+                return Err("its layers are joined by something other than ELU".into());
+            }
+        }
         let mut width = inputs;
         let mut layers = Vec::new();
         for _ in 0..numbers.u32()? {
@@ -67,6 +87,26 @@ impl Network {
             return Err("some of its numbers are not finite".into());
         }
         Ok(Self(layers))
+    }
+
+    /// The file with a header, as [`Network::load`] reads it.
+    pub fn save(&self) -> Vec<u8> {
+        let mut file = MAGIC.to_vec();
+        let mut put = |n: u32| file.extend(n.to_le_bytes());
+        put(VERSION);
+        put(ELU);
+        put(self.0.len() as u32);
+        for layer in &self.0 {
+            let rows = layer.biases.len();
+            put(rows as u32);
+            put((layer.weights.len() / rows.max(1)) as u32);
+            layer
+                .weights
+                .iter()
+                .chain(&layer.biases)
+                .for_each(|v| put(v.to_bits()));
+        }
+        file
     }
 
     pub fn run(&self, mut values: Vec<f32>) -> Vec<f32> {
@@ -331,6 +371,27 @@ impl Watch {
 mod tests {
     use super::*;
     use crate::walker::tests::fixed_network;
+
+    #[test]
+    fn a_file_is_read_with_and_without_a_header() {
+        let numbers = [1u32, 2, 3]
+            .into_iter()
+            .chain([1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 0.5, -0.5].map(f32::to_bits));
+        let plain: Vec<u8> = numbers.flat_map(u32::to_le_bytes).collect();
+        let network = Network::load(&plain, 3, 2).unwrap();
+        let saved = network.save();
+        assert!(saved.starts_with(b"RBNN"));
+        let again = Network::load(&saved, 3, 2).unwrap();
+        let seen = vec![1.0, 0.0, -1.0];
+        assert_eq!(network.run(seen.clone()), vec![-1.5, -2.5]);
+        assert_eq!(again.run(seen), vec![-1.5, -2.5]);
+
+        let mut newer = saved.clone();
+        newer[4] = 2;
+        let refused = Network::load(&newer, 3, 2).err().unwrap();
+        assert!(refused.contains("version 2"), "{refused}");
+        assert!(Network::load(&saved[..saved.len() - 1], 3, 2).is_err());
+    }
 
     /// A folder with a network that answers `first`, read as a robot does.
     fn watched(name: &str, first: f32) -> (PathBuf, Networks, Live) {

@@ -36,6 +36,6 @@ mod walker;
 mod wheeled;
 
 pub use legged::{Brain, Goal, Hands, Legged, Legs, Orders, Pose, robots};
-pub use network::{Networks, Reload, SETTLED, Watch};
+pub use network::{Network, Networks, Reload, SETTLED, VERSION as NETWORK_VERSION, Watch};
 pub use ninja::{LANE_M, Ninja, STATIONS as NINJA_STATIONS};
 pub use walker::{Mode, Tick};
