@@ -1,10 +1,10 @@
 """Tasks for a robot arm on a table, and a scripted rule to compare with."""
 
-import struct
 from pathlib import Path
 
 import numpy as np
 
+from robots_gym import network
 from robots_gym._sim import SimConfig
 from robots_gym.task import Array, Mask, Observation, Signals, StepResult, Task
 
@@ -382,13 +382,7 @@ class ArmPolicy:
     def __init__(self, config: SimConfig, file: str | Path) -> None:
         low, high = (np.array(config.arm_angles([end] * config.action_size)) for end in (-1.0, 1.0))
         self._step = 2 * np.array(self.STEP_RAD) / (high - low)
-        data, at = Path(file).read_bytes(), 4
-        self._layers = []
-        for _ in range(struct.unpack_from("<I", data)[0]):
-            rows, columns = struct.unpack_from("<II", data, at)
-            values = np.frombuffer(data, "<f4", rows * (columns + 1), at + 8)
-            self._layers.append((values[: rows * columns].reshape(rows, columns), values[-rows:]))
-            at += 8 + 4 * len(values)
+        self._layers = network.load(file)
 
     @property
     def macs(self) -> int:
